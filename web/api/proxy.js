@@ -236,6 +236,7 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
   }
 
   const errors = [];
+  let lastValidEmptyResult = null;
   for (const cand of candidates) {
     try {
       const out = await callDirectAiForCompletion(cand, systemPrompt, userPrompt);
@@ -303,6 +304,7 @@ async function handleDirectInlineEdit(bodyBuffer, res) {
   ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
 
   const errors = [];
+  let lastValidEmptyResult = null;
   for (const cand of candidates) {
     try {
       const out = await callDirectAiForCompletion(cand, systemPrompt, userPrompt);
@@ -407,6 +409,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
   }
 
   const errors = [];
+  let lastValidEmptyResult = null;
   for (const cand of candidates) {
     try {
       const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
@@ -419,19 +422,19 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
         const models = pickGeminiFastModels(cand.model).slice(0, 2);
         let gErr = "Gemini thất bại";
         for (const m of models) {
-          const r = await fetch(
-            `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                systemInstruction: { parts: [{ text: systemPrompt }] },
-                contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                generationConfig: buildFastGeminiGenCfg(m, 3200, true),
-              }),
-              signal: AbortSignal.timeout(22000),
-            }
-          );
+            const r = await fetch(
+              `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  systemInstruction: { parts: [{ text: systemPrompt }] },
+                  contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+                  generationConfig: buildFastGeminiGenCfg(m, 2600, true),
+                }),
+                signal: AbortSignal.timeout(16000),
+              }
+            );
           const d = await r.json().catch(() => null);
           if (!r.ok) {
             gErr = d?.error?.message || `Gemini HTTP ${r.status}`;
@@ -471,14 +474,14 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
           body: JSON.stringify({
             model,
             temperature: 0.1,
-            max_tokens: 3200,
+            max_tokens: 2600,
             response_format: { type: "json_object" },
             messages: [
               { role: "system", content: systemPrompt },
               { role: "user", content: userPrompt },
             ],
           }),
-          signal: AbortSignal.timeout(22000),
+          signal: AbortSignal.timeout(16000),
         });
         const d = await r.json().catch(() => null);
         if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
@@ -489,8 +492,15 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       const firstBrace = rawText.indexOf("{");
       const lastBrace = rawText.lastIndexOf("}");
       const jsonStr = firstBrace >= 0 && lastBrace > firstBrace ? rawText.slice(firstBrace, lastBrace + 1) : rawText;
-      let parsed = {};
-      try { parsed = JSON.parse(jsonStr); } catch {}
+      let parsed = null;
+      try {
+        parsed = JSON.parse(jsonStr);
+      } catch {
+        throw new Error("AI trả về JSON không hợp lệ — đang chuyển AI kế tiếp.");
+      }
+      if (!parsed || typeof parsed !== "object") {
+        throw new Error("AI trả về dữ liệu rỗng — đang chuyển AI kế tiếp.");
+      }
       const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
       const issues = rawIssues
         .filter((x) => x && typeof x === "object")
@@ -510,6 +520,21 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
         })
         .filter((it) => it.reason || it.suggestedFix);
 
+      const expectIssues =
+        /fail|chưa hoàn thành|cần sửa|lỗi|không đạt|0\/|thiếu|sai|reject|incomplete/i.test(
+          `${body.statusLabel || ""} ${teacherFeedback}`
+        );
+      if (issues.length === 0 && expectIssues && candidates.length > 1) {
+        lastValidEmptyResult = {
+          summary: String(parsed.summary || "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
+          rootCause: String(parsed.rootCause || "").trim(),
+          issues,
+          provider,
+          usedModel,
+        };
+        throw new Error("AI trả về 0 lỗi dù bài đang FAIL — đang chuyển AI kế tiếp để soi kỹ hơn.");
+      }
+
       res.setHeader("Cache-Control", "no-store, private");
       res.status(200).json({
         ok: true,
@@ -522,8 +547,22 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       });
       return;
     } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("0 lỗi dù bài đang FAIL")) {
+        markCandidateFailed(cand, msg);
+      }
+      errors.push(msg);
     }
+  }
+
+  if (lastValidEmptyResult) {
+    res.setHeader("Cache-Control", "no-store, private");
+    res.status(200).json({
+      ok: true,
+      ...lastValidEmptyResult,
+      durationMs: Date.now() - startedAt,
+    });
+    return;
   }
 
   res.status(502).json({ ok: false, error: errors.join(" | ") || "Không phân tích được nhận xét." });
@@ -742,6 +781,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   }
 
   const errors = [];
+  let lastValidEmptyResult = null;
   for (const cand of candidates) {
     try {
       const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
@@ -1058,6 +1098,94 @@ async function handleDirectHomeworkScan(courseId, req, bodyBuffer, res) {
   return true;
 }
 
+async function handleDirectGithubFetchStarter(req, bodyBuffer, res) {
+  let body = {};
+  if (bodyBuffer) {
+    try { body = JSON.parse(bodyBuffer.toString("utf-8")); } catch {}
+  }
+  const starterUrl = String(body.url || "").trim();
+  const m = starterUrl.match(
+    /^https?:\/\/github\.com\/([^/]+)\/([^/]+)(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*))?)?$/i
+  );
+  if (!m) {
+    res.status(200).json({ ok: true, url: starterUrl, files: [] });
+    return;
+  }
+  const owner = m[1];
+  const repo = m[2].replace(/\.git$/i, "");
+  const ref = m[3] || "main";
+  const subPath = (m[4] || "").replace(/^\/+|\/+$/g, "");
+  const rawToken = String(req.headers["x-github-token"] || "").trim();
+
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "Rikkei-LMS-Studio",
+    ...(rawToken ? { Authorization: `Bearer ${rawToken}` } : {}),
+  };
+
+  const encodePath = (p) =>
+    p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").split("/").filter(Boolean).map(encodeURIComponent).join("/");
+
+  const files = [];
+  const crawl = async (currentPath, depth) => {
+    if (depth > 2 || files.length >= 12) return;
+    const apiPath = currentPath
+      ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(currentPath)}?ref=${encodeURIComponent(ref)}`
+      : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents?ref=${encodeURIComponent(ref)}`;
+    const r = await fetch(`https://api.github.com${apiPath}`, {
+      headers,
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => null);
+    if (!r || !r.ok) return;
+    const data = await r.json().catch(() => null);
+    if (!data) return;
+    const entries = Array.isArray(data) ? data : [data];
+
+    const fileEntries = [];
+    const dirEntries = [];
+    for (const e of entries) {
+      if (!e || typeof e !== "object") continue;
+      if (e.type === "dir") dirEntries.push(e);
+      else if (e.type === "file" && Number(e.size || 0) <= 80000) fileEntries.push(e);
+    }
+
+    const take = fileEntries.slice(0, Math.max(0, 12 - files.length));
+    const fetched = await Promise.all(
+      take.map(async (e) => {
+        const pathStr = String(e.path || "");
+        const relName =
+          subPath && pathStr.startsWith(`${subPath}/`)
+            ? pathStr.slice(subPath.length + 1)
+            : String(e.name || pathStr);
+        if (!relName) return null;
+        let content = "";
+        if (typeof e.content === "string" && e.encoding === "base64") {
+          content = Buffer.from(e.content.replace(/\n/g, ""), "base64").toString("utf8");
+        } else if (typeof e.download_url === "string" && e.download_url) {
+          const rawRes = await fetch(e.download_url, {
+            headers,
+            signal: AbortSignal.timeout(8000),
+          }).catch(() => null);
+          if (rawRes && rawRes.ok) content = await rawRes.text();
+        }
+        return { path: relName, content };
+      })
+    );
+    for (const f of fetched) {
+      if (f) files.push(f);
+    }
+
+    for (const d of dirEntries) {
+      if (files.length >= 12) break;
+      if (d.path) await crawl(String(d.path), depth + 1);
+    }
+  };
+
+  await crawl(subPath, 0);
+  res.setHeader("Cache-Control", "no-store, private");
+  res.status(200).json({ ok: true, url: starterUrl, files });
+}
+
 /**
  * Vercel Serverless Same-Origin Proxy -> Backend (Render / Railway / Fly.io)
  * Works 100% reliably on Vite + Vercel Functions via rewrite:
@@ -1094,6 +1222,12 @@ export default async function handler(req, res) {
   if (req.method === "POST" && hwScanMatch) {
     const handled = await handleDirectHomeworkScan(decodeURIComponent(hwScanMatch[1]), req, bodyBuffer, res);
     if (handled) return;
+  }
+
+  // Direct GitHub starter/submission code fetch on Vercel Serverless (~250ms parallel, 0 Render hop!)
+  if (req.method === "POST" && normalizedSubPath === "github/fetch-starter") {
+    await handleDirectGithubFetchStarter(req, bodyBuffer, res);
+    return;
   }
 
   // Handle ALL AI endpoints DIRECTLY on Vercel Serverless (0 Render hop, ~1-5s, full Multi-AI Failover!)

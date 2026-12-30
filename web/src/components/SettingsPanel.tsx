@@ -26,7 +26,6 @@ import {
   fetchAiModelsApi,
   listGithubReposApi,
   testAiConfigApi,
-  testGithubCopilotTokenApi,
   verifyGithubTokenApi,
 } from "../api";
 import type {
@@ -290,12 +289,15 @@ export function SettingsPanel({
   const [showLmsToken, setShowLmsToken] = useState(false);
   const [showSlotKeys, setShowSlotKeys] = useState<Record<string, boolean>>({});
   const [showGhToken, setShowGhToken] = useState(false);
-  const [showCopilotToken, setShowCopilotToken] = useState(false);
+  const [showAdvancedAi, setShowAdvancedAi] = useState(false);
 
   const [aiSlots, setAiSlots] = useState<Record<AiSlotId, AiSlotData>>(() =>
     loadAiSlots(aiConfig)
   );
   const activeSlotId = detectSlotFromAiConfig(aiConfig);
+  const [viewingSlotId, setViewingSlotId] = useState<AiSlotId>(() => activeSlotId);
+  const viewingSlotMeta =
+    AI_SLOTS_META.find((m) => m.id === viewingSlotId) ?? AI_SLOTS_META[0];
   const activeSlotMeta =
     AI_SLOTS_META.find((m) => m.id === activeSlotId) ?? AI_SLOTS_META[0];
 
@@ -314,8 +316,6 @@ export function SettingsPanel({
 
   const [verifyingGh, setVerifyingGh] = useState(false);
   const [ghStatus, setGhStatus] = useState<{ ok: boolean; text: string } | null>(null);
-  const [testingCopilot, setTestingCopilot] = useState(false);
-  const [copilotStatus, setCopilotStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [copiedBookmarklet, setCopiedBookmarklet] = useState(false);
   const [copiedSyncCode, setCopiedSyncCode] = useState(false);
@@ -618,40 +618,6 @@ export function SettingsPanel({
       setGhStatus({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setVerifyingGh(false);
-    }
-  };
-
-  const handleTestCopilotToken = async (overrideToken?: string) => {
-    const targetToken = (
-      overrideToken ??
-      (githubConfig.copilotToken?.trim() || githubConfig.token.trim())
-    ).trim();
-    if (!targetToken) {
-      setCopilotStatus({
-        ok: false,
-        text: "Hãy dán GitHub Copilot / Models Token (github_pat_... có quyền Models: Read) trước.",
-      });
-      return;
-    }
-    setTestingCopilot(true);
-    setCopilotStatus(null);
-    try {
-      const res = await testGithubCopilotTokenApi(targetToken);
-      if (res.ok) {
-        setCopilotStatus({
-          ok: true,
-          text: `Copilot OK · ${res.usedModel || "github/gpt-4o-mini"} (${res.durationMs ?? 0}ms) — Gợi ý code sẵn sàng!`,
-        });
-      } else {
-        setCopilotStatus({
-          ok: false,
-          text: res.error || "Token không truy cập được GitHub Models.",
-        });
-      }
-    } catch (err) {
-      setCopilotStatus({ ok: false, text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setTestingCopilot(false);
     }
   };
 
@@ -1109,152 +1075,22 @@ export function SettingsPanel({
               </a>{" "}
               (tick quyền <code>repo</code>). Hệ thống sẽ tự đẩy code lên repo <b>public</b> và nộp link thẳng lên Rikkei LMS.
             </div>
-
-            {/* Dedicated 1-Click GitHub Copilot / Models Token Block */}
-            <div
-              style={{
-                marginTop: 6,
-                padding: "10px 12px",
-                borderRadius: 10,
-                background: "rgba(139, 92, 246, 0.08)",
-                border: "1px dashed rgba(167, 139, 250, 0.42)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: "#c4b5fd",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <Sparkles size={13} /> GitHub Copilot Token (Models GPT-4o-mini · 1-Click)
-                </span>
-                <span className="badge badge-purple" style={{ fontSize: 10 }}>
-                  models:read
-                </span>
-              </div>
-
-              <div className="btn-group">
-                <a
-                  href="https://github.com/settings/personal-access-tokens/new"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-xs btn-primary"
-                  style={{ textDecoration: "none" }}
-                  title="Mở trang tạo Fine-grained PAT (lưu ý: GitHub đã ngừng models.github.ai từ 30/07/2026)"
-                >
-                  <ExternalLink size={12} /> ⚡ Mở GitHub PAT (1-Click)
-                </a>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  disabled={testingCopilot}
-                  onClick={async () => {
-                    try {
-                      const clip = (await navigator.clipboard.readText()).trim();
-                      if (!clip) {
-                        setCopilotStatus({ ok: false, text: "Clipboard đang trống." });
-                        return;
-                      }
-                      onChangeGithubConfig({ ...githubConfig, copilotToken: clip });
-                      await handleTestCopilotToken(clip);
-                    } catch {
-                      setCopilotStatus({
-                        ok: false,
-                        text: "Trình duyệt chưa cấp quyền clipboard — hãy dán trực tiếp vào ô bên dưới.",
-                      });
-                    }
-                  }}
-                >
-                  <ClipboardPaste size={12} /> Dán & Test Copilot
-                </button>
-              </div>
-              <div style={{ fontSize: 11, color: "#fbbf24", lineHeight: 1.45 }}>
-                ⚠ <b>Lưu ý mới (2026):</b> GitHub đã ngừng dịch vụ miễn phí{" "}
-                <code>models.github.ai</code> từ <b>30/07/2026</b>. Để gợi ý code chuẩn &amp; siêu nhanh,
-                hãy dùng <b>Gemini Key</b>, <b>ChatGPT Key</b> hoặc <b>Groq Key (miễn phí, ~0.3s)</b> ở mục 3 bên phải.
-              </div>
-
-              <div className="input-wrap">
-                <input
-                  id="gh-copilot-token"
-                  type={showCopilotToken ? "text" : "password"}
-                  className="input mono has-suffix"
-                  placeholder="github_pat_... (bỏ trống nếu GitHub Token trên đã có models:read)"
-                  value={githubConfig.copilotToken ?? ""}
-                  onChange={(e) =>
-                    onChangeGithubConfig({
-                      ...githubConfig,
-                      copilotToken: e.target.value.trim(),
-                    })
-                  }
-                />
-                <button
-                  type="button"
-                  className="input-suffix-btn"
-                  onClick={() => setShowCopilotToken((v) => !v)}
-                  aria-label="Hiện/ẩn GitHub Copilot Token"
-                >
-                  {showCopilotToken ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-success"
-                  onClick={() => handleTestCopilotToken()}
-                  disabled={
-                    testingCopilot ||
-                    !(githubConfig.copilotToken?.trim() || githubConfig.token.trim())
-                  }
-                >
-                  {testingCopilot ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
-                  Test Copilot Token
-                </button>
-                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  Trong trang GitHub: chọn <b>Account / Repository permissions → Models → Read-only</b> → Generate.
-                </span>
-              </div>
-
-              {copilotStatus && (
-                <div
-                  className={`alert ${copilotStatus.ok ? "alert-success" : "alert-error"}`}
-                  style={{ padding: "6px 10px", fontSize: 11.5 }}
-                >
-                  {copilotStatus.text}
-                </div>
-              )}
-            </div>
           </form>
         </section>
 
-        {/* Card 3: AI Solver */}
+        {/* Card 3: AI Solver — Clean Tabbed Multi-AI Pool (Zero Clutter) */}
         <section className="clean-card">
           <div className="clean-card-head">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <Bot size={16} style={{ color: "var(--success)" }} />
-              <span className="clean-card-title">3. AI Giải Quiz · Bài Đọc · Bài Tập</span>
+              <span className="clean-card-title">3. AI Giải Quiz · Bài Tập · Copilot</span>
             </div>
             {isAiReady ? (
               <span className="badge badge-success">
                 <Sparkles size={11} />
-                Sẵn sàng
+                {armedPoolNames.length > 1
+                  ? `${armedPoolNames.length} AI sẵn sàng`
+                  : activeSlotMeta.label.split(" ")[0]}
               </span>
             ) : (
               <span className="badge badge-warning">Chưa có key</span>
@@ -1262,259 +1098,307 @@ export function SettingsPanel({
           </div>
 
           <form className="clean-card-body" onSubmit={(e) => e.preventDefault()} autoComplete="off">
-            <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-              Mỗi AI có <b>ô nhập &amp; lưu key riêng biệt</b> — nhập nhiều AI cùng lúc sẽ tự bật <b>Failover Pool</b>: con đang dùng lỗi (hết credit / 429 / chậm) sẽ <b>tự nhảy sang con kế tiếp ngay lập tức</b>!
-            </div>
-
+            {/* Compact Failover Pool Status */}
             {armedPoolNames.length >= 2 && (
               <div
                 style={{
-                  padding: "7px 10px",
+                  padding: "6px 10px",
                   borderRadius: 8,
                   background: "rgba(16, 185, 129, 0.1)",
-                  border: "1px solid rgba(52, 211, 153, 0.4)",
+                  border: "1px solid rgba(52, 211, 153, 0.35)",
                   fontSize: 11.5,
                   color: "#a7f3d0",
                   display: "flex",
                   alignItems: "center",
                   gap: 6,
-                  flexWrap: "wrap",
                 }}
               >
-                <Zap size={13} style={{ color: "#34d399", flexShrink: 0 }} />
+                <Zap size={12} style={{ color: "#34d399", flexShrink: 0 }} />
                 <span>
-                  <b>Đang kích hoạt cùng lúc {armedPoolNames.length} AI:</b>{" "}
-                  {armedPoolNames.join(" → ")}
+                  <b>Tự chuyển AI khi lỗi:</b> {armedPoolNames.join(" → ")}
                 </span>
               </div>
             )}
 
-            {/* 5 Independent AI Provider Boxes */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {/* Clean 5-AI Pill Switcher (each saves its own key independently!) */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
               {AI_SLOTS_META.map((slot) => {
+                const isViewing = viewingSlotId === slot.id;
                 const isActive = activeSlotId === slot.id;
-                const data = aiSlots[slot.id];
-                const hasKey = slot.id === "ollama" ? Boolean(data.baseUrl.trim()) : Boolean(data.apiKey.trim());
-                const showing = Boolean(showSlotKeys[slot.id]);
+                const hasSavedKey =
+                  slot.id === "ollama"
+                    ? false
+                    : Boolean(aiSlots[slot.id].apiKey.trim());
+                const shortName =
+                  slot.id === "gemini"
+                    ? "Gemini"
+                    : slot.id === "groq"
+                      ? "Groq ~0.2s"
+                      : slot.id === "openai"
+                        ? "ChatGPT"
+                        : slot.id === "grok"
+                          ? "Grok"
+                          : "Ollama";
                 return (
-                  <div
+                  <button
                     key={slot.id}
+                    type="button"
+                    className={`btn btn-xs ${isViewing ? "btn-primary" : ""}`}
                     style={{
-                      padding: "9px 11px",
-                      borderRadius: 10,
-                      border: isActive
-                        ? "1px solid rgba(52, 211, 153, 0.55)"
-                        : "1px solid rgba(148, 163, 184, 0.18)",
-                      background: isActive
-                        ? "rgba(16, 185, 129, 0.08)"
-                        : "rgba(15, 23, 42, 0.55)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 7,
+                      position: "relative",
+                      borderColor:
+                        isActive && !isViewing
+                          ? "rgba(52, 211, 153, 0.6)"
+                          : undefined,
                     }}
+                    onClick={() => setViewingSlotId(slot.id)}
                   >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 6,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <span style={{ fontWeight: 700, fontSize: 12.5, color: "#f8fafc" }}>
-                          {slot.label}
-                        </span>
-                        <span className={`badge ${slot.badgeCls}`} style={{ fontSize: 10 }}>
-                          {slot.badge}
-                        </span>
-                        {isActive && (
-                          <span className="badge badge-success" style={{ fontSize: 10 }}>
-                            ✓ Đang dùng
-                          </span>
-                        )}
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                        {slot.getKeyUrl && (
-                          <a
-                            href={slot.getKeyUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn btn-xs"
-                            style={{ textDecoration: "none" }}
-                            title={`Mở trang tạo API Key cho ${slot.label}`}
-                          >
-                            <ExternalLink size={11} /> {slot.getKeyLabel}
-                          </a>
-                        )}
-                        {!isActive && (
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-primary"
-                            onClick={() => activateSlot(slot.id)}
-                          >
-                            Chọn dùng
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                      {slot.id === "ollama" ? (
-                        <input
-                          id="ai-slot-ollama-url"
-                          type="text"
-                          className="input mono"
-                          style={{ flex: 1 }}
-                          placeholder={slot.placeholder}
-                          value={data.baseUrl}
-                          onChange={(e) => updateSlotField("ollama", { baseUrl: e.target.value })}
-                        />
-                      ) : (
-                        <div className="input-wrap" style={{ flex: 1 }}>
-                          <input
-                            id={`ai-slot-${slot.id}`}
-                            type={showing ? "text" : "password"}
-                            className="input mono has-suffix"
-                            placeholder={slot.placeholder}
-                            value={data.apiKey}
-                            onChange={(e) =>
-                              updateSlotField(slot.id, { apiKey: e.target.value.trim() })
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="input-suffix-btn"
-                            onClick={() =>
-                              setShowSlotKeys((p) => ({ ...p, [slot.id]: !p[slot.id] }))
-                            }
-                            aria-label={`Hiện/ẩn key ${slot.label}`}
-                          >
-                            {showing ? <EyeOff size={13} /> : <Eye size={13} />}
-                          </button>
-                        </div>
-                      )}
-
-                      {slot.id !== "ollama" && (
-                        <button
-                          type="button"
-                          className="btn btn-xs"
-                          disabled={testingAi}
-                          title={`Dán key từ clipboard vào ${slot.label}, chọn làm AI chính và test ngay`}
-                          onClick={async () => {
-                            try {
-                              const clip = (await navigator.clipboard.readText()).trim();
-                              if (!clip) {
-                                setAiStatus({ ok: false, text: "Clipboard đang trống." });
-                                return;
-                              }
-                              const nextCfg = activateSlot(slot.id, { apiKey: clip });
-                              await handleTestAi(nextCfg);
-                            } catch {
-                              setAiStatus({
-                                ok: false,
-                                text: "Trình duyệt chưa cấp quyền clipboard — hãy dán trực tiếp vào ô.",
-                              });
-                            }
-                          }}
-                        >
-                          <ClipboardPaste size={11} /> Dán
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        className="btn btn-xs btn-success"
-                        disabled={testingAi || !hasKey}
-                        title={`Chuyển sang ${slot.label} và test kết nối`}
-                        onClick={() => {
-                          const nextCfg = activateSlot(slot.id);
-                          void handleTestAi(nextCfg);
+                    {(hasSavedKey || isActive) && (
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          background: isActive ? "#34d399" : "#38bdf8",
+                          display: "inline-block",
                         }}
-                      >
-                        {testingAi && isActive ? (
-                          <Loader2 size={11} className="spin" />
-                        ) : (
-                          <Bot size={11} />
-                        )}
-                        Test
-                      </button>
-                    </div>
-
-                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{slot.note}</div>
-                  </div>
+                      />
+                    )}
+                    {shortName}
+                  </button>
                 );
               })}
             </div>
 
-            {/* Active AI Model Selector */}
-            <div className="field" style={{ marginTop: 4 }}>
-              <div className="field-label">
-                <label htmlFor="ai-model-input">
-                  Model đang dùng ({activeSlotMeta.label})
-                </label>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={handleLoadModels}
-                  disabled={loadingModels}
+            {/* Single Clean Focused Card for the Selected AI */}
+            {(() => {
+              const slot = viewingSlotMeta;
+              const isActive = activeSlotId === slot.id;
+              const data = aiSlots[slot.id];
+              const hasKey =
+                slot.id === "ollama"
+                  ? Boolean(data.baseUrl.trim())
+                  : Boolean(data.apiKey.trim());
+              const showing = Boolean(showSlotKeys[slot.id]);
+              return (
+                <div
+                  style={{
+                    padding: "11px 12px",
+                    borderRadius: 10,
+                    border: isActive
+                      ? "1px solid rgba(52, 211, 153, 0.5)"
+                      : "1px solid rgba(148, 163, 184, 0.2)",
+                    background: "rgba(15, 23, 42, 0.6)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 9,
+                  }}
                 >
-                  {loadingModels ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
-                  Tải ds model
-                </button>
-              </div>
-              <input
-                id="ai-model-input"
-                type="text"
-                className="input mono"
-                value={aiConfig.model}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  updateSlotField(activeSlotId, { model: val });
-                }}
-              />
-              <div className="btn-group" style={{ marginTop: 4 }}>
-                {quickModels.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className={`btn btn-xs ${aiConfig.model === m ? "btn-primary" : ""}`}
-                    onClick={() => updateSlotField(activeSlotId, { model: m })}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      flexWrap: "wrap",
+                    }}
                   >
-                    {m}
-                  </button>
-                ))}
-              </div>
-            </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <strong style={{ fontSize: 13, color: "#f8fafc" }}>{slot.label}</strong>
+                      <span className={`badge ${slot.badgeCls}`} style={{ fontSize: 10 }}>
+                        {slot.badge}
+                      </span>
+                    </div>
+                    {isActive ? (
+                      <span className="badge badge-success" style={{ fontSize: 10.5 }}>
+                        ✓ Đang ưu tiên chính
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-primary"
+                        onClick={() => activateSlot(slot.id)}
+                      >
+                        Đặt làm AI chính
+                      </button>
+                    )}
+                  </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <label className="check-pill">
-                <input
-                  type="checkbox"
-                  checked={aiConfig.fastMode}
-                  onChange={() => onChangeAiConfig({ ...aiConfig, fastMode: !aiConfig.fastMode })}
-                />
-                ⚡ Chế độ nhanh nhất (timeout nhảy model 10–14s, ưu tiên model không treo)
-              </label>
-              <label className="check-pill">
-                <input
-                  type="checkbox"
-                  checked={aiConfig.autoFallback}
-                  onChange={() =>
-                    onChangeAiConfig({ ...aiConfig, autoFallback: !aiConfig.autoFallback })
-                  }
-                />
-                Tự chuyển model khi 503 High Demand / 429 / Timeout
-              </label>
-            </div>
+                  {slot.id === "ollama" ? (
+                    <input
+                      id="ai-slot-ollama-url"
+                      type="text"
+                      className="input mono"
+                      placeholder={slot.placeholder}
+                      value={data.baseUrl}
+                      onChange={(e) => updateSlotField("ollama", { baseUrl: e.target.value })}
+                    />
+                  ) : (
+                    <div className="input-wrap">
+                      <input
+                        id={`ai-slot-${slot.id}`}
+                        type={showing ? "text" : "password"}
+                        className="input mono has-suffix"
+                        placeholder={slot.placeholder}
+                        value={data.apiKey}
+                        onChange={(e) =>
+                          updateSlotField(slot.id, { apiKey: e.target.value.trim() })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="input-suffix-btn"
+                        onClick={() =>
+                          setShowSlotKeys((p) => ({ ...p, [slot.id]: !p[slot.id] }))
+                        }
+                        aria-label={`Hiện/ẩn key ${slot.label}`}
+                      >
+                        {showing ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="btn-group">
+                    {slot.getKeyUrl && (
+                      <a
+                        href={slot.getKeyUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-xs btn-primary"
+                        style={{ textDecoration: "none" }}
+                      >
+                        <ExternalLink size={11} /> ⚡ {slot.getKeyLabel}
+                      </a>
+                    )}
+                    {slot.id !== "ollama" && (
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        disabled={testingAi}
+                        onClick={async () => {
+                          try {
+                            const clip = (await navigator.clipboard.readText()).trim();
+                            if (!clip) {
+                              setAiStatus({ ok: false, text: "Clipboard đang trống." });
+                              return;
+                            }
+                            const nextCfg = activateSlot(slot.id, { apiKey: clip });
+                            await handleTestAi(nextCfg);
+                          } catch {
+                            setAiStatus({
+                              ok: false,
+                              text: "Trình duyệt chặn đọc clipboard — hãy dán trực tiếp vào ô trên.",
+                            });
+                          }
+                        }}
+                      >
+                        <ClipboardPaste size={11} /> Dán &amp; Test
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-success"
+                      disabled={testingAi || !hasKey}
+                      onClick={() => {
+                        const nextCfg = activateSlot(slot.id);
+                        void handleTestAi(nextCfg);
+                      }}
+                    >
+                      {testingAi ? <Loader2 size={11} className="spin" /> : <Bot size={11} />}
+                      Test kết nối
+                    </button>
+                  </div>
+
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.45 }}>
+                    {slot.note}
+                  </div>
+                </div>
+              );
+            })()}
 
             {aiStatus && (
               <div className={`alert ${aiStatus.ok ? "alert-success" : "alert-error"}`}>
                 {aiStatus.text}
               </div>
             )}
+
+            {/* Collapsible Advanced Model & Speed Options (auto-fastest works out-of-the-box!) */}
+            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                style={{ width: "100%", justifyContent: "space-between", padding: "4px 6px" }}
+                onClick={() => setShowAdvancedAi((v) => !v)}
+              >
+                <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                  Tùy chỉnh Model ({activeSlotMeta.label}: <code>{aiConfig.model}</code>)
+                </span>
+                <span style={{ fontSize: 11 }}>{showAdvancedAi ? "▲ Ẩn" : "▼ Mở rộng"}</span>
+              </button>
+
+              {showAdvancedAi && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                  <div className="field">
+                    <div className="field-label">
+                      <label htmlFor="ai-model-input">Model ({activeSlotMeta.label})</label>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={handleLoadModels}
+                        disabled={loadingModels}
+                      >
+                        {loadingModels ? (
+                          <Loader2 size={11} className="spin" />
+                        ) : (
+                          <RefreshCw size={11} />
+                        )}
+                        Tải ds model
+                      </button>
+                    </div>
+                    <input
+                      id="ai-model-input"
+                      type="text"
+                      className="input mono"
+                      value={aiConfig.model}
+                      onChange={(e) => updateSlotField(activeSlotId, { model: e.target.value })}
+                    />
+                    <div className="btn-group" style={{ marginTop: 4 }}>
+                      {quickModels.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`btn btn-xs ${aiConfig.model === m ? "btn-primary" : ""}`}
+                          onClick={() => updateSlotField(activeSlotId, { model: m })}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={aiConfig.fastMode}
+                      onChange={() =>
+                        onChangeAiConfig({ ...aiConfig, fastMode: !aiConfig.fastMode })
+                      }
+                    />
+                    ⚡ Chế độ nhanh nhất (tự chọn model nhanh, bài khó tự nâng AI mạnh)
+                  </label>
+                  <label className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={aiConfig.autoFallback}
+                      onChange={() =>
+                        onChangeAiConfig({ ...aiConfig, autoFallback: !aiConfig.autoFallback })
+                      }
+                    />
+                    Tự chuyển sang AI khác khi gặp lỗi 429 / 503 / hết credit
+                  </label>
+                </div>
+              )}
+            </div>
           </form>
         </section>
       </div>

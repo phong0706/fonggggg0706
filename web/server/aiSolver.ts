@@ -2854,53 +2854,60 @@ export async function analyzeTeacherReviewWithAi(
     .filter(Boolean)
     .join("\n");
 
-  const callRes = await callProviderJson(
-    { ...config, fastMode: true },
-    systemPrompt,
-    userPrompt,
-    22_000,
-    { preferStrongerModel: config.fastMode === false, maxOutputTokens: 3200 }
-  );
+  const expectIssues =
+    /fail|chưa hoàn thành|cần sửa|lỗi|không đạt|0\/|thiếu|sai|reject|incomplete/i.test(
+      `${params.statusLabel || ""} ${params.teacherFeedback}`
+    );
 
-  let parsed: Record<string, unknown> = {};
+  const runOnce = async (preferStronger: boolean) => {
+    const callRes = await callProviderJson(
+      { ...config, fastMode: !preferStronger },
+      systemPrompt,
+      userPrompt,
+      16_000,
+      { preferStrongerModel: preferStronger, maxOutputTokens: 2600 }
+    );
+    const parsed = JSON.parse(extractJsonText(callRes.text)) as Record<string, unknown>;
+    const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
+    const issues: ReviewIssueFinding[] = rawIssues
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+      .slice(0, 15)
+      .map((it) => {
+        const sev = String(it.severity ?? "error").toLowerCase();
+        const severity: ReviewIssueFinding["severity"] =
+          sev === "warning" ? "warning" : sev === "suggestion" ? "suggestion" : "error";
+        const lineStart = Math.max(1, Number(it.lineStart) || 1);
+        const lineEnd = Math.max(lineStart, Number(it.lineEnd) || lineStart);
+        return {
+          file: String(it.file ?? "code").trim(),
+          lineStart,
+          lineEnd,
+          severity,
+          codeSnippet: String(it.codeSnippet ?? "").trim().slice(0, 400),
+          reason: String(it.reason ?? "").trim(),
+          suggestedFix: String(it.suggestedFix ?? "").trim(),
+        };
+      })
+      .filter((it) => Boolean(it.reason || it.suggestedFix));
+    return { parsed, issues, usedModel: callRes.usedModel };
+  };
+
+  let out: { parsed: Record<string, unknown>; issues: ReviewIssueFinding[]; usedModel: string };
   try {
-    parsed = JSON.parse(extractJsonText(callRes.text)) as Record<string, unknown>;
+    out = await runOnce(config.fastMode === false);
+    if (out.issues.length === 0 && expectIssues) {
+      out = await runOnce(true);
+    }
   } catch {
-    parsed = {
-      summary: "Đã phân tích nhận xét giảng viên nhưng phản hồi không đúng cấu trúc JSON.",
-      rootCause: "Cần xem lại các điểm giảng viên nêu trong nhận xét.",
-      issues: [],
-    };
+    out = await runOnce(true);
   }
 
-  const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
-  const issues: ReviewIssueFinding[] = rawIssues
-    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
-    .slice(0, 15)
-    .map((it) => {
-      const sev = String(it.severity ?? "error").toLowerCase();
-      const severity: ReviewIssueFinding["severity"] =
-        sev === "warning" ? "warning" : sev === "suggestion" ? "suggestion" : "error";
-      const lineStart = Math.max(1, Number(it.lineStart) || 1);
-      const lineEnd = Math.max(lineStart, Number(it.lineEnd) || lineStart);
-      return {
-        file: String(it.file ?? "code").trim(),
-        lineStart,
-        lineEnd,
-        severity,
-        codeSnippet: String(it.codeSnippet ?? "").trim().slice(0, 400),
-        reason: String(it.reason ?? "").trim(),
-        suggestedFix: String(it.suggestedFix ?? "").trim(),
-      };
-    })
-    .filter((it) => Boolean(it.reason || it.suggestedFix));
-
   return {
-    summary: String(parsed.summary ?? "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
-    rootCause: String(parsed.rootCause ?? "").trim(),
-    issues,
+    summary: String(out.parsed.summary ?? "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
+    rootCause: String(out.parsed.rootCause ?? "").trim(),
+    issues: out.issues,
     provider,
-    usedModel: callRes.usedModel,
+    usedModel: out.usedModel,
     durationMs: Date.now() - startedAt,
   };
 }

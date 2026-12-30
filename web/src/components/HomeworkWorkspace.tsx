@@ -859,7 +859,10 @@ export function HomeworkWorkspace({
     };
   }, [hwSubmissions, selectedHw]);
 
-  const handleFetchStarter = async (url: string): Promise<GithubFileInput[]> => {
+  const handleFetchStarter = async (
+    url: string,
+    opts?: { silent?: boolean }
+  ): Promise<GithubFileInput[]> => {
     setLoadingStarter(true);
     try {
       const res = await fetchGithubStarterApi(url, githubConfig.token || undefined);
@@ -869,13 +872,19 @@ export function HomeworkWorkspace({
         setRepoBaseline(baseMap);
         setFiles(res.files);
         setActiveFileIdx(0);
-        onToast("success", `Đã tải ${res.files.length} tệp khởi đầu từ GitHub.`);
+        if (!opts?.silent) {
+          onToast("success", `Đã tải ${res.files.length} tệp khởi đầu từ GitHub.`);
+        }
         return res.files;
       }
-      onToast("info", "Không tìm thấy tệp khởi đầu tại đường dẫn GitHub này.");
+      if (!opts?.silent) {
+        onToast("info", "Không tìm thấy tệp khởi đầu tại đường dẫn GitHub này.");
+      }
       return [];
     } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
+      if (!opts?.silent) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      }
       return [];
     } finally {
       setLoadingStarter(false);
@@ -1351,6 +1360,7 @@ export function HomeworkWorkspace({
       opts?: { silent?: boolean; stayOnCurrentTab?: boolean }
     ) => {
       if (!selectedHw) return;
+      const targetHwId = selectedHw.id;
       if (!isAiReady) {
         if (!opts?.silent) {
           onToast("error", "Chưa nhập AI API Key. Mở tab Cài Đặt để cấu hình trước.");
@@ -1361,12 +1371,20 @@ export function HomeworkWorkspace({
       if (!opts?.stayOnCurrentTab) setLeftTab("review");
       setAnalyzingReview(true);
       try {
-        // Auto-load OLD code (read-only) if editor is empty so AI compares exact lines — NEVER modifies code!
-        let targetFiles = files;
+        // Auto-load LATEST submitted code (read-only) if editor is empty so AI compares exact lines — NEVER modifies code!
+        let targetFiles =
+          files.length > 0
+            ? files
+            : HW_FILES_DRAFT_CACHE.get(targetHwId)?.files ?? [];
         if (targetFiles.length === 0) {
-          const subWithUrl = hwSubmissions.find((s) => Boolean(s.githubUrl));
-          if (subWithUrl?.githubUrl) {
-            const loaded = await handleFetchStarter(subWithUrl.githubUrl);
+          const latestGithubUrl =
+            selectedSubState.submittedUrl ||
+            selectedHw.completion?.githubUrl ||
+            hwSubmissions.find((s) => Boolean(s.githubUrl))?.githubUrl ||
+            selectedHw.starterUrls?.[0] ||
+            "";
+          if (latestGithubUrl) {
+            const loaded = await handleFetchStarter(latestGithubUrl, { silent: opts?.silent });
             if (loaded.length > 0) targetFiles = loaded;
           } else if (githubConfig.token.trim() && effectiveOwner && repoName.trim()) {
             const loaded = await handleLoadExistingRepoFiles(true);
@@ -1374,16 +1392,39 @@ export function HomeworkWorkspace({
           }
         }
 
-        const res = await analyzeTeacherReviewWithAiApi({
-          aiConfig,
-          title: selectedHw.title,
-          description: selectedHw.description,
-          teacherFeedback: reviewText,
-          statusLabel,
-          courseName: course?.name,
-          sessionName: selectedSessionMeta?.sessionName,
-          codeFiles: targetFiles,
-        });
+        // Abort if user switched to another homework while loading files
+        if (selectedHwIdRef.current !== targetHwId) return;
+
+        const isFailHint =
+          /fail|chưa hoàn thành|cần sửa|lỗi|không đạt|0\//i.test(
+            `${statusLabel || ""} ${reviewText}`
+          );
+
+        const callAnalyze = () =>
+          analyzeTeacherReviewWithAiApi({
+            aiConfig,
+            title: selectedHw.title,
+            description: selectedHw.description,
+            teacherFeedback: reviewText,
+            statusLabel,
+            courseName: course?.name,
+            sessionName: selectedSessionMeta?.sessionName,
+            codeFiles: targetFiles,
+          });
+
+        let res = await callAnalyze();
+        // Auto-retry once if a FAIL homework unexpectedly returned 0 issues (e.g. model hiccup)
+        if (
+          selectedHwIdRef.current === targetHwId &&
+          res.ok &&
+          (res.issues?.length ?? 0) === 0 &&
+          isFailHint
+        ) {
+          res = await callAnalyze();
+        }
+
+        if (selectedHwIdRef.current !== targetHwId) return;
+
         if (res.ok) {
           const result: AnalyzeReviewResult = {
             summary: res.summary || "Đã hoàn tất đối chiếu code cũ với nhận xét.",
@@ -1393,17 +1434,26 @@ export function HomeworkWorkspace({
             usedModel: res.usedModel || aiConfig.model,
             durationMs: res.durationMs ?? 0,
           };
-          setReviewAnalysisMap((prev) => ({ ...prev, [selectedHw.id]: result }));
+          // If silent auto-run STILL yielded 0 issues on a FAIL homework, unlock autoAnalyzedIdsRef so user can re-trigger cleanly
+          if (opts?.silent && result.issues.length === 0 && isFailHint) {
+            autoAnalyzedIdsRef.current.delete(targetHwId);
+          } else {
+            setReviewAnalysisMap((prev) => ({ ...prev, [targetHwId]: result }));
+          }
           if (!opts?.silent) {
             onToast(
               "success",
               `Đã phân tích ${result.issues.length} gợi ý sửa (chỉ text — chưa tự sửa code).`
             );
           }
-        } else if (!opts?.silent) {
-          onToast("error", res.error || "Không phân tích được nhận xét giảng viên.");
+        } else {
+          autoAnalyzedIdsRef.current.delete(targetHwId);
+          if (!opts?.silent) {
+            onToast("error", res.error || "Không phân tích được nhận xét giảng viên.");
+          }
         }
       } catch (err) {
+        autoAnalyzedIdsRef.current.delete(targetHwId);
         if (!opts?.silent) {
           onToast("error", err instanceof Error ? err.message : String(err));
         }
@@ -1412,7 +1462,7 @@ export function HomeworkWorkspace({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [aiConfig, course?.name, effectiveOwner, files, githubConfig.token, hwSubmissions, isAiReady, onOpenSettings, onToast, repoName, selectedHw, selectedSessionMeta?.sessionName]
+    [aiConfig, course?.name, effectiveOwner, files, githubConfig.token, hwSubmissions, isAiReady, onOpenSettings, onToast, repoName, selectedHw, selectedSessionMeta?.sessionName, selectedSubState.submittedUrl]
   );
 
   // AUTO text-only comparison when opening a homework that has teacher feedback or failed status.
@@ -1426,10 +1476,16 @@ export function HomeworkWorkspace({
       (r) => !r.homeworkId || r.homeworkId === selectedHw.id
     );
     const hasNote = Boolean(sessionTeacherNote && sessionTeacherNote.trim());
-    const failedSub = hwSubmissions.find(
-      (s) => s.aiDecision && s.aiDecision.toUpperCase() !== "PASS" && Boolean(s.aiSummary)
-    );
-    if (rel.length === 0 && !hasNote && !failedSub) return;
+    const latestFailedSub =
+      selectedSubState.latestSub &&
+      selectedSubState.latestSub.aiDecision &&
+      selectedSubState.latestSub.aiDecision.toUpperCase() !== "PASS"
+        ? selectedSubState.latestSub
+        : hwSubmissions.find(
+            (s) => s.aiDecision && s.aiDecision.toUpperCase() !== "PASS" && Boolean(s.aiSummary)
+          );
+    const isFailedHw = Boolean(latestFailedSub) || selectedSubState.isFailed;
+    if (rel.length === 0 && !hasNote && !isFailedHw) return;
 
     const feedback = [
       ...(hasNote ? [`[Nhận xét chung buổi học]: ${sessionTeacherNote!.trim()}`] : []),
@@ -1437,20 +1493,22 @@ export function HomeworkWorkspace({
         (r) =>
           `[${r.reviewerName}${r.score !== undefined ? ` · Điểm ${r.score}` : ""}${r.status ? ` · ${r.status}` : ""}]: ${r.comment}`
       ),
-      ...(rel.length === 0 && !hasNote && failedSub?.aiSummary
-        ? [`[Phản hồi chấm tự động · ${failedSub.aiDecision}]: ${failedSub.aiSummary}`]
-        : []),
+      ...(rel.length === 0 && !hasNote && latestFailedSub?.aiSummary
+        ? [`[Phản hồi chấm tự động · ${latestFailedSub.aiDecision} · ${latestFailedSub.aiScore ?? 0}/${latestFailedSub.aiMaxScore ?? 100}]: ${latestFailedSub.aiSummary}`]
+        : rel.length === 0 && !hasNote && isFailedHw
+          ? [`[Trạng thái chấm tự động]: ${selectedSubState.aiDecision || "FAIL"} (${selectedSubState.aiScore ?? 0}/${selectedSubState.aiMaxScore ?? 100}) — hãy kiểm tra toàn bộ code so với đề bài và file test để tìm mọi lỗi gây FAIL.`]
+          : []),
     ]
       .filter(Boolean)
       .join("\n");
     if (!feedback.trim()) return;
 
     autoAnalyzedIdsRef.current.add(selectedHw.id);
-    void handleAnalyzeTeacherReview(feedback, failedSub ? "Chưa hoàn thành" : "Có nhận xét GV", {
+    void handleAnalyzeTeacherReview(feedback, isFailedHw ? "Chưa hoàn thành / FAIL" : "Có nhận xét GV", {
       silent: true,
       stayOnCurrentTab: true,
     });
-  }, [analyzingReview, handleAnalyzeTeacherReview, hwSubmissions, isAiReady, reviewAnalysisMap, selectedHw, sessionTeacherNote, solvingAi, teacherReviews]);
+  }, [analyzingReview, handleAnalyzeTeacherReview, hwSubmissions, isAiReady, reviewAnalysisMap, selectedHw, selectedSubState.aiDecision, selectedSubState.aiMaxScore, selectedSubState.aiScore, selectedSubState.isFailed, selectedSubState.latestSub, sessionTeacherNote, solvingAi, teacherReviews]);
 
   const handleOpenDiffForFile = (fileName: string) => {
     const clean = fileName.trim().toLowerCase();
