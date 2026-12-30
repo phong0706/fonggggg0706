@@ -23,6 +23,7 @@ import {
   Square,
   Trophy,
   Unlock,
+  Users,
   Video,
   X,
   Zap,
@@ -33,6 +34,7 @@ import type {
   CourseResourceItem,
   CourseSyncConfig,
   CourseSyncRunState,
+  LiveUserStats,
   MultiCourseProgressItem,
   NormalizedCourse,
   NormalizedLesson,
@@ -43,6 +45,7 @@ import type {
 
 interface SessionWorkspaceProps {
   forceHome?: boolean;
+  liveUserStats?: LiveUserStats;
   profile?: StudentProfile | null;
   courses?: NormalizedCourse[];
   onSelectCourse?: (courseId: string) => void;
@@ -103,6 +106,7 @@ function formatDuration(sec?: number): string | null {
 
 export function SessionWorkspace({
   forceHome = false,
+  liveUserStats,
   profile,
   courses = [],
   onSelectCourse,
@@ -763,6 +767,36 @@ export function SessionWorkspace({
                       <div className="kpi-clay-label">Tổng buổi đã mở khóa</div>
                     </div>
                   </div>
+                  {liveUserStats && (
+                    <div className="kpi-clay kpi-violet">
+                      <div className="kpi-clay-icon">
+                        <Users size={20} />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="kpi-clay-num">{liveUserStats.totalUsers}</div>
+                        <div className="kpi-clay-label">Tổng người sử dụng</div>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            marginTop: 5,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <span style={{ color: "#34d399", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <span className="live-online-dot" />
+                            {liveUserStats.onlineUsers} online
+                          </span>
+                          <span style={{ color: "var(--text-muted)" }}>
+                            · {liveUserStats.offlineUsers} offline
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </section>
 
                 {/* Colorful 3D Course Cards Grid */}

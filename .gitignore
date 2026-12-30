@@ -35,3 +35,4 @@ desktop.ini
 *.tmp
 *.bak
 Gemini-4-Neon.md
+web/server/.presence-stats.json

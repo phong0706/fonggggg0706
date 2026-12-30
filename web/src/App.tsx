@@ -10,6 +10,7 @@ import {
   Settings,
   ShieldCheck,
   UserCheck,
+  Users,
   X,
   Zap,
 } from "lucide-react";
@@ -19,12 +20,15 @@ import {
   fetchCourses,
   fetchSessionDetail,
   getHealth,
+  getPresenceStreamUrl,
   listGithubReposApi,
   loadEnvTokens,
   refreshAuthToken,
   runFlashcardAction,
   runSilentAiQuizAction,
   saveEnvTokens,
+  sendPresenceHeartbeat,
+  sendPresenceLeave,
   setTokenRefreshListener,
   streamCourseAutoSync,
   streamCourseFlashcardsSync,
@@ -56,6 +60,7 @@ import type {
   GithubConfig,
   GithubRepoSummary,
   GithubUserInfo,
+  LiveUserStats,
   MultiCourseProgressItem,
   NormalizedCourse,
   NormalizedLesson,
@@ -202,6 +207,27 @@ export default function App() {
   const [loadingResources, setLoadingResources] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
+  const [liveUserStats, setLiveUserStats] = useState<LiveUserStats>({
+    totalUsers: 1,
+    onlineUsers: 1,
+    offlineUsers: 0,
+    updatedAt: Date.now(),
+  });
+  const [visitorId] = useState<string>(() => {
+    try {
+      const key = "rikkei_lms_visitor_id_v1";
+      const existing = localStorage.getItem(key);
+      if (existing) return existing;
+      const generated =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `v-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(key, generated);
+      return generated;
+    } catch {
+      return `v-${Date.now()}`;
+    }
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem("lms_sidebar_collapsed") === "1";
@@ -563,6 +589,81 @@ export default function App() {
   const handleGoHome = useCallback(() => {
     setActiveTab("home");
   }, []);
+
+  // Real-time user presence (SSE live stream + 15s heartbeat fallback + pagehide leave beacon)
+  useEffect(() => {
+    const activePresenceId = profile?.id ? `stu:${profile.id}` : visitorId;
+    let closed = false;
+    let es: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const applyStats = (data: Partial<LiveUserStats>) => {
+      if (
+        typeof data.totalUsers === "number" &&
+        typeof data.onlineUsers === "number" &&
+        typeof data.offlineUsers === "number"
+      ) {
+        setLiveUserStats({
+          totalUsers: data.totalUsers,
+          onlineUsers: data.onlineUsers,
+          offlineUsers: data.offlineUsers,
+          updatedAt: data.updatedAt ?? Date.now(),
+        });
+      }
+    };
+
+    const doHeartbeat = () => {
+      void sendPresenceHeartbeat(visitorId, profile?.id ? `stu:${profile.id}` : undefined)
+        .then((res) => {
+          if (!closed && res.ok) applyStats(res);
+        })
+        .catch(() => {});
+    };
+
+    const connectStream = () => {
+      if (closed || typeof EventSource === "undefined") return;
+      try {
+        es = new EventSource(getPresenceStreamUrl(activePresenceId));
+        es.onmessage = (ev) => {
+          try {
+            const parsed = JSON.parse(ev.data) as Partial<LiveUserStats>;
+            applyStats(parsed);
+          } catch {
+            // ignore malformed frame
+          }
+        };
+        es.onerror = () => {
+          es?.close();
+          es = null;
+          if (!closed && !reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              connectStream();
+            }, 4000);
+          }
+        };
+      } catch {
+        // fallback to heartbeat interval
+      }
+    };
+
+    doHeartbeat();
+    connectStream();
+    const hbInterval = setInterval(doHeartbeat, 15_000);
+
+    const handleLeave = () => {
+      sendPresenceLeave(visitorId, profile?.id ? `stu:${profile.id}` : undefined);
+    };
+    window.addEventListener("pagehide", handleLeave);
+
+    return () => {
+      closed = true;
+      clearInterval(hbInterval);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      es?.close();
+      window.removeEventListener("pagehide", handleLeave);
+    };
+  }, [profile?.id, visitorId]);
 
   // Global Ctrl+K / Cmd+K shortcut for Global Search
   useEffect(() => {
@@ -1173,6 +1274,16 @@ export default function App() {
         </nav>
 
         <div className="topbar-status-group">
+          <span
+            className="live-users-pill"
+            title={`Đang online: ${liveUserStats.onlineUsers} · Đã dùng (offline): ${liveUserStats.offlineUsers} · Tổng người dùng: ${liveUserStats.totalUsers} (cập nhật real-time)`}
+          >
+            <span className="live-online-dot" />
+            <span>{liveUserStats.onlineUsers}</span>
+            <span style={{ opacity: 0.45 }}>/</span>
+            <Users size={11} style={{ color: "#38bdf8" }} />
+            <span>{liveUserStats.totalUsers}</span>
+          </span>
           <button
             type="button"
             className="btn btn-xs"
@@ -1277,6 +1388,7 @@ export default function App() {
           {(activeTab === "home" || activeTab === "unlock") && (
             <SessionWorkspace
               forceHome={activeTab === "home"}
+              liveUserStats={liveUserStats}
               profile={profile}
               courses={courses}
               onSelectCourse={handleSelectCourse}

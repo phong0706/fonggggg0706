@@ -18,6 +18,7 @@ import type {
   HomeworkOrderOption,
   HomeworkSubmission,
   HomeworkTeacherReview,
+  LiveUserStats,
   NormalizedCourse,
   NormalizedLesson,
   NormalizedPractice,
@@ -145,6 +146,37 @@ export async function getHealth() {
     endpointCatalogCount: number;
     envStatus: ApiEnvStatus;
   }>("/api/health");
+}
+
+export async function sendPresenceHeartbeat(visitorId: string, userId?: string) {
+  return fetchJson<{ ok: boolean } & LiveUserStats>("/api/stats/heartbeat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ visitorId, userId }),
+  });
+}
+
+export function sendPresenceLeave(visitorId: string, userId?: string) {
+  const url = resolveApiUrl("/api/stats/leave");
+  const payload = JSON.stringify({ visitorId, userId });
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      navigator.sendBeacon(url, new Blob([payload], { type: "application/json" }));
+      return;
+    }
+  } catch {
+    // ignore
+  }
+  void fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: payload,
+    keepalive: true,
+  }).catch(() => {});
+}
+
+export function getPresenceStreamUrl(id: string): string {
+  return resolveApiUrl(`/api/stats/stream?id=${encodeURIComponent(id)}`);
 }
 
 export async function getCatalog() {

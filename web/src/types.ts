@@ -410,3 +410,10 @@ export interface GlobalSearchLessonHit {
   courseId: string;
   courseName: string;
 }
+
+export interface LiveUserStats {
+  totalUsers: number;
+  onlineUsers: number;
+  offlineUsers: number;
+  updatedAt: number;
+}

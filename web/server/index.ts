@@ -257,6 +257,207 @@ app.get("/api/health", (_req: Request, res: Response) => {
   });
 });
 
+// ----------------------------------------------------------------------------
+// Real-Time User Presence & Total Users Tracker (Online + Offline)
+// ----------------------------------------------------------------------------
+
+interface PresenceRecord {
+  firstSeen: number;
+  lastSeen: number;
+}
+
+const PRESENCE_FILE =
+  process.env.STATS_FILE || path.resolve(SERVER_DIR, ".presence-stats.json");
+const ONLINE_WINDOW_MS = 45_000;
+const presenceUsers = new Map<string, PresenceRecord>();
+const presenceActiveStreams = new Map<Response, string>();
+let presencePersistTimer: NodeJS.Timeout | null = null;
+
+function loadPresenceFromDisk() {
+  try {
+    if (!fs.existsSync(PRESENCE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(PRESENCE_FILE, "utf-8")) as {
+      users?: Record<string, PresenceRecord>;
+    };
+    if (raw?.users && typeof raw.users === "object") {
+      for (const [id, rec] of Object.entries(raw.users)) {
+        if (rec && typeof rec.firstSeen === "number" && typeof rec.lastSeen === "number") {
+          presenceUsers.set(id, rec);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt/unwritable disk
+  }
+}
+
+function schedulePresencePersist() {
+  if (presencePersistTimer) return;
+  presencePersistTimer = setTimeout(() => {
+    presencePersistTimer = null;
+    try {
+      const obj: Record<string, PresenceRecord> = {};
+      for (const [id, rec] of presenceUsers.entries()) {
+        obj[id] = rec;
+      }
+      fs.writeFileSync(
+        PRESENCE_FILE,
+        JSON.stringify({ updatedAt: Date.now(), users: obj }),
+        "utf-8"
+      );
+    } catch {
+      // ignore read-only FS errors
+    }
+  }, 1500);
+}
+
+loadPresenceFromDisk();
+
+function computePresenceStats() {
+  const now = Date.now();
+  const onlineIds = new Set<string>();
+  for (const [, uid] of presenceActiveStreams.entries()) {
+    if (uid) onlineIds.add(uid);
+  }
+  for (const [id, rec] of presenceUsers.entries()) {
+    if (now - rec.lastSeen <= ONLINE_WINDOW_MS) {
+      onlineIds.add(id);
+    }
+  }
+  const totalUsers = Math.max(presenceUsers.size, onlineIds.size);
+  const onlineUsers = onlineIds.size;
+  const offlineUsers = Math.max(0, totalUsers - onlineUsers);
+  return {
+    ok: true as const,
+    totalUsers,
+    onlineUsers,
+    offlineUsers,
+    updatedAt: now,
+  };
+}
+
+let lastBroadcastKey = "";
+
+function broadcastPresenceStats(force = false) {
+  const stats = computePresenceStats();
+  const key = `${stats.totalUsers}:${stats.onlineUsers}:${stats.offlineUsers}`;
+  if (!force && key === lastBroadcastKey) return stats;
+  lastBroadcastKey = key;
+  const payload = `data: ${JSON.stringify(stats)}\n\n`;
+  for (const streamRes of Array.from(presenceActiveStreams.keys())) {
+    try {
+      streamRes.write(payload);
+    } catch {
+      presenceActiveStreams.delete(streamRes);
+    }
+  }
+  return stats;
+}
+
+// Periodically expire timed-out users and push real-time updates
+setInterval(() => {
+  broadcastPresenceStats(false);
+}, 10_000).unref();
+
+function normalizePresenceId(body: Record<string, unknown> | undefined): string {
+  const raw = String(body?.userId || body?.visitorId || "").trim();
+  if (!raw) return "";
+  return raw.slice(0, 80);
+}
+
+app.get("/api/stats/users", (_req: Request, res: Response) => {
+  res.json(computePresenceStats());
+});
+
+app.post("/api/stats/heartbeat", (req: Request, res: Response) => {
+  const id = normalizePresenceId(req.body as Record<string, unknown> | undefined);
+  const now = Date.now();
+  if (id) {
+    const existing = presenceUsers.get(id);
+    if (existing) {
+      existing.lastSeen = now;
+    } else {
+      presenceUsers.set(id, { firstSeen: now, lastSeen: now });
+      schedulePresencePersist();
+    }
+    // Also persist periodically when lastSeen updates
+    schedulePresencePersist();
+  }
+  const stats = broadcastPresenceStats(false);
+  res.json(stats);
+});
+
+app.post("/api/stats/leave", (req: Request, res: Response) => {
+  const id = normalizePresenceId(req.body as Record<string, unknown> | undefined);
+  if (id) {
+    const existing = presenceUsers.get(id);
+    if (existing) {
+      existing.lastSeen = Date.now() - ONLINE_WINDOW_MS - 1000;
+    }
+    for (const [streamRes, sid] of Array.from(presenceActiveStreams.entries())) {
+      if (sid === id) {
+        presenceActiveStreams.delete(streamRes);
+      }
+    }
+  }
+  const stats = broadcastPresenceStats(false);
+  res.json(stats);
+});
+
+app.get("/api/stats/stream", (req: Request, res: Response) => {
+  const id = String(req.query.id || "").trim().slice(0, 80);
+  const now = Date.now();
+  if (id) {
+    const existing = presenceUsers.get(id);
+    if (existing) {
+      existing.lastSeen = now;
+    } else {
+      presenceUsers.set(id, { firstSeen: now, lastSeen: now });
+      schedulePresencePersist();
+    }
+  }
+
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  presenceActiveStreams.set(res, id);
+
+  // Immediately push current snapshot to this client and notify others if count changed
+  const stats = broadcastPresenceStats(false);
+  try {
+    res.write(`data: ${JSON.stringify(stats)}\n\n`);
+  } catch {
+    presenceActiveStreams.delete(res);
+    return;
+  }
+
+  // Keepalive comment every 20s
+  const ping = setInterval(() => {
+    try {
+      res.write(": ping\n\n");
+    } catch {
+      clearInterval(ping);
+      presenceActiveStreams.delete(res);
+    }
+  }, 20_000);
+
+  req.on("close", () => {
+    clearInterval(ping);
+    presenceActiveStreams.delete(res);
+    if (id) {
+      const stillConnected = Array.from(presenceActiveStreams.values()).includes(id);
+      if (!stillConnected) {
+        const rec = presenceUsers.get(id);
+        if (rec) rec.lastSeen = Date.now() - ONLINE_WINDOW_MS - 1000;
+      }
+    }
+    broadcastPresenceStats(false);
+  });
+});
+
 app.get("/api/lms/catalog", (_req: Request, res: Response) => {
   res.json({
     ok: true,
