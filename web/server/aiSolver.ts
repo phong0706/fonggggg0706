@@ -229,6 +229,52 @@ async function fetchInlineImages(
   return results.filter((x): x is InlineImageAttachment => x !== null);
 }
 
+/** Auto-detect Groq (gsk_), xAI Grok (xai-), or OpenRouter (sk-or-) from API key prefix so pasting any key works out-of-the-box */
+function resolveOpenAiCompatibleTarget(
+  apiKey: string,
+  rawBaseUrl: string,
+  rawModel: string
+): { baseUrl: string; model: string } {
+  const key = apiKey.trim();
+  let baseUrl = rawBaseUrl.trim().replace(/\/+$/, "");
+  let model = rawModel.trim();
+  const isDefaultOpenAiBase =
+    !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
+  const isGenericOrOpenAiModel =
+    !model ||
+    model === "auto-fastest" ||
+    /^gpt-4/i.test(model) ||
+    /^gemini-/i.test(model);
+
+  if (key.startsWith("gsk_")) {
+    if (isDefaultOpenAiBase || baseUrl.includes("generativelanguage.googleapis.com")) {
+      baseUrl = "https://api.groq.com/openai/v1";
+    }
+    if (isGenericOrOpenAiModel) {
+      model = "llama-3.1-8b-instant";
+    }
+  } else if (key.startsWith("xai-")) {
+    if (isDefaultOpenAiBase || baseUrl.includes("generativelanguage.googleapis.com")) {
+      baseUrl = "https://api.x.ai/v1";
+    }
+    if (isGenericOrOpenAiModel) {
+      model = "grok-3-mini";
+    }
+  } else if (key.startsWith("sk-or-")) {
+    if (isDefaultOpenAiBase || baseUrl.includes("generativelanguage.googleapis.com")) {
+      baseUrl = "https://openrouter.ai/api/v1";
+    }
+    if (!model || model === "auto-fastest") {
+      model = "openai/gpt-4o-mini";
+    }
+  } else {
+    if (!baseUrl) baseUrl = "https://api.openai.com/v1";
+    if (!model || model === "auto-fastest") model = "gpt-4o-mini";
+  }
+
+  return { baseUrl, model };
+}
+
 function getDefaultBaseUrl(provider: AiProvider): string {
   if (provider === "openai") return "https://api.openai.com/v1";
   if (provider === "ollama") return "http://127.0.0.1:11434";
@@ -709,8 +755,9 @@ async function callProviderJson(
 
   const startedAt = Date.now();
   if (provider === "openai") {
-    const model = requestedModel === "auto-fastest" ? "gpt-4o-mini" : requestedModel;
-    const url = `${baseUrl}/chat/completions`;
+    const resolved = resolveOpenAiCompatibleTarget(apiKey, baseUrl, requestedModel);
+    const model = resolved.model;
+    const url = `${resolved.baseUrl}/chat/completions`;
     const userContent: unknown =
       images.length > 0
         ? [
@@ -867,7 +914,8 @@ export async function listAiModels(config: AiConfig): Promise<{
   }
 
   if (provider === "openai") {
-    const url = `${baseUrl}/models`;
+    const resolved = resolveOpenAiCompatibleTarget(apiKey, baseUrl, config.model || "");
+    const url = `${resolved.baseUrl}/models`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(20_000),

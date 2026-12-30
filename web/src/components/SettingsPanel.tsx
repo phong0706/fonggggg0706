@@ -65,25 +65,182 @@ interface SettingsPanelProps {
   onOpenGuide?: () => void;
 }
 
-const AI_PRESET_MODELS: Record<AiProvider, string[]> = {
-  gemini: [
-    "auto-fastest",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3-flash-preview",
-    "gemini-2.5-flash",
-  ],
-  openai: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "deepseek-chat"],
-  ollama: ["qwen2.5:7b", "llama3.1:8b", "gemma3:12b"],
-};
+type AiSlotId = "gemini" | "groq" | "openai" | "grok" | "ollama";
 
-const AI_DEFAULT_BASE: Record<AiProvider, string> = {
-  gemini: "https://generativelanguage.googleapis.com/v1beta",
-  openai: "https://api.openai.com/v1",
-  ollama: "http://127.0.0.1:11434",
-};
+interface AiSlotData {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+interface AiSlotMeta {
+  id: AiSlotId;
+  provider: AiProvider;
+  label: string;
+  badge: string;
+  badgeCls: string;
+  placeholder: string;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  presets: string[];
+  getKeyUrl?: string;
+  getKeyLabel?: string;
+  note: string;
+}
+
+const AI_SLOTS_META: AiSlotMeta[] = [
+  {
+    id: "gemini",
+    provider: "gemini",
+    label: "Google Gemini",
+    badge: "Miễn phí",
+    badgeCls: "badge-success",
+    placeholder: "AIzaSy... (nhiều key cách nhau dấu phẩy)",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "auto-fastest",
+    presets: [
+      "auto-fastest",
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-2.5-flash",
+    ],
+    getKeyUrl: "https://aistudio.google.com/app/apikey",
+    getKeyLabel: "Lấy Gemini Key",
+    note: "Ổn định, miễn phí, hỗ trợ đọc ảnh đề bài & xoay vòng nhiều key.",
+  },
+  {
+    id: "groq",
+    provider: "openai",
+    label: "Groq (Llama / Qwen)",
+    badge: "Miễn phí · ~0.2s",
+    badgeCls: "badge-warning",
+    placeholder: "gsk_...",
+    defaultBaseUrl: "https://api.groq.com/openai/v1",
+    defaultModel: "llama-3.1-8b-instant",
+    presets: [
+      "llama-3.1-8b-instant",
+      "llama-3.3-70b-versatile",
+      "qwen/qwen3-32b",
+      "openai/gpt-oss-20b",
+    ],
+    getKeyUrl: "https://console.groq.com/keys",
+    getKeyLabel: "Lấy Groq Key",
+    note: "Nhanh nhất cho gợi ý code Copilot thời gian thực (~0.15–0.3s, miễn phí).",
+  },
+  {
+    id: "openai",
+    provider: "openai",
+    label: "ChatGPT / OpenAI",
+    badge: "Cần nạp credit",
+    badgeCls: "badge",
+    placeholder: "sk-proj-... hoặc sk-...",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    presets: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"],
+    getKeyUrl: "https://platform.openai.com/api-keys",
+    getKeyLabel: "Lấy ChatGPT Key",
+    note: "Cần nạp tối thiểu $5 vào OpenAI Billing (không dùng chung gói ChatGPT Plus web).",
+  },
+  {
+    id: "grok",
+    provider: "openai",
+    label: "xAI Grok",
+    badge: "Cần credit xAI",
+    badgeCls: "badge-purple",
+    placeholder: "xai-...",
+    defaultBaseUrl: "https://api.x.ai/v1",
+    defaultModel: "grok-3-mini",
+    presets: ["grok-3-mini", "grok-3-fast", "grok-3"],
+    getKeyUrl: "https://console.x.ai",
+    getKeyLabel: "Lấy Grok Key",
+    note: "API từ console.x.ai (đầu key xai-...).",
+  },
+  {
+    id: "ollama",
+    provider: "ollama",
+    label: "Ollama Local",
+    badge: "Offline · Free",
+    badgeCls: "badge-accent",
+    placeholder: "http://127.0.0.1:11434",
+    defaultBaseUrl: "http://127.0.0.1:11434",
+    defaultModel: "qwen2.5:7b",
+    presets: ["qwen2.5:7b", "llama3.1:8b", "gemma3:12b"],
+    note: "Chạy AI trực tiếp trên máy tính cá nhân, không cần API Key.",
+  },
+];
+
+const AI_SLOTS_STORAGE_KEY = "rikkei_ai_slots_v1";
+
+function detectSlotFromAiConfig(cfg: AiConfig): AiSlotId {
+  if (cfg.provider === "ollama") return "ollama";
+  if (cfg.provider === "gemini") return "gemini";
+  const key = (cfg.apiKey || "").trim();
+  const base = (cfg.baseUrl || "").toLowerCase();
+  if (key.startsWith("gsk_") || base.includes("api.groq.com")) return "groq";
+  if (key.startsWith("xai-") || base.includes("api.x.ai")) return "grok";
+  return "openai";
+}
+
+function loadAiSlots(current: AiConfig): Record<AiSlotId, AiSlotData> {
+  const defaults: Record<AiSlotId, AiSlotData> = {
+    gemini: {
+      apiKey: "",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      model: "auto-fastest",
+    },
+    groq: {
+      apiKey: "",
+      baseUrl: "https://api.groq.com/openai/v1",
+      model: "llama-3.1-8b-instant",
+    },
+    openai: {
+      apiKey: "",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+    },
+    grok: {
+      apiKey: "",
+      baseUrl: "https://api.x.ai/v1",
+      model: "grok-3-mini",
+    },
+    ollama: {
+      apiKey: "",
+      baseUrl: "http://127.0.0.1:11434",
+      model: "qwen2.5:7b",
+    },
+  };
+
+  try {
+    const raw = localStorage.getItem(AI_SLOTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Record<AiSlotId, Partial<AiSlotData>>>;
+      for (const meta of AI_SLOTS_META) {
+        const s = parsed[meta.id];
+        if (s) {
+          defaults[meta.id] = {
+            apiKey: typeof s.apiKey === "string" ? s.apiKey : defaults[meta.id].apiKey,
+            baseUrl: typeof s.baseUrl === "string" && s.baseUrl ? s.baseUrl : defaults[meta.id].baseUrl,
+            model: typeof s.model === "string" && s.model ? s.model : defaults[meta.id].model,
+          };
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // Always seed the currently active slot from live aiConfig
+  const activeSlot = detectSlotFromAiConfig(current);
+  if (current.apiKey?.trim() || activeSlot === "ollama") {
+    defaults[activeSlot] = {
+      apiKey: current.apiKey || "",
+      baseUrl: current.baseUrl || defaults[activeSlot].baseUrl,
+      model: current.model || defaults[activeSlot].model,
+    };
+  }
+  return defaults;
+}
 
 export function SettingsPanel({
   config,
@@ -110,9 +267,24 @@ export function SettingsPanel({
   onOpenGuide,
 }: SettingsPanelProps) {
   const [showLmsToken, setShowLmsToken] = useState(false);
-  const [showAiKey, setShowAiKey] = useState(false);
+  const [showSlotKeys, setShowSlotKeys] = useState<Record<string, boolean>>({});
   const [showGhToken, setShowGhToken] = useState(false);
   const [showCopilotToken, setShowCopilotToken] = useState(false);
+
+  const [aiSlots, setAiSlots] = useState<Record<AiSlotId, AiSlotData>>(() =>
+    loadAiSlots(aiConfig)
+  );
+  const activeSlotId = detectSlotFromAiConfig(aiConfig);
+  const activeSlotMeta =
+    AI_SLOTS_META.find((m) => m.id === activeSlotId) ?? AI_SLOTS_META[0];
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AI_SLOTS_STORAGE_KEY, JSON.stringify(aiSlots));
+    } catch {
+      // ignore
+    }
+  }, [aiSlots]);
 
   const [testingAi, setTestingAi] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -283,15 +455,38 @@ export function SettingsPanel({
     }
   };
 
-  const switchProvider = (provider: AiProvider) => {
-    onChangeAiConfig({
+  const buildConfigForSlot = (slotId: AiSlotId, override?: Partial<AiSlotData>): AiConfig => {
+    const meta = AI_SLOTS_META.find((m) => m.id === slotId) ?? AI_SLOTS_META[0];
+    const data = { ...aiSlots[slotId], ...override };
+    return {
       ...aiConfig,
-      provider,
-      baseUrl: AI_DEFAULT_BASE[provider],
-      model: AI_PRESET_MODELS[provider][0],
-    });
+      provider: meta.provider,
+      apiKey: data.apiKey.trim(),
+      baseUrl: data.baseUrl.trim() || meta.defaultBaseUrl,
+      model: data.model.trim() || meta.defaultModel,
+    };
+  };
+
+  const activateSlot = (slotId: AiSlotId, override?: Partial<AiSlotData>) => {
+    const nextCfg = buildConfigForSlot(slotId, override);
+    if (override) {
+      setAiSlots((prev) => ({
+        ...prev,
+        [slotId]: { ...prev[slotId], ...override },
+      }));
+    }
+    onChangeAiConfig(nextCfg);
     setLiveModels([]);
     setAiStatus(null);
+    return nextCfg;
+  };
+
+  const updateSlotField = (slotId: AiSlotId, patch: Partial<AiSlotData>) => {
+    const updated = { ...aiSlots[slotId], ...patch };
+    setAiSlots((prev) => ({ ...prev, [slotId]: updated }));
+    if (slotId === activeSlotId) {
+      onChangeAiConfig(buildConfigForSlot(slotId, updated));
+    }
   };
 
   const handleLoadModels = async () => {
@@ -400,10 +595,10 @@ export function SettingsPanel({
 
   const quickModels =
     liveModels.length > 0
-      ? aiConfig.provider === "gemini"
+      ? activeSlotId === "gemini"
         ? ["auto-fastest", ...liveModels.filter((m) => m !== "auto-fastest").slice(0, 8)]
         : liveModels.slice(0, 8)
-      : AI_PRESET_MODELS[aiConfig.provider];
+      : activeSlotMeta.presets;
 
   return (
     <div className="settings-page">
@@ -1005,132 +1200,176 @@ export function SettingsPanel({
           </div>
 
           <form className="clean-card-body" onSubmit={(e) => e.preventDefault()} autoComplete="off">
-            <div className="btn-group">
-              {(["gemini", "openai", "ollama"] as AiProvider[]).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className={`btn btn-xs ${aiConfig.provider === p ? "btn-primary" : ""}`}
-                  onClick={() => switchProvider(p)}
-                >
-                  {p === "gemini" ? "Gemini" : p === "openai" ? "ChatGPT / OpenAI" : "Ollama Local"}
-                </button>
-              ))}
+            <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+              Mỗi AI có <b>ô nhập &amp; lưu key riêng biệt</b> — đổi qua lại không bao giờ bị đè hay mất key cũ.
             </div>
 
-            <div className="btn-group">
-              <a
-                href="https://aistudio.google.com/app/apikey"
-                target="_blank"
-                rel="noreferrer"
-                className="btn btn-xs btn-primary"
-                style={{ textDecoration: "none" }}
-                title="Mở Google AI Studio để tạo Gemini API Key miễn phí"
-              >
-                <ExternalLink size={12} /> ⚡ Lấy Gemini Key (1-Click)
-              </a>
-              <a
-                href="https://platform.openai.com/api-keys"
-                target="_blank"
-                rel="noreferrer"
-                className="btn btn-xs"
-                style={{
-                  textDecoration: "none",
-                  borderColor: "rgba(16, 185, 129, 0.5)",
-                  background: "rgba(16, 185, 129, 0.14)",
-                  color: "#6ee7b7",
-                }}
-                title="Mở trang tạo ChatGPT / OpenAI API Key"
-              >
-                <ExternalLink size={12} /> ⚡ Lấy ChatGPT Key (1-Click)
-              </a>
-              <a
-                href="https://console.groq.com/keys"
-                target="_blank"
-                rel="noreferrer"
-                className="btn btn-xs"
-                style={{
-                  textDecoration: "none",
-                  borderColor: "rgba(251, 146, 60, 0.5)",
-                  background: "rgba(249, 115, 22, 0.14)",
-                  color: "#fdba74",
-                }}
-                onClick={() =>
-                  onChangeAiConfig({
-                    ...aiConfig,
-                    provider: "openai",
-                    baseUrl: "https://api.groq.com/openai/v1",
-                    model: "llama-3.1-8b-instant",
-                  })
-                }
-                title="Mở Groq Console lấy API Key miễn phí (~0.15–0.3s với llama-3.1-8b-instant — nhanh nhất cho Copilot!)"
-              >
-                <ExternalLink size={12} /> ⚡ Lấy Groq Key Free (~0.3s)
-              </a>
-              {aiConfig.provider !== "ollama" && (
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  disabled={testingAi}
-                  onClick={async () => {
-                    try {
-                      const clip = (await navigator.clipboard.readText()).trim();
-                      if (!clip) {
-                        setAiStatus({ ok: false, text: "Clipboard đang trống." });
-                        return;
-                      }
-                      const nextAi = { ...aiConfig, apiKey: clip };
-                      onChangeAiConfig(nextAi);
-                      await handleTestAi(nextAi);
-                    } catch {
-                      setAiStatus({
-                        ok: false,
-                        text: "Trình duyệt chưa cấp quyền đọc clipboard — hãy dán trực tiếp vào ô bên dưới.",
-                      });
-                    }
-                  }}
-                >
-                  <ClipboardPaste size={12} /> Dán & Test AI ngay
-                </button>
-              )}
-            </div>
-
-            {aiConfig.provider !== "ollama" && (
-              <div className="field">
-                <label className="field-label" htmlFor="ai-api-key">
-                  <span>API Key ({aiConfig.provider})</span>
-                  {aiConfig.provider === "gemini" && (
-                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      Hỗ trợ nhiều key cách nhau dấu phẩy (xoay vòng tránh 429)
-                    </span>
-                  )}
-                </label>
-                <div className="input-wrap">
-                  <input
-                    id="ai-api-key"
-                    type={showAiKey ? "text" : "password"}
-                    className="input mono has-suffix"
-                    placeholder={aiConfig.provider === "gemini" ? "AIzaSy... (hoặc key1,key2)" : "sk-..."}
-                    value={aiConfig.apiKey}
-                    onChange={(e) =>
-                      onChangeAiConfig({ ...aiConfig, apiKey: e.target.value.trim() })
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="input-suffix-btn"
-                    onClick={() => setShowAiKey((v) => !v)}
-                    aria-label="Hiện/ẩn AI Key"
+            {/* 5 Independent AI Provider Boxes */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {AI_SLOTS_META.map((slot) => {
+                const isActive = activeSlotId === slot.id;
+                const data = aiSlots[slot.id];
+                const hasKey = slot.id === "ollama" ? Boolean(data.baseUrl.trim()) : Boolean(data.apiKey.trim());
+                const showing = Boolean(showSlotKeys[slot.id]);
+                return (
+                  <div
+                    key={slot.id}
+                    style={{
+                      padding: "9px 11px",
+                      borderRadius: 10,
+                      border: isActive
+                        ? "1px solid rgba(52, 211, 153, 0.55)"
+                        : "1px solid rgba(148, 163, 184, 0.18)",
+                      background: isActive
+                        ? "rgba(16, 185, 129, 0.08)"
+                        : "rgba(15, 23, 42, 0.55)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 7,
+                    }}
                   >
-                    {showAiKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-            )}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 700, fontSize: 12.5, color: "#f8fafc" }}>
+                          {slot.label}
+                        </span>
+                        <span className={`badge ${slot.badgeCls}`} style={{ fontSize: 10 }}>
+                          {slot.badge}
+                        </span>
+                        {isActive && (
+                          <span className="badge badge-success" style={{ fontSize: 10 }}>
+                            ✓ Đang dùng
+                          </span>
+                        )}
+                      </div>
 
-            <div className="field">
+                      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                        {slot.getKeyUrl && (
+                          <a
+                            href={slot.getKeyUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-xs"
+                            style={{ textDecoration: "none" }}
+                            title={`Mở trang tạo API Key cho ${slot.label}`}
+                          >
+                            <ExternalLink size={11} /> {slot.getKeyLabel}
+                          </a>
+                        )}
+                        {!isActive && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            onClick={() => activateSlot(slot.id)}
+                          >
+                            Chọn dùng
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      {slot.id === "ollama" ? (
+                        <input
+                          id="ai-slot-ollama-url"
+                          type="text"
+                          className="input mono"
+                          style={{ flex: 1 }}
+                          placeholder={slot.placeholder}
+                          value={data.baseUrl}
+                          onChange={(e) => updateSlotField("ollama", { baseUrl: e.target.value })}
+                        />
+                      ) : (
+                        <div className="input-wrap" style={{ flex: 1 }}>
+                          <input
+                            id={`ai-slot-${slot.id}`}
+                            type={showing ? "text" : "password"}
+                            className="input mono has-suffix"
+                            placeholder={slot.placeholder}
+                            value={data.apiKey}
+                            onChange={(e) =>
+                              updateSlotField(slot.id, { apiKey: e.target.value.trim() })
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="input-suffix-btn"
+                            onClick={() =>
+                              setShowSlotKeys((p) => ({ ...p, [slot.id]: !p[slot.id] }))
+                            }
+                            aria-label={`Hiện/ẩn key ${slot.label}`}
+                          >
+                            {showing ? <EyeOff size={13} /> : <Eye size={13} />}
+                          </button>
+                        </div>
+                      )}
+
+                      {slot.id !== "ollama" && (
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          disabled={testingAi}
+                          title={`Dán key từ clipboard vào ${slot.label}, chọn làm AI chính và test ngay`}
+                          onClick={async () => {
+                            try {
+                              const clip = (await navigator.clipboard.readText()).trim();
+                              if (!clip) {
+                                setAiStatus({ ok: false, text: "Clipboard đang trống." });
+                                return;
+                              }
+                              const nextCfg = activateSlot(slot.id, { apiKey: clip });
+                              await handleTestAi(nextCfg);
+                            } catch {
+                              setAiStatus({
+                                ok: false,
+                                text: "Trình duyệt chưa cấp quyền clipboard — hãy dán trực tiếp vào ô.",
+                              });
+                            }
+                          }}
+                        >
+                          <ClipboardPaste size={11} /> Dán
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-success"
+                        disabled={testingAi || !hasKey}
+                        title={`Chuyển sang ${slot.label} và test kết nối`}
+                        onClick={() => {
+                          const nextCfg = activateSlot(slot.id);
+                          void handleTestAi(nextCfg);
+                        }}
+                      >
+                        {testingAi && isActive ? (
+                          <Loader2 size={11} className="spin" />
+                        ) : (
+                          <Bot size={11} />
+                        )}
+                        Test
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{slot.note}</div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Active AI Model Selector */}
+            <div className="field" style={{ marginTop: 4 }}>
               <div className="field-label">
-                <label htmlFor="ai-model-input">Model</label>
+                <label htmlFor="ai-model-input">
+                  Model đang dùng ({activeSlotMeta.label})
+                </label>
                 <button
                   type="button"
                   className="btn btn-xs"
@@ -1146,7 +1385,10 @@ export function SettingsPanel({
                 type="text"
                 className="input mono"
                 value={aiConfig.model}
-                onChange={(e) => onChangeAiConfig({ ...aiConfig, model: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  updateSlotField(activeSlotId, { model: val });
+                }}
               />
               <div className="btn-group" style={{ marginTop: 4 }}>
                 {quickModels.map((m) => (
@@ -1154,7 +1396,7 @@ export function SettingsPanel({
                     key={m}
                     type="button"
                     className={`btn btn-xs ${aiConfig.model === m ? "btn-primary" : ""}`}
-                    onClick={() => onChangeAiConfig({ ...aiConfig, model: m })}
+                    onClick={() => updateSlotField(activeSlotId, { model: m })}
                   >
                     {m}
                   </button>
@@ -1181,18 +1423,6 @@ export function SettingsPanel({
                 />
                 Tự chuyển model khi 503 High Demand / 429 / Timeout
               </label>
-            </div>
-
-            <div className="btn-group">
-              <button
-                type="button"
-                className="btn btn-success btn-sm"
-                onClick={() => handleTestAi()}
-                disabled={testingAi || !isAiReady}
-              >
-                {testingAi ? <Loader2 size={13} className="spin" /> : <Bot size={13} />}
-                Test kết nối AI
-              </button>
             </div>
 
             {aiStatus && (
