@@ -261,8 +261,8 @@ function resolveOpenAiCompatibleTarget(
       baseUrl = "https://api.groq.com/openai/v1";
     }
     const ordered = preferStrongerModel
-      ? ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"]
-      : ["llama-3.1-8b-instant", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "qwen/qwen3-32b"];
+      ? ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
+      : ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant", "openai/gpt-oss-120b"];
     const primary = isIncompatibleModel ? ordered[0] : model;
     return {
       baseUrl,

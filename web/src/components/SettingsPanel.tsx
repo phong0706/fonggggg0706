@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   benchmarkGeminiModelsApi,
+  benchmarkGroqModelsApi,
   benchmarkGrokModelsApi,
   fetchAiModelsApi,
   listGithubReposApi,
@@ -124,15 +125,14 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     defaultModel: "auto-fastest",
     presets: [
       "auto-fastest",
-      "llama-3.1-8b-instant",
       "openai/gpt-oss-20b",
-      "llama-3.3-70b-versatile",
+      "qwen/qwen3.8-27b",
       "openai/gpt-oss-120b",
-      "qwen/qwen3-32b",
+      "llama-3.1-8b-instant",
     ],
     getKeyUrl: "https://console.groq.com/keys",
     getKeyLabel: "Lấy Groq Key",
-    note: "Auto: Copilot dùng 8B (~0.2s) · bài khó tự nâng 70B / GPT-OSS-120B / Qwen3-32B.",
+    note: "Gợi ý nhanh ~150-250ms: GPT-OSS-20B (~1000 tok/s) / Qwen3.8-27B (TTFT ~0.15s) · bài khó tự nâng GPT-OSS-120B (Streaming + Keep-Alive).",
   },
   {
     id: "openai",
@@ -1313,7 +1313,7 @@ export function SettingsPanel({
                       {testingAi ? <Loader2 size={11} className="spin" /> : <Bot size={11} />}
                       Test kết nối
                     </button>
-                    {(slot.id === "gemini" || slot.id === "grok") && (
+                    {(slot.id === "gemini" || slot.id === "groq" || slot.id === "grok") && (
                       <button
                         type="button"
                         className="btn btn-xs btn-primary"
@@ -1328,10 +1328,15 @@ export function SettingsPanel({
                                     apiKey: data.apiKey,
                                     baseUrl: data.baseUrl,
                                   })
-                                : await benchmarkGrokModelsApi({
-                                    apiKey: data.apiKey,
-                                    baseUrl: data.baseUrl,
-                                  });
+                                : slot.id === "groq"
+                                  ? await benchmarkGroqModelsApi({
+                                      apiKey: data.apiKey,
+                                      baseUrl: data.baseUrl,
+                                    })
+                                  : await benchmarkGrokModelsApi({
+                                      apiKey: data.apiKey,
+                                      baseUrl: data.baseUrl,
+                                    });
                             setSlotBenchResults((prev) => ({
                               ...prev,
                               [slot.id]: res.results || [],
@@ -1340,14 +1345,14 @@ export function SettingsPanel({
                               activateSlot(slot.id, { model: res.fastestModel });
                               setAiStatus({
                                 ok: true,
-                                text: `⚡ ${slot.label} nhanh nhất: ${res.fastestModel} (${res.fastestMs}ms) — đã đặt làm mặc định!`,
+                                text: `⚡ ${slot.label} nhanh nhất (TTFT): ${res.fastestModel} (${res.fastestMs}ms) — đã đặt làm mặc định!`,
                               });
                             } else {
                               setAiStatus({
                                 ok: false,
                                 text:
-                                  res.error ||
-                                  `Không có model nào trong nhóm 6 model ${slot.label} phản hồi OK trên key này.`,
+                                  ("error" in res && res.error) ||
+                                  `Không có model nào của ${slot.label} phản hồi OK trên key này.`,
                               });
                             }
                           } catch (err) {
@@ -1359,19 +1364,23 @@ export function SettingsPanel({
                             setBenchmarkingSlot(null);
                           }
                         }}
-                        title={`Đo tốc độ song song 6 model ${slot.label} và tự đặt model nhanh nhất làm mặc định`}
+                        title={`Đo tốc độ SSE Stream (TTFT) song song cho ${slot.label} và tự đặt model nhanh nhất làm mặc định`}
                       >
                         {benchmarkingSlot === slot.id ? (
                           <Loader2 size={11} className="spin" />
                         ) : (
                           <Zap size={11} />
                         )}
-                        {benchmarkingSlot === slot.id ? "Đang đo 6 model..." : "Test tốc độ 6 model"}
+                        {benchmarkingSlot === slot.id
+                          ? "Đang đo TTFT..."
+                          : slot.id === "groq"
+                            ? "Test tốc độ Groq (TTFT)"
+                            : "Test tốc độ 6 model"}
                       </button>
                     )}
                   </div>
 
-                  {(slot.id === "gemini" || slot.id === "grok") &&
+                  {(slot.id === "gemini" || slot.id === "groq" || slot.id === "grok") &&
                     (slotBenchResults[slot.id]?.length ?? 0) > 0 && (
                       <div
                         style={{

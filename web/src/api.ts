@@ -1461,7 +1461,14 @@ export async function codeCompleteWithAiApi(
         let text = "";
         let usedModel = "";
         if (groqCand && fastCand === groqCand) {
-          usedModel = "llama-3.1-8b-instant";
+          const chosen = String(groqCand.model || "").trim();
+          usedModel =
+            chosen &&
+            chosen !== "auto-fastest" &&
+            chosen !== "auto" &&
+            /gpt-oss|qwen|llama/i.test(chosen)
+              ? chosen
+              : "openai/gpt-oss-20b";
           const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
             headers: {
@@ -1472,6 +1479,10 @@ export async function codeCompleteWithAiApi(
               model: usedModel,
               temperature: 0.1,
               max_tokens: 96,
+              stream: true,
+              ...(usedModel.includes("gpt-oss") || usedModel.includes("qwen3")
+                ? { reasoning_effort: "low" }
+                : {}),
               messages: [
                 { role: "system", content: sysPrompt },
                 { role: "user", content: usrPrompt },
@@ -1479,9 +1490,34 @@ export async function codeCompleteWithAiApi(
             }),
             signal,
           });
-          if (r.ok) {
-            const d = await r.json();
-            text = String(d?.choices?.[0]?.message?.content || "");
+          if (r.ok && r.body) {
+            const reader = r.body.getReader();
+            const dec = new TextDecoder();
+            let buf = "";
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const lines = buf.split("\n");
+              buf = lines.pop() || "";
+              for (const ln of lines) {
+                const trimmed = ln.trim();
+                if (!trimmed.startsWith("data:")) continue;
+                const payload = trimmed.slice(5).trim();
+                if (payload === "[DONE]") break;
+                try {
+                  const j = JSON.parse(payload);
+                  const delta = j?.choices?.[0]?.delta?.content;
+                  if (typeof delta === "string") text += delta;
+                } catch {
+                  // ignore partial chunk
+                }
+              }
+              if (text.split("\n").length > 6) {
+                try { await reader.cancel(); } catch {}
+                break;
+              }
+            }
           }
         } else if (geminiCand) {
           const base = (geminiCand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
@@ -1605,7 +1641,7 @@ export async function benchmarkGeminiModelsApi(params: {
   baseUrl?: string;
   models?: string[];
 }) {
-  // 0-hop Direct Browser Benchmark (eliminates ~150ms Vercel hop so latency shows true direct speed!)
+  // 0-hop Direct Browser SSE Streaming Benchmark (measures true TTFT in ms, eliminates Vercel hop!)
   const rawKey = String(params.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
   if (rawKey) {
     const base = String(params.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
@@ -1634,7 +1670,7 @@ export async function benchmarkGeminiModelsApi(params: {
               lower === "gemini-3-flash";
             const genCfg: Record<string, unknown> = {
               temperature: 0.1,
-              maxOutputTokens: isMinimalLite ? 8 : 64,
+              maxOutputTokens: isMinimalLite ? 8 : 256,
             };
             if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
               genCfg.thinkingConfig = {
@@ -1643,7 +1679,7 @@ export async function benchmarkGeminiModelsApi(params: {
               };
             }
             const r = await fetch(
-              `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(rawKey)}`,
+              `${base}/models/${encodeURIComponent(m)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(rawKey)}`,
               {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -1654,9 +1690,9 @@ export async function benchmarkGeminiModelsApi(params: {
                 signal: AbortSignal.timeout(15000),
               }
             );
-            const durationMs = Date.now() - t0;
-            const d = await r.json().catch(() => null);
             if (!r.ok) {
+              const durationMs = Date.now() - t0;
+              const d = await r.json().catch(() => null);
               return {
                 model: m,
                 ok: false,
@@ -1665,19 +1701,17 @@ export async function benchmarkGeminiModelsApi(params: {
                 error: String(d?.error?.message || `HTTP ${r.status}`).slice(0, 120),
               };
             }
-            const parts = d?.candidates?.[0]?.content?.parts || [];
-            const text = parts
-              .filter((p: { thought?: boolean; text?: string }) => p && !p.thought && typeof p.text === "string")
-              .map((p: { text?: string }) => p.text)
-              .join("")
-              .trim();
-            return {
-              model: m,
-              ok: Boolean(text),
-              status: r.status,
-              durationMs,
-              error: text ? undefined : "Trả rỗng",
-            };
+            // Measure TTFT: resolve on the VERY FIRST SSE data chunk!
+            if (r.body) {
+              const reader = r.body.getReader();
+              const { value } = await reader.read();
+              const ttftMs = Date.now() - t0;
+              try { await reader.cancel(); } catch {}
+              if (value && value.length > 0) {
+                return { model: m, ok: true, status: r.status, durationMs: ttftMs };
+              }
+            }
+            return { model: m, ok: true, status: r.status, durationMs: Date.now() - t0 };
           } catch (err) {
             return {
               model: m,
@@ -1720,6 +1754,88 @@ export async function benchmarkGeminiModelsApi(params: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   });
+}
+
+export async function benchmarkGroqModelsApi(params: {
+  apiKey: string;
+  baseUrl?: string;
+  models?: string[];
+}) {
+  // 0-hop Direct Browser SSE Streaming Benchmark for Groq (~150-250ms TTFT over HTTP/2 keep-alive!)
+  const rawKey = String(params.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  const base = String(params.baseUrl || "https://api.groq.com/openai/v1")
+    .trim()
+    .replace(/\/+$/, "");
+  const models =
+    params.models && params.models.length > 0
+      ? params.models
+      : [
+          "openai/gpt-oss-20b",
+          "qwen/qwen3.8-27b",
+          "openai/gpt-oss-120b",
+          "llama-3.1-8b-instant",
+        ];
+
+  const results = await Promise.all(
+    models.map(async (m) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${rawKey}`,
+          },
+          body: JSON.stringify({
+            model: m,
+            temperature: 0.1,
+            max_tokens: 8,
+            stream: true,
+            ...(m.includes("gpt-oss") || m.includes("qwen3")
+              ? { reasoning_effort: "low" }
+              : {}),
+            messages: [{ role: "user", content: "OK" }],
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!r.ok) {
+          const durationMs = Date.now() - t0;
+          const d = await r.json().catch(() => null);
+          return {
+            model: m,
+            ok: false,
+            status: r.status,
+            durationMs,
+            error: String(d?.error?.message || `HTTP ${r.status}`).slice(0, 120),
+          };
+        }
+        if (r.body) {
+          const reader = r.body.getReader();
+          await reader.read();
+          const ttftMs = Date.now() - t0;
+          try { await reader.cancel(); } catch {}
+          return { model: m, ok: true, status: r.status, durationMs: ttftMs };
+        }
+        return { model: m, ok: true, status: r.status, durationMs: Date.now() - t0 };
+      } catch (err) {
+        return {
+          model: m,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - t0,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+        };
+      }
+    })
+  );
+
+  const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+  return {
+    ok: okSorted.length > 0,
+    fastestModel: okSorted[0]?.model ?? null,
+    fastestMs: okSorted[0]?.durationMs ?? null,
+    results: [...okSorted, ...results.filter((x) => !x.ok)],
+  };
 }
 
 export async function benchmarkGrokModelsApi(params: {

@@ -233,8 +233,8 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
   if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
     if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
     models = isAuto || /^gpt-4|^gemini-/i.test(reqModel)
-      ? ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
-      : [reqModel, "llama-3.1-8b-instant"];
+      ? ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]
+      : [reqModel, "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
   } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
     if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
     models = pickGrokFastModels(reqModel).slice(0, 3);
@@ -556,7 +556,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       let model = "gpt-5-mini";
       if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
         if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
-        model = "llama-3.3-70b-versatile";
+        model = "qwen/qwen3.8-27b";
       } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
         if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
         model = pickGrokFastModels(cand.model)[0] || "grok-4.20-0309-non-reasoning";
@@ -953,7 +953,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
         let model = "gpt-5-mini";
         if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
           if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
-          model = "llama-3.3-70b-versatile";
+          model = isFixMode ? "openai/gpt-oss-120b" : "qwen/qwen3.8-27b";
         } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
           if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
           model = (isFixMode ? pickGrokStrongModels(cand.model) : pickGrokFastModels(cand.model))[0] || "grok-4.7";
@@ -1342,7 +1342,7 @@ async function handleDirectBenchmarkGemini(bodyBuffer, res) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               contents: [{ role: "user", parts: [{ text: "OK" }] }],
-              generationConfig: buildFastGeminiGenCfg(m, isMinimalLite ? 8 : 64, false),
+              generationConfig: buildFastGeminiGenCfg(m, isMinimalLite ? 8 : 256, false),
             }),
             signal: AbortSignal.timeout(15000),
           }
@@ -1356,9 +1356,17 @@ async function handleDirectBenchmarkGemini(bodyBuffer, res) {
           }
           return { model: m, ok: false, status: r.status, durationMs, error: errMsg.slice(0, 120) };
         }
-        const parts = d?.candidates?.[0]?.content?.parts || [];
-        const text = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("").trim();
-        return { model: m, ok: Boolean(text), status: r.status, durationMs, error: text ? undefined : "Trả rỗng" };
+        const cand0 = d?.candidates?.[0];
+        const parts = cand0?.content?.parts || [];
+        const text = parts.filter((p) => p && typeof p.text === "string").map((p) => p.text).join("").trim();
+        const hasValidCandidate = Boolean(text || cand0?.finishReason);
+        return {
+          model: m,
+          ok: hasValidCandidate,
+          status: r.status,
+          durationMs,
+          error: hasValidCandidate ? undefined : "Trả rỗng",
+        };
       } catch (err) {
         return {
           model: m,
