@@ -1,8 +1,11 @@
 import type * as MonacoNS from "monaco-editor";
 import type { GithubFileInput } from "../types";
 
+export type CopilotEngineMode = "auto" | "github" | "ai";
+
 export interface VscExtensionPrefs {
   copilot: boolean;
+  copilotEngine: CopilotEngineMode;
   snippets: boolean;
   livePreview: boolean;
   bracketColor: boolean;
@@ -11,6 +14,7 @@ export interface VscExtensionPrefs {
 
 export const DEFAULT_VSC_EXTENSIONS: VscExtensionPrefs = {
   copilot: true,
+  copilotEngine: "auto",
   snippets: true,
   livePreview: true,
   bracketColor: true,
@@ -24,8 +28,10 @@ export function loadVscExtensionPrefs(): VscExtensionPrefs {
     const raw = localStorage.getItem(EXT_STORAGE_KEY);
     if (!raw) return DEFAULT_VSC_EXTENSIONS;
     const parsed = JSON.parse(raw) as Partial<VscExtensionPrefs>;
+    const eng = parsed.copilotEngine;
     return {
       copilot: parsed.copilot !== false,
+      copilotEngine: eng === "github" || eng === "ai" ? eng : "auto",
       snippets: parsed.snippets !== false,
       livePreview: parsed.livePreview !== false,
       bracketColor: parsed.bracketColor !== false,

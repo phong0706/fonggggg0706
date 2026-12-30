@@ -2227,6 +2227,7 @@ export function HomeworkWorkspace({
               diffRequestKey={diffRequestKey}
               aiConfig={aiConfig}
               isAiReady={isAiReady}
+              githubToken={githubConfig.token}
               isTestFile={isPythonTestPath}
               hasTestFiles={hasPythonTestFile(files)}
               testingPy={testingPy}

@@ -4782,6 +4782,17 @@ a:focus-visible {
   color: #fed7aa !important;
 }
 
+.vsc-copilot-status {
+  padding: 3px 10px;
+  font-size: 11px;
+  color: #93c5fd;
+  background: rgba(15, 23, 42, 0.92);
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .vsc-inline-edit-bar {
   display: flex;
   align-items: center;

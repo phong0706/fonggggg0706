@@ -1375,17 +1375,20 @@ export async function fetchGithubFolderFilesApi(
 }
 
 export async function codeCompleteWithAiApi(params: {
-  aiConfig: AiConfig;
+  aiConfig?: AiConfig;
   filePath: string;
   language: string;
   prefix: string;
   suffix: string;
+  githubToken?: string;
+  engine?: "auto" | "github" | "ai";
 }) {
   return fetchJson<{
     ok: boolean;
     completion?: string;
     usedModel?: string;
     durationMs?: number;
+    fallbackNote?: string;
     error?: string;
   }>("/api/ai/code-complete", {
     method: "POST",
@@ -1395,12 +1398,14 @@ export async function codeCompleteWithAiApi(params: {
 }
 
 export async function inlineEditCodeWithAiApi(params: {
-  aiConfig: AiConfig;
+  aiConfig?: AiConfig;
   filePath: string;
   language: string;
   selectedCode: string;
   instruction: string;
   surroundingContext?: string;
+  githubToken?: string;
+  engine?: "auto" | "github" | "ai";
 }) {
   return fetchJson<{
     ok: boolean;

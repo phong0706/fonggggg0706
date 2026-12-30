@@ -40,8 +40,25 @@ import {
   isWebPreviewFile,
   loadVscExtensionPrefs,
   saveVscExtensionPrefs,
+  type CopilotEngineMode,
   type VscExtensionPrefs,
 } from "./vscExtensions";
+
+const COPILOT_LANGUAGES = [
+  "python",
+  "javascript",
+  "typescript",
+  "c",
+  "cpp",
+  "html",
+  "css",
+  "sql",
+  "json",
+  "markdown",
+  "shell",
+  "java",
+  "plaintext",
+];
 
 export interface PyTestResultState {
   ok: boolean;
@@ -62,6 +79,7 @@ interface VsCodeEditorPaneProps {
   diffRequestKey?: number;
   aiConfig?: AiConfig;
   isAiReady?: boolean;
+  githubToken?: string;
   isTestFile: (path: string) => boolean;
   hasTestFiles: boolean;
   testingPy: boolean;
@@ -101,6 +119,7 @@ export function VsCodeEditorPane({
   diffRequestKey = 0,
   aiConfig,
   isAiReady = false,
+  githubToken = "",
   isTestFile,
   hasTestFiles,
   testingPy,
@@ -155,9 +174,12 @@ export function VsCodeEditorPane({
   const copilotCacheRef = useRef<{ key: string; text: string }>({ key: "", text: "" });
   const aiConfigRef = useRef(aiConfig);
   const isAiReadyRef = useRef(isAiReady);
+  const githubTokenRef = useRef(githubToken);
   const copilotEnabledRef = useRef(extPrefs.copilot);
+  const copilotEngineRef = useRef<CopilotEngineMode>(extPrefs.copilotEngine);
   const activeFileRef = useRef<GithubFileInput | null>(null);
   const activeIsTestRef = useRef(false);
+  const copilotReady = Boolean(isAiReady || githubToken.trim());
 
   const activeFile = files[activeFileIdx] ?? null;
   const activeIsTest = activeFile ? isTestFile(activeFile.path) : false;
@@ -181,13 +203,15 @@ export function VsCodeEditorPane({
   useEffect(() => {
     snippetsEnabledRef.current = extPrefs.snippets;
     copilotEnabledRef.current = extPrefs.copilot;
+    copilotEngineRef.current = extPrefs.copilotEngine;
     saveVscExtensionPrefs(extPrefs);
   }, [extPrefs]);
 
   useEffect(() => {
     aiConfigRef.current = aiConfig;
     isAiReadyRef.current = isAiReady;
-  }, [aiConfig, isAiReady]);
+    githubTokenRef.current = githubToken;
+  }, [aiConfig, isAiReady, githubToken]);
 
   useEffect(() => {
     activeFileRef.current = activeFile;
@@ -259,10 +283,10 @@ export function VsCodeEditorPane({
     // 1. Register offline 0ms built-in Snippets Pack
     ensureBuiltInSnippetsRegistered(monaco, snippetsEnabledRef);
 
-    // 2. Register Copilot Ghost-Text inline completions provider
+    // 2. Register Copilot Ghost-Text inline completions provider for ALL explicit languages
     copilotDisposableRef.current?.dispose();
     copilotDisposableRef.current = monaco.languages.registerInlineCompletionsProvider(
-      { pattern: "**" },
+      COPILOT_LANGUAGES,
       {
         async provideInlineCompletions(
           model: MonacoNS.editor.ITextModel,
@@ -270,29 +294,14 @@ export function VsCodeEditorPane({
           context: MonacoNS.languages.InlineCompletionContext,
           token: MonacoNS.CancellationToken
         ) {
-          if (
-            !copilotEnabledRef.current ||
-            !isAiReadyRef.current ||
-            !aiConfigRef.current ||
-            activeIsTestRef.current
-          ) {
+          const hasGh = Boolean(githubTokenRef.current.trim());
+          const hasAi = Boolean(isAiReadyRef.current && aiConfigRef.current);
+          if (!copilotEnabledRef.current || (!hasGh && !hasAi) || activeIsTestRef.current) {
             return { items: [] };
           }
 
-          const lineText = model.getLineContent(position.lineNumber);
-          const textBeforeCursorOnLine = lineText.slice(0, position.column - 1);
-          // Skip empty lines unless explicitly triggered (Alt+\)
           const isExplicit =
             context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
-          if (!isExplicit && textBeforeCursorOnLine.trim().length < 2) {
-            return { items: [] };
-          }
-
-          // Debounce 520ms on automatic typing so we never spam AI quota
-          if (!isExplicit) {
-            await new Promise((r) => setTimeout(r, 520));
-            if (token.isCancellationRequested) return { items: [] };
-          }
 
           const startLine = Math.max(1, position.lineNumber - 60);
           const endLine = Math.min(model.getLineCount(), position.lineNumber + 25);
@@ -309,9 +318,21 @@ export function VsCodeEditorPane({
             endColumn: model.getLineMaxColumn(endLine),
           });
 
+          // Allow triggering on newly indented lines (e.g. after `def foo():\n    `), just require >= 3 chars of prefix context
+          if (!isExplicit && prefix.trim().length < 3) {
+            return { items: [] };
+          }
+
+          // Debounce 450ms on automatic typing so we don't spam API quota
+          if (!isExplicit) {
+            await new Promise((r) => setTimeout(r, 450));
+            if (token.isCancellationRequested) return { items: [] };
+          }
+
           const filePath = activeFileRef.current?.path || "main.py";
           const language = model.getLanguageId();
-          const cacheKey = `${filePath}|${prefix.slice(-220)}|${suffix.slice(0, 80)}`;
+          const engine = copilotEngineRef.current;
+          const cacheKey = `${engine}|${filePath}|${prefix.slice(-220)}|${suffix.slice(0, 80)}`;
           if (copilotCacheRef.current.key === cacheKey && copilotCacheRef.current.text) {
             return {
               items: [
@@ -331,18 +352,27 @@ export function VsCodeEditorPane({
           setCopilotBusy(true);
           try {
             const res = await codeCompleteWithAiApi({
-              aiConfig: aiConfigRef.current,
+              aiConfig: hasAi ? aiConfigRef.current : undefined,
+              githubToken: hasGh ? githubTokenRef.current : undefined,
+              engine,
               filePath,
               language,
               prefix,
               suffix,
             });
-            if (token.isCancellationRequested || !res.ok || !res.completion?.trim()) {
+            if (token.isCancellationRequested) {
+              return { items: [] };
+            }
+            if (!res.ok) {
+              setCopilotStatus(`⚠ ${res.error || "Không gợi ý được"}`);
+              return { items: [] };
+            }
+            if (!res.completion || !res.completion.trim()) {
               return { items: [] };
             }
             copilotCacheRef.current = { key: cacheKey, text: res.completion };
             setCopilotStatus(
-              `${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms (Tab để nhận)`
+              `✓ ${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms · Nhấn Tab để nhận${res.fallbackNote ? ` (${res.fallbackNote})` : ""}`
             );
             return {
               items: [
@@ -357,16 +387,20 @@ export function VsCodeEditorPane({
                 },
               ],
             };
-          } catch {
+          } catch (err) {
+            setCopilotStatus(`⚠ ${err instanceof Error ? err.message : String(err)}`);
             return { items: [] };
           } finally {
             setCopilotBusy(false);
           }
         },
-        disposeInlineCompletions() {
-          // noop
+        freeInlineCompletions() {
+          // required by Monaco v0.4x/0.5x
         },
-      }
+        disposeInlineCompletions() {
+          // required by newer Monaco typings
+        },
+      } as MonacoNS.languages.InlineCompletionsProvider
     );
 
     // 3. Keyboard shortcuts: Ctrl+I -> Inline AI Edit, Alt+\ -> Trigger Copilot now
@@ -409,7 +443,7 @@ export function VsCodeEditorPane({
   };
 
   const handleApplyInlineEdit = async () => {
-    if (!activeFile || activeIsTest || !aiConfig || !isAiReady || !inlineInstruction.trim()) return;
+    if (!activeFile || activeIsTest || !copilotReady || !inlineInstruction.trim()) return;
     const editor = editorRef.current;
     const model = editor?.getModel();
     const sel = editor?.getSelection();
@@ -421,7 +455,9 @@ export function VsCodeEditorPane({
     setInlineNote(null);
     try {
       const res = await inlineEditCodeWithAiApi({
-        aiConfig,
+        aiConfig: isAiReady ? aiConfig : undefined,
+        githubToken: githubToken.trim() || undefined,
+        engine: extPrefs.copilotEngine,
         filePath: activeFile.path,
         language: activeLang,
         selectedCode,
@@ -556,17 +592,30 @@ export function VsCodeEditorPane({
           {/* Copilot Ghost-Text toggle */}
           <button
             type="button"
-            className={`btn btn-xs ${extPrefs.copilot && isAiReady ? "vsc-copilot-on" : ""}`}
+            className={`btn btn-xs ${extPrefs.copilot && copilotReady ? "vsc-copilot-on" : ""}`}
             onClick={() => toggleExt("copilot")}
             title={
-              isAiReady
-                ? "Bật/tắt AI Copilot Ghost-Text (tự gợi ý khi gõ, bấm Tab nhận, Alt+\\ gọi ngay)"
-                : "Nhập AI API Key ở mục Cài Đặt để dùng Copilot Ghost-Text"
+              copilotReady
+                ? "Bật/tắt AI Copilot Ghost-Text (hỗ trợ GitHub Token Models GPT-4o-mini & AI Key · bấm Tab nhận, Alt+\\ gọi ngay)"
+                : "Nhập GitHub Token hoặc AI API Key ở mục Cài Đặt để dùng Copilot Ghost-Text"
             }
           >
             {copilotBusy ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
             Copilot {extPrefs.copilot ? "ON" : "OFF"}
           </button>
+
+          {/* 1-click trigger Copilot ghost-text right now */}
+          {activeFile && !activeIsTest && (
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={handleTriggerCopilotNow}
+              disabled={!copilotReady || copilotBusy}
+              title="Gọi gợi ý Copilot ngay tại vị trí con trỏ (Alt+\)"
+            >
+              Gợi ý
+            </button>
+          )}
 
           {/* Inline AI Edit (Ctrl+I) */}
           {activeFile && !activeIsTest && (
@@ -577,7 +626,7 @@ export function VsCodeEditorPane({
                 setShowInlineEdit((v) => !v);
                 setInlineNote(null);
               }}
-              disabled={!isAiReady}
+              disabled={!copilotReady}
               title="Bôi đen đoạn code (hoặc để nguyên file) rồi gõ lệnh ngắn để AI sửa (Ctrl+I)"
             >
               <Wand2 size={11} /> AI Sửa
@@ -782,11 +831,30 @@ export function VsCodeEditorPane({
                 checked={extPrefs.copilot}
                 onChange={() => toggleExt("copilot")}
               />
-              <div>
+              <div style={{ flex: 1 }}>
                 <div className="vsc-ext-name">AI Copilot Ghost-Text</div>
                 <div className="vsc-ext-desc">
-                  Tự gợi ý mờ khi gõ, bấm <code>Tab</code> nhận · <code>Alt+\</code> gọi ngay
-                  {!isAiReady && " (cần AI Key)"}
+                  Gợi ý mờ khi gõ, bấm <code>Tab</code> nhận · <code>Alt+\</code> gọi ngay
+                  {!copilotReady && " (cần GitHub Token hoặc AI Key)"}
+                </div>
+                <div style={{ marginTop: 5, display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>Nguồn:</span>
+                  <select
+                    className="select"
+                    style={{ width: "auto", padding: "2px 6px", fontSize: 10.5 }}
+                    value={extPrefs.copilotEngine}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) =>
+                      setExtPrefs((p) => ({
+                        ...p,
+                        copilotEngine: e.target.value as CopilotEngineMode,
+                      }))
+                    }
+                  >
+                    <option value="auto">Tự động (GitHub Token → AI Key)</option>
+                    <option value="github">GitHub Token (GPT-4o-mini)</option>
+                    <option value="ai">AI API Key (Gemini / OpenAI)</option>
+                  </select>
                 </div>
               </div>
             </label>
@@ -994,7 +1062,7 @@ export function VsCodeEditorPane({
                       smoothScrolling: true,
                       automaticLayout: true,
                       bracketPairColorization: { enabled: extPrefs.bracketColor },
-                      inlineSuggest: { enabled: extPrefs.copilot },
+                      inlineSuggest: { enabled: extPrefs.copilot, mode: "subwordSmart" },
                       quickSuggestions: extPrefs.snippets,
                       suggestOnTriggerCharacters: true,
                       padding: { top: 8, bottom: 8 },
@@ -1067,6 +1135,17 @@ export function VsCodeEditorPane({
               </div>
             )}
           </div>
+
+          {/* Live Copilot Mini Status Bar */}
+          {activeFile && !activeIsTest && (copilotBusy || copilotStatus) && (
+            <div className="vsc-copilot-status mono">
+              {copilotBusy ? (
+                <span>✨ Copilot đang gợi ý code...</span>
+              ) : (
+                <span>{copilotStatus}</span>
+              )}
+            </div>
+          )}
 
           {/* Integrated VS Code Terminal */}
           {showTerminal && (

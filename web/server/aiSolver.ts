@@ -2624,31 +2624,123 @@ export async function analyzeTeacherReviewWithAi(
   };
 }
 
+const githubModelsTokenCooldown = new Map<string, { until: number; reason: string }>();
+
+async function callGithubModelsJson(
+  githubToken: string,
+  systemPrompt: string,
+  userPrompt: string,
+  timeoutMs = 4_500
+): Promise<{ text: string; usedModel: string }> {
+  const token = githubToken.trim();
+  if (!token) throw new Error("Chưa có GitHub Token.");
+
+  const tokenKey = token.slice(-16);
+  const cd = githubModelsTokenCooldown.get(tokenKey);
+  if (cd && cd.until > Date.now()) {
+    throw new Error(cd.reason);
+  }
+
+  const endpoints = [
+    {
+      url: "https://models.github.ai/inference/chat/completions",
+      model: "openai/gpt-4o-mini",
+      label: "github/gpt-4o-mini",
+    },
+    {
+      url: "https://models.inference.ai.azure.com/chat/completions",
+      model: "gpt-4o-mini",
+      label: "github-azure/gpt-4o-mini",
+    },
+  ];
+
+  let lastErr = "GitHub Models không phản hồi.";
+  for (const ep of endpoints) {
+    try {
+      const res = await fetch(ep.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({
+          model: ep.model,
+          temperature: 0.15,
+          max_tokens: 320,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        if (res.status === 401 || res.status === 403) {
+          lastErr = `GitHub Token chưa có quyền GitHub Models (models:read) [HTTP ${res.status}]`;
+          githubModelsTokenCooldown.set(tokenKey, {
+            until: Date.now() + 5 * 60_000,
+            reason: lastErr,
+          });
+          continue;
+        }
+        lastErr = `GitHub Models HTTP ${res.status}: ${errBody.slice(0, 160)}`;
+        continue;
+      }
+
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data.choices?.[0]?.message?.content ?? "";
+      if (text.trim()) {
+        githubModelsTokenCooldown.delete(tokenKey);
+        return { text, usedModel: ep.label };
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // Cooldown 2 min on network failure so Auto mode stays instant via AI Key
+  githubModelsTokenCooldown.set(tokenKey, {
+    until: Date.now() + 2 * 60_000,
+    reason: lastErr,
+  });
+  throw new Error(lastErr);
+}
+
 export async function completeCodeWithAi(
-  config: AiConfig,
+  config: AiConfig | null | undefined,
   params: {
     filePath: string;
     language: string;
     prefix: string;
     suffix: string;
+    githubToken?: string;
+    engine?: "auto" | "github" | "ai";
   }
 ): Promise<{
   completion: string;
   usedModel: string;
   durationMs: number;
+  fallbackNote?: string;
 }> {
   const startedAt = Date.now();
   const prefixTrim = (params.prefix || "").slice(-3200);
   const suffixTrim = (params.suffix || "").slice(0, 1200);
 
   const systemPrompt = [
-    "You are an ultra-fast inline code autocomplete engine (like GitHub Copilot).",
+    "You are an ultra-fast, high-accuracy inline code autocomplete engine (like GitHub Copilot).",
     "Return ONLY valid JSON: {\"completion\": \"...\"}.",
     "Rules:",
     "- Output ONLY the exact missing code to insert at <CURSOR>. Do NOT repeat text already in <PREFIX> or <SUFFIX>.",
-    "- Keep it concise (1 to 10 lines max), syntactically valid, matching indentation style.",
+    "- Keep it concise (1 to 12 lines max), syntactically valid, matching indentation style.",
     "- No markdown fences, no explanations.",
-    "- If no meaningful completion is needed, return {\"completion\": \"\"}.",
+    "- Always provide a helpful next-line or statement completion when the user is writing code or after a comment/function signature.",
   ].join("\n");
 
   const userPrompt = [
@@ -2660,13 +2752,44 @@ export async function completeCodeWithAi(
     "</SUFFIX>",
   ].join("\n");
 
-  const callRes = await callProviderJson(
-    { ...config, fastMode: true },
-    systemPrompt,
-    userPrompt,
-    10_000,
-    { preferStrongerModel: false }
+  const engine = params.engine || "auto";
+  const ghToken = (params.githubToken || "").trim();
+  const hasAiKey = Boolean(
+    config &&
+      config.provider &&
+      (config.provider === "ollama" || (config.apiKey && config.apiKey.trim()))
   );
+
+  let callRes: { text: string; usedModel: string } | null = null;
+  let fallbackNote: string | undefined;
+
+  if ((engine === "github" || engine === "auto") && ghToken) {
+    try {
+      callRes = await callGithubModelsJson(ghToken, systemPrompt, userPrompt, 9_000);
+    } catch (ghErr) {
+      const msg = ghErr instanceof Error ? ghErr.message : String(ghErr);
+      if (engine === "github" || !hasAiKey) {
+        throw new Error(msg);
+      }
+      fallbackNote = `${msg} → đã tự chuyển sang AI Key`;
+    }
+  }
+
+  if (!callRes) {
+    if (!hasAiKey || !config) {
+      throw new Error(
+        "Chưa có AI API Key hoặc GitHub Token (có quyền models:read) để bật gợi ý Copilot."
+      );
+    }
+    const aiRes = await callProviderJson(
+      { ...config, fastMode: true },
+      systemPrompt,
+      userPrompt,
+      10_000,
+      { preferStrongerModel: false }
+    );
+    callRes = { text: aiRes.text, usedModel: aiRes.usedModel };
+  }
 
   let completion = "";
   try {
@@ -2675,7 +2798,11 @@ export async function completeCodeWithAi(
       completion = parsed.completion;
     }
   } catch {
-    completion = "";
+    // Fallback: if model returned raw code instead of JSON, strip fences and use it
+    const raw = callRes.text.trim();
+    if (raw && !raw.startsWith("{")) {
+      completion = raw;
+    }
   }
 
   // Strip accidental markdown fences if model emitted any
@@ -2685,17 +2812,20 @@ export async function completeCodeWithAi(
     completion,
     usedModel: callRes.usedModel,
     durationMs: Date.now() - startedAt,
+    fallbackNote,
   };
 }
 
 export async function inlineEditCodeWithAi(
-  config: AiConfig,
+  config: AiConfig | null | undefined,
   params: {
     filePath: string;
     language: string;
     selectedCode: string;
     instruction: string;
     surroundingContext?: string;
+    githubToken?: string;
+    engine?: "auto" | "github" | "ai";
   }
 ): Promise<{
   replacement: string;
@@ -2724,13 +2854,38 @@ export async function inlineEditCodeWithAi(
     .filter(Boolean)
     .join("\n\n");
 
-  const callRes = await callProviderJson(
-    { ...config, fastMode: config.fastMode !== false },
-    systemPrompt,
-    userPrompt,
-    18_000,
-    { preferStrongerModel: false }
+  const engine = params.engine || "auto";
+  const ghToken = (params.githubToken || "").trim();
+  const hasAiKey = Boolean(
+    config &&
+      config.provider &&
+      (config.provider === "ollama" || (config.apiKey && config.apiKey.trim()))
   );
+
+  let callRes: { text: string; usedModel: string } | null = null;
+  if ((engine === "github" || engine === "auto") && ghToken) {
+    try {
+      callRes = await callGithubModelsJson(ghToken, systemPrompt, userPrompt, 15_000);
+    } catch (ghErr) {
+      if (engine === "github" || !hasAiKey) {
+        throw ghErr;
+      }
+    }
+  }
+
+  if (!callRes) {
+    if (!hasAiKey || !config) {
+      throw new Error("Chưa có AI API Key hoặc GitHub Token (models:read).");
+    }
+    const aiRes = await callProviderJson(
+      { ...config, fastMode: config.fastMode !== false },
+      systemPrompt,
+      userPrompt,
+      18_000,
+      { preferStrongerModel: false }
+    );
+    callRes = { text: aiRes.text, usedModel: aiRes.usedModel };
+  }
 
   let replacement = params.selectedCode;
   let note = "Đã cập nhật đoạn code.";

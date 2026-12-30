@@ -3873,17 +3873,23 @@ app.post("/api/lms/homework/order", async (req: Request, res: Response) => {
 });
 
 app.post("/api/ai/code-complete", async (req: Request, res: Response) => {
-  const { aiConfig, filePath, language, prefix, suffix } = req.body ?? {};
-  if (!aiConfig || !aiConfig.provider) {
-    res.status(400).json({ ok: false, error: "Chưa cấu hình AI." });
+  const { aiConfig, filePath, language, prefix, suffix, githubToken, engine } = req.body ?? {};
+  const ghTok =
+    typeof githubToken === "string" && githubToken.trim()
+      ? githubToken.trim()
+      : getHeaderString(req, "x-github-token");
+  if ((!aiConfig || !aiConfig.provider) && !ghTok) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI Key hoặc GitHub Token." });
     return;
   }
   try {
-    const result = await completeCodeWithAi(aiConfig as AiConfig, {
+    const result = await completeCodeWithAi(aiConfig as AiConfig | undefined, {
       filePath: typeof filePath === "string" ? filePath : "main.py",
       language: typeof language === "string" ? language : "plaintext",
       prefix: typeof prefix === "string" ? prefix : "",
       suffix: typeof suffix === "string" ? suffix : "",
+      githubToken: ghTok || undefined,
+      engine: engine === "github" || engine === "ai" ? engine : "auto",
     });
     res.json({ ok: true, ...result });
   } catch (err) {
@@ -3895,10 +3901,22 @@ app.post("/api/ai/code-complete", async (req: Request, res: Response) => {
 });
 
 app.post("/api/ai/inline-edit", async (req: Request, res: Response) => {
-  const { aiConfig, filePath, language, selectedCode, instruction, surroundingContext } =
-    req.body ?? {};
-  if (!aiConfig || !aiConfig.provider) {
-    res.status(400).json({ ok: false, error: "Chưa cấu hình AI." });
+  const {
+    aiConfig,
+    filePath,
+    language,
+    selectedCode,
+    instruction,
+    surroundingContext,
+    githubToken,
+    engine,
+  } = req.body ?? {};
+  const ghTok =
+    typeof githubToken === "string" && githubToken.trim()
+      ? githubToken.trim()
+      : getHeaderString(req, "x-github-token");
+  if ((!aiConfig || !aiConfig.provider) && !ghTok) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI Key hoặc GitHub Token." });
     return;
   }
   if (typeof selectedCode !== "string" || typeof instruction !== "string" || !instruction.trim()) {
@@ -3906,13 +3924,15 @@ app.post("/api/ai/inline-edit", async (req: Request, res: Response) => {
     return;
   }
   try {
-    const result = await inlineEditCodeWithAi(aiConfig as AiConfig, {
+    const result = await inlineEditCodeWithAi(aiConfig as AiConfig | undefined, {
       filePath: typeof filePath === "string" ? filePath : "main.py",
       language: typeof language === "string" ? language : "plaintext",
       selectedCode,
       instruction,
       surroundingContext:
         typeof surroundingContext === "string" ? surroundingContext : undefined,
+      githubToken: ghTok || undefined,
+      engine: engine === "github" || engine === "ai" ? engine : "auto",
     });
     res.json({ ok: true, ...result });
   } catch (err) {
