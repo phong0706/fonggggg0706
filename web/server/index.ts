@@ -2128,9 +2128,11 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
         })()
       : Promise.resolve();
 
-  for (let i = 0; i < lessonList.length && !aborted && !shouldStop; i += 1) {
-    const lesson = lessonList[i];
-    if (!lesson?.id) continue;
+  const processSessionLesson = async (
+    lesson: UnlockLessonInput,
+    i: number
+  ): Promise<void> => {
+    if (!lesson?.id || aborted || shouldStop) return;
 
     if (skipCompleted && lesson.completed) {
       skipped += 1;
@@ -2142,7 +2144,7 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
         index: i,
         total: lessonList.length,
       });
-      continue;
+      return;
     }
 
     // If lesson wasn't pre-opened (e.g. sequentially locked behind previous lesson), open it NOW
@@ -2189,7 +2191,7 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
             index: i,
             total: lessonList.length,
           });
-          continue;
+          return;
         }
         failed += 1;
         if (stopOnError) shouldStop = true;
@@ -2319,7 +2321,7 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
               index: i,
               total: lessonList.length,
             });
-            continue;
+            return;
           }
         }
       } else {
@@ -2338,7 +2340,7 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
             index: i,
             total: lessonList.length,
           });
-          continue;
+          return;
         }
         failed += 1;
         if (stopOnError) shouldStop = true;
@@ -2657,6 +2659,42 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
     })();
 
     await Promise.all([readingAndQuizChain, videoFullPromise]);
+  };
+
+  // SPEED BOOST: Run ALL pre-opened unlocked lessons IN PARALLEL at t=0 so every video timer counts down simultaneously!
+  const processedSessionLessonIds = new Set<string>();
+  const parallelLessonBatch = lessonList
+    .map((lesson, i) => ({ lesson, i }))
+    .filter(
+      ({ lesson }) =>
+        lesson?.id &&
+        !(skipCompleted && lesson.completed) &&
+        (preOpenedIds.has(lesson.id) ||
+          (!stepConfig.openLesson && !(lesson as unknown as { locked?: boolean }).locked))
+    );
+
+  if (parallelLessonBatch.length > 1 && !aborted && !shouldStop) {
+    sendEvent({
+      type: "wait",
+      message: `⚡ Pre-Open song song ${parallelLessonBatch.length} bài trong buổi — đang chạy đếm giờ ${parallelLessonBatch.length} video cùng lúc!`,
+    });
+  }
+
+  if (parallelLessonBatch.length > 0 && !aborted && !shouldStop) {
+    for (const item of parallelLessonBatch) {
+      processedSessionLessonIds.add(item.lesson.id);
+    }
+    await Promise.all(
+      parallelLessonBatch.map(({ lesson, i }) => processSessionLesson(lesson, i))
+    );
+  }
+
+  // Sequentially finish any remaining locked lessons that unlock after earlier lessons complete
+  for (let i = 0; i < lessonList.length && !aborted && !shouldStop; i += 1) {
+    const lesson = lessonList[i];
+    if (!lesson?.id || processedSessionLessonIds.has(lesson.id)) continue;
+    processedSessionLessonIds.add(lesson.id);
+    await processSessionLesson(lesson, i);
   }
 
   await sessionFlashcardPromise;

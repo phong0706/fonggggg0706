@@ -893,8 +893,17 @@ export function HomeworkWorkspace({
     }
   };
 
-  const isPythonTestPath = (p: string) =>
-    /(?:^|\/)(?:kiem_tra[^/]*|test_[^/]+|[^/]+_test|tests?)\.py$/i.test(p);
+  const isPythonTestPath = (p: string) => {
+    const base = p.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+    return (
+      /^kiem_?tra[^/]*\.(?:py|js|ts|c|cpp)$/i.test(base) ||
+      /^test_[^/]+\.(?:py|js|ts|c|cpp|java)$/i.test(base) ||
+      /_test\.(?:py|js|ts|c|cpp|java)$/i.test(base) ||
+      /\.(?:test|spec)\.(?:js|ts|jsx|tsx)$/i.test(base) ||
+      /^check_[^/]+\.(?:py|js|ts|c|cpp)$/i.test(base) ||
+      /^tests?\.py$/i.test(base)
+    );
+  };
 
   const hasPythonTestFile = (list: GithubFileInput[]) =>
     list.some((f) => isPythonTestPath(f.path));
@@ -990,12 +999,17 @@ export function HomeworkWorkspace({
 
   const handleCleanUnrelatedFiles = () => {
     if (unrelatedCodePaths.length === 0) return;
-    const removeSet = new Set(unrelatedCodePaths);
-    setFiles((prev) => prev.filter((f) => !removeSet.has(f.path)));
+    // HARD GUARD: NEVER delete locked test files (🔒) or markdown/related files!
+    const safeToRemove = unrelatedCodePaths.filter(
+      (p) => !isPythonTestPath(p) && !/\.md$/i.test(p)
+    );
+    if (safeToRemove.length === 0) return;
+    const removeSet = new Set(safeToRemove);
+    setFiles((prev) => prev.filter((f) => isPythonTestPath(f.path) || !removeSet.has(f.path)));
     setActiveFileIdx(0);
     onToast(
       "success",
-      `Đã xóa ${unrelatedCodePaths.length} file không liên quan: ${unrelatedCodePaths.join(", ")}`
+      `Đã xóa ${safeToRemove.length} file không liên quan: ${safeToRemove.join(", ")}`
     );
   };
 
@@ -1112,29 +1126,49 @@ export function HomeworkWorkspace({
         const beforeSnapshot = existingRepoFiles.map((f) => ({ ...f }));
         const hasBeforeCode = beforeSnapshot.length > 0;
 
-        // Merge: existing repo files -> starter files -> AI updated files
-        // NEVER let AI overwrite an existing test file (kiem_tra.py / test_*.py) so tests stay 100% genuine!
-        // Match by exact path OR same basename so `bai-04/loc_gia.py` updates `loc_gia.py` in-place instead of creating a duplicate!
+        // Merge: locked test files & current workspace files -> existing repo files -> starter files -> AI updated files
+        // HARD INVARIANT: NEVER delete or overwrite ANY locked test file (🔒 kiem_tra.*, test_*.*, *_test.*, *.spec.*)
+        // and NEVER drop related workspace files!
         const mergedMap = new Map<string, GithubFileInput>();
         const protectedTestPaths = new Set<string>();
         const existingByBasename = new Map<string, string>();
         const getBase = (p: string) =>
           p.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
 
-        for (const ef of existingRepoFiles) {
-          if (ef.path) {
-            mergedMap.set(ef.path, ef);
-            existingByBasename.set(getBase(ef.path), ef.path);
-            if (isPythonTestPath(ef.path)) protectedTestPaths.add(ef.path.toLowerCase());
+        // 1. Always preserve ALL locked test files (🔒) from current editor first!
+        for (const bf of baseEditorFiles) {
+          if (bf.path && isPythonTestPath(bf.path)) {
+            mergedMap.set(bf.path, bf);
+            existingByBasename.set(getBase(bf.path), bf.path);
+            protectedTestPaths.add(bf.path.toLowerCase());
+            protectedTestPaths.add(getBase(bf.path));
+          }
+        }
+        // 2. Preserve current workspace files + existing repo files (without overwriting locked test files)
+        for (const ef of [...baseEditorFiles, ...existingRepoFiles]) {
+          if (!ef.path) continue;
+          const base = getBase(ef.path);
+          if (protectedTestPaths.has(ef.path.toLowerCase()) || protectedTestPaths.has(base)) {
+            continue;
+          }
+          mergedMap.set(ef.path, ef);
+          existingByBasename.set(base, ef.path);
+          if (isPythonTestPath(ef.path)) {
+            protectedTestPaths.add(ef.path.toLowerCase());
+            protectedTestPaths.add(base);
           }
         }
         for (const sf of starterForAi) {
           if (sf.path && !mergedMap.has(sf.path)) {
-            mergedMap.set(sf.path, sf);
-            if (!existingByBasename.has(getBase(sf.path))) {
-              existingByBasename.set(getBase(sf.path), sf.path);
+            const base = getBase(sf.path);
+            if (!existingByBasename.has(base)) {
+              mergedMap.set(sf.path, sf);
+              existingByBasename.set(base, sf.path);
+              if (isPythonTestPath(sf.path)) {
+                protectedTestPaths.add(sf.path.toLowerCase());
+                protectedTestPaths.add(base);
+              }
             }
-            if (isPythonTestPath(sf.path)) protectedTestPaths.add(sf.path.toLowerCase());
           }
         }
         const updatedPaths: string[] = [];
@@ -1145,7 +1179,11 @@ export function HomeworkWorkspace({
           const targetPath = mergedMap.has(cleanAfPath)
             ? cleanAfPath
             : existingByBasename.get(base) || cleanAfPath;
-          if (!protectedTestPaths.has(targetPath.toLowerCase()) && !isPythonTestPath(targetPath)) {
+          if (
+            !protectedTestPaths.has(targetPath.toLowerCase()) &&
+            !protectedTestPaths.has(base) &&
+            !isPythonTestPath(targetPath)
+          ) {
             mergedMap.set(targetPath, { path: targetPath, content: af.content });
             updatedPaths.push(targetPath);
           }
@@ -2498,11 +2536,14 @@ export function HomeworkWorkspace({
               }}
               onDeleteFile={(idx) => {
                 const removed = files[idx];
+                if (!removed) return;
+                if (isPythonTestPath(removed.path)) {
+                  onToast("error", `Không được xóa file test đã khóa 🔒 (${removed.path}).`);
+                  return;
+                }
                 setFiles((prev) => prev.filter((_, i) => i !== idx));
                 setActiveFileIdx(0);
-                if (removed) {
-                  onToast("info", `Đã xóa file ${removed.path} khỏi workspace.`);
-                }
+                onToast("info", `Đã xóa file ${removed.path} khỏi workspace.`);
               }}
               unrelatedPaths={unrelatedCodePaths}
               onCleanUnrelatedFiles={handleCleanUnrelatedFiles}

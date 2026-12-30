@@ -453,16 +453,16 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
   const filteredFiles = rawFiles
     .filter((f) => f && typeof f.content === "string" && f.content.trim().length > 0)
     .filter((f) => feedbackMentionsMd || !/\.md$/i.test(String(f.path || "")))
-    .slice(0, 5);
+    .slice(0, 8);
 
-  let codeBudget = 9500;
+  let codeBudget = 14000;
   const numberedParts = [];
   for (const f of filteredFiles) {
     if (codeBudget <= 300) break;
     const isTest = isReadOnlyTestPath(f.path);
-    const lines = f.content.replace(/\r\n/g, "\n").split("\n").slice(0, 180);
+    const lines = f.content.replace(/\r\n/g, "\n").split("\n").slice(0, 260);
     const tag = isTest
-      ? `${f.path} [READ-ONLY TEST — đối chiếu assertion, KHÔNG sửa file này]`
+      ? `${f.path} [READ-ONLY TEST — đối chiếu TỪNG assertion, KHÔNG sửa file này]`
       : f.path;
     const block = `--- FILE: ${tag} ---\n${lines.map((ln, i) => `L${i + 1}: ${ln}`).join("\n")}\n--- END ${f.path} ---`;
     const clipped = block.length > codeBudget ? `${block.slice(0, codeBudget)}\n...(truncated)` : block;
@@ -475,20 +475,24 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       : "(Chưa có code đính kèm — phân tích dựa theo nhận xét & đề bài.)";
 
   const systemPrompt = [
-    "You are a fast, strict senior code reviewer.",
-    'Return ONLY valid JSON: {"summary":"...","rootCause":"...","issues":[{"file":"exact_filename","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"exact wrong line","reason":"Short clear Vietnamese explanation","suggestedFix":"Concrete fix"}]}',
-    "Rules:",
-    "1. Check EVERY point in Teacher Feedback / Auto-grader report, Assignment Description, and READ-ONLY TEST assertions.",
-    "2. Check O(log n) vs O(n) complexity, exact output formatting/Vietnamese accents, edge cases, syntax/runtime bugs, and incomplete TODO/pass.",
-    "3. Return up to 10 critical/concrete issues with exact L1/L2 line numbers. Keep each reason & suggestedFix concise. NEVER suggest editing test files.",
+    "You are a thorough, strict senior code reviewer auditing student homework to 100% PASS standard.",
+    'Return ONLY valid JSON: {"summary":"...","rootCause":"...","issues":[{"file":"exact_filename","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"exact wrong line or missing requirement","reason":"Clear Vietnamese explanation","suggestedFix":"Exact concrete code/file fix"}]}',
+    "COMPLETENESS RULES (CRITICAL — DO NOT GIVE A SHALLOW 1-ITEM SUMMARY!):",
+    "1. NEVER collapse multiple bugs or missing files into 1 single generic issue on README.md!",
+    "2. Create a SEPARATE issue entry for EVERY distinct problem:",
+    "   - Each missing required file mentioned in the review or assignment (e.g. missing `kho_trang_suc.py`, missing functions in `main.py`, missing `PHAN_TICH.md`, missing `kiem_tra.py`).",
+    "   - Each wrong/unrelated leftover file from another exercise (e.g. `loc_gia.py` submitted by mistake — state clearly to remove it).",
+    "   - EVERY failing assertion, performance/complexity issue (O(log n) vs O(n)), output format/Vietnamese accent mismatch, edge case, syntax/runtime bug, or incomplete TODO/pass.",
+    "   - EVERY numbered point raised in Teacher Feedback / Auto-grader report.",
+    "3. Return ALL concrete issues found (typically 3–12 detailed items ordered critical errors first) with exact filenames, L1/L2 line numbers, and concrete Vietnamese `suggestedFix`. NEVER suggest editing or deleting locked test files.",
   ].join("\n");
 
   const userPrompt = [
     `Bài tập: ${body.title || "Bài tập lập trình"}`,
     body.statusLabel ? `Trạng thái: ${body.statusLabel}` : "",
-    `## NHẬN XÉT / BÁO CÁO CHẤM:\n${teacherFeedback.slice(0, 2200)}`,
-    body.description ? `## ĐỀ BÀI:\n${String(body.description).slice(0, 2000)}` : "",
-    `## CODE HIỆN TẠI (ĐÁNH SỐ DÒNG):\n${numberedCodeBlock}`,
+    `## NHẬN XÉT GIẢNG VIÊN / BÁO CÁO CHẤM:\n${teacherFeedback.slice(0, 3200)}`,
+    body.description ? `## ĐỀ BÀI ĐẦY ĐỦ:\n${String(body.description).slice(0, 3600)}` : "",
+    `## TOÀN BỘ CODE HIỆN TẠI (ĐÃ ĐÁNH SỐ DÒNG):\n${numberedCodeBlock}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -525,67 +529,91 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
 
     if (provider === "gemini" || apiKey.startsWith("AIza")) {
       const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-      const m = pickGeminiFastModels(cand.model)[0] || "gemini-2.5-flash-lite";
-      const r = await fetch(
-        `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-            generationConfig: buildFastGeminiGenCfg(m, 1800, true),
-          }),
-          signal: AbortSignal.timeout(10000),
+      const gModels = pickGeminiFastModels(cand.model).slice(0, 3);
+      let gErr = "Gemini thất bại";
+      for (const m of gModels) {
+        const r = await fetch(
+          `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              generationConfig: buildFastGeminiGenCfg(m, 2800, true),
+            }),
+            signal: AbortSignal.timeout(10000),
+          }
+        );
+        const d = await r.json().catch(() => null);
+        if (!r.ok) {
+          gErr = d?.error?.message || `Gemini HTTP ${r.status}`;
+          if (r.status === 404 || r.status === 429 || r.status === 503) {
+            setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+          }
+          continue;
         }
-      );
-      const d = await r.json().catch(() => null);
-      if (!r.ok) {
-        if (r.status === 404 || r.status === 429 || r.status === 503) {
-          setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+        const parts = d?.candidates?.[0]?.content?.parts || [];
+        rawText = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("");
+        if (rawText.trim()) {
+          usedModel = m;
+          break;
         }
-        throw new Error(d?.error?.message || `Gemini HTTP ${r.status}`);
       }
-      const parts = d?.candidates?.[0]?.content?.parts || [];
-      rawText = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("");
-      if (!rawText.trim()) throw new Error("Gemini trả rỗng.");
-      usedModel = m;
+      if (!rawText.trim()) throw new Error(gErr);
     } else {
       let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
       const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
-      let model = "gpt-5-mini";
-      if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
+      const isGroqCand = apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com");
+      const isGrokCand = apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai");
+      if (isOpenAiDefault && !isGroqCand && !isGrokCand && !apiKey.startsWith("sk-")) {
+        throw new Error("API Key ở mục ChatGPT không đúng định dạng OpenAI (sk-...).");
+      }
+      let tryModels = ["gpt-5-mini"];
+      if (isGroqCand) {
         if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
-        model = "qwen/qwen3.8-27b";
-      } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
+        tryModels = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
+      } else if (isGrokCand) {
         if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-        model = pickGrokFastModels(cand.model)[0] || "grok-4.20-0309-non-reasoning";
+        tryModels = pickGrokFastModels(cand.model).slice(0, 2);
       } else {
         if (!baseUrl) baseUrl = "https://api.openai.com/v1";
-        model = "gpt-5-mini";
       }
-      const r = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.1,
-          max_tokens: 1800,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-      const d = await r.json().catch(() => null);
-      if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
-      rawText = d?.choices?.[0]?.message?.content || "";
-      usedModel = model;
+      let oErr = "AI thất bại";
+      const safeUserPrompt = isGroqCand ? userPrompt.slice(0, 11000) : userPrompt;
+      const safeMaxTokens = isGroqCand ? 2200 : 2800;
+      for (const model of tryModels) {
+        const r = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            max_tokens: safeMaxTokens,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: safeUserPrompt },
+            ],
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const d = await r.json().catch(() => null);
+        if (!r.ok) {
+          oErr = d?.error?.message || `HTTP ${r.status}`;
+          if (r.status === 401 || r.status === 402 || r.status === 403) break;
+          continue;
+        }
+        rawText = d?.choices?.[0]?.message?.content || "";
+        if (rawText.trim()) {
+          usedModel = model;
+          break;
+        }
+      }
+      if (!rawText.trim()) throw new Error(oErr);
     }
 
     const firstBrace = rawText.indexOf("{");
@@ -913,7 +941,8 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
 
       if (provider === "gemini" || apiKey.startsWith("AIza")) {
         const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-        const models = (isFixMode ? pickGeminiStrongModels(cand.model) : pickGeminiFastModels(cand.model)).slice(0, 2);
+        // Try up to 5 Gemini models so 503 High Demand on 1-2 models seamlessly hops to a healthy model!
+        const models = (isFixMode ? pickGeminiStrongModels(cand.model) : pickGeminiFastModels(cand.model)).slice(0, 5);
         let gErr = "Gemini thất bại";
         for (const m of models) {
           const r = await fetch(
@@ -928,7 +957,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
                   ? buildStrongGeminiGenCfg(m, 8192)
                   : buildFastGeminiGenCfg(m, 6500, false),
               }),
-              signal: AbortSignal.timeout(isFixMode ? 38000 : 30000),
+              signal: AbortSignal.timeout(isFixMode ? 30000 : 24000),
             }
           );
           const d = await r.json().catch(() => null);
@@ -950,38 +979,69 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
       } else {
         let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
         const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
-        let model = "gpt-5-mini";
-        if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
+        const isGroqCand = apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com");
+        const isGrokCand = apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai");
+        if (isOpenAiDefault && !isGroqCand && !isGrokCand && !apiKey.startsWith("sk-")) {
+          throw new Error("API Key ở mục ChatGPT không đúng định dạng OpenAI (sk-...).");
+        }
+        let tryModels = ["gpt-5-mini"];
+        if (isGroqCand) {
           if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
-          model = isFixMode ? "openai/gpt-oss-120b" : "qwen/qwen3.8-27b";
-        } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
+          tryModels = isFixMode
+            ? ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
+            : ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"];
+        } else if (isGrokCand) {
           if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-          model = (isFixMode ? pickGrokStrongModels(cand.model) : pickGrokFastModels(cand.model))[0] || "grok-4.7";
+          tryModels = (isFixMode ? pickGrokStrongModels(cand.model) : pickGrokFastModels(cand.model)).slice(0, 3);
         } else {
           if (!baseUrl) baseUrl = "https://api.openai.com/v1";
-          model = "gpt-5-mini";
         }
-        const r = await fetch(`${baseUrl}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            max_tokens: 7000,
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: userPrompt },
-            ],
-          }),
-          signal: AbortSignal.timeout(30000),
-        });
-        const d = await r.json().catch(() => null);
-        if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
-        rawText = d?.choices?.[0]?.message?.content || "";
-        usedModel = model;
+
+        // Adaptive budget for Groq 8K TPM free tier (auto-shrinks further if 413 Request Too Large!)
+        let promptCap = isGroqCand ? 11500 : 40000;
+        let maxTok = isGroqCand ? 3200 : 7000;
+        let oErr = "AI thất bại";
+
+        for (const model of tryModels) {
+          const clippedPrompt =
+            userPrompt.length > promptCap
+              ? `${userPrompt.slice(0, Math.floor(promptCap * 0.7))}\n...(rút gọn để vừa hạn mức 8K TPM)...\n${userPrompt.slice(-Math.floor(promptCap * 0.3))}`
+              : userPrompt;
+          const r = await fetch(`${baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model,
+              temperature: 0.1,
+              max_tokens: maxTok,
+              messages: [
+                { role: "system", content: systemPrompt },
+                { role: "user", content: clippedPrompt },
+              ],
+            }),
+            signal: AbortSignal.timeout(28000),
+          });
+          const d = await r.json().catch(() => null);
+          if (!r.ok) {
+            oErr = d?.error?.message || `HTTP ${r.status}`;
+            if (r.status === 413 || /too large|tokens per minute|tpm/i.test(oErr)) {
+              promptCap = Math.max(6000, Math.floor(promptCap * 0.65));
+              maxTok = Math.max(2200, Math.floor(maxTok * 0.75));
+              continue;
+            }
+            if (r.status === 401 || r.status === 402 || r.status === 403) break;
+            continue;
+          }
+          rawText = d?.choices?.[0]?.message?.content || "";
+          if (rawText.trim()) {
+            usedModel = model;
+            break;
+          }
+        }
+        if (!rawText.trim()) throw new Error(oErr);
       }
 
       const files = [];
