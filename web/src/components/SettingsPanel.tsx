@@ -628,11 +628,11 @@ export function SettingsPanel({
   };
 
   const quickModels =
-    liveModels.length > 0
-      ? activeSlotId !== "ollama"
+    viewingSlotId === activeSlotId && liveModels.length > 0
+      ? viewingSlotId !== "ollama"
         ? ["auto-fastest", ...liveModels.filter((m) => m !== "auto-fastest").slice(0, 8)]
         : liveModels.slice(0, 8)
-      : activeSlotMeta.presets;
+      : viewingSlotMeta.presets;
 
   return (
     <div className="settings-page">
@@ -1448,7 +1448,7 @@ export function SettingsPanel({
                 onClick={() => setShowAdvancedAi((v) => !v)}
               >
                 <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                  Tùy chỉnh Model ({activeSlotMeta.label}: <code>{aiConfig.model}</code>)
+                  Tùy chỉnh Model ({viewingSlotMeta.label}: <code>{aiSlots[viewingSlotId].model}</code>)
                 </span>
                 <span style={{ fontSize: 11 }}>{showAdvancedAi ? "▲ Ẩn" : "▼ Mở rộng"}</span>
               </button>
@@ -1457,7 +1457,7 @@ export function SettingsPanel({
                 <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
                   <div className="field">
                     <div className="field-label">
-                      <label htmlFor="ai-model-input">Model ({activeSlotMeta.label})</label>
+                      <label htmlFor="ai-model-input">Model ({viewingSlotMeta.label})</label>
                       <button
                         type="button"
                         className="btn btn-xs"
@@ -1476,16 +1476,16 @@ export function SettingsPanel({
                       id="ai-model-input"
                       type="text"
                       className="input mono"
-                      value={aiConfig.model}
-                      onChange={(e) => updateSlotField(activeSlotId, { model: e.target.value })}
+                      value={aiSlots[viewingSlotId].model}
+                      onChange={(e) => updateSlotField(viewingSlotId, { model: e.target.value })}
                     />
                     <div className="btn-group" style={{ marginTop: 4 }}>
                       {quickModels.map((m) => (
                         <button
                           key={m}
                           type="button"
-                          className={`btn btn-xs ${aiConfig.model === m ? "btn-primary" : ""}`}
-                          onClick={() => updateSlotField(activeSlotId, { model: m })}
+                          className={`btn btn-xs ${aiSlots[viewingSlotId].model === m ? "btn-primary" : ""}`}
+                          onClick={() => updateSlotField(viewingSlotId, { model: m })}
                         >
                           {m}
                         </button>

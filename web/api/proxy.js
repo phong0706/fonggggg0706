@@ -29,8 +29,13 @@ function buildFastGeminiGenCfg(modelName, maxTokens, isJson = false) {
     maxOutputTokens: maxTokens,
     ...(isJson ? { responseMimeType: "application/json" } : {}),
   };
+  const supportsMinimal =
+    lower.includes("flash-lite") || lower === "gemini-3-flash-preview" || lower === "gemini-3-flash";
   if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
-    cfg.thinkingConfig = { thinkingLevel: "MINIMAL", includeThoughts: false };
+    cfg.thinkingConfig = {
+      thinkingLevel: supportsMinimal ? "MINIMAL" : "LOW",
+      includeThoughts: false,
+    };
   } else if (lower.includes("2.5") && !lower.includes("pro")) {
     cfg.thinkingConfig = { thinkingBudget: 0 };
   }

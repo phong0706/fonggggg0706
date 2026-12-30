@@ -421,9 +421,11 @@ function buildGeminiGenerationConfig(
     const lower = modelName.toLowerCase();
     const ver = extractVersionNumber(lower);
     if (ver >= 3 || lower.includes("flash-latest") || lower.includes("pro-latest")) {
-      // Inline autocomplete (plainTextMode + small maxOutputTokens) disables thinking completely for max speed!
+      // Only flash-lite / 3-flash-preview accept MINIMAL; gemini-3.8-flash & gemini-4-hydrogen require LOW!
+      const supportsMinimal =
+        lower.includes("flash-lite") || lower === "gemini-3-flash-preview" || lower === "gemini-3-flash";
       cfg.thinkingConfig =
-        plainTextMode && maxOutputTokensOverride && maxOutputTokensOverride <= 260
+        supportsMinimal && plainTextMode && maxOutputTokensOverride && maxOutputTokensOverride <= 260
           ? { thinkingLevel: "MINIMAL", includeThoughts: false }
           : { thinkingLevel: "LOW", includeThoughts: false };
     } else if (lower.includes("2.5") && !lower.includes("2.5-pro")) {

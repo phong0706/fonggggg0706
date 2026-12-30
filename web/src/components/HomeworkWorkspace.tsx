@@ -289,6 +289,7 @@ export function HomeworkWorkspace({
 
   // Code workspace (starter files + AI-generated files)
   const [files, setFiles] = useState<GithubFileInput[]>([]);
+  const [filesOwnerHwId, setFilesOwnerHwId] = useState<string | null>(null);
   const [repoBaseline, setRepoBaseline] = useState<Record<string, string>>({});
   const [activeFileIdx, setActiveFileIdx] = useState(0);
   const [loadingStarter, setLoadingStarter] = useState(false);
@@ -756,6 +757,7 @@ export function HomeworkWorkspace({
     setAiSummary(null);
     setPyTestResult(null);
     const savedDraft = HW_FILES_DRAFT_CACHE.get(selectedHw.id);
+    setFilesOwnerHwId(selectedHw.id);
     if (savedDraft) {
       setFiles(savedDraft.files);
       setRepoBaseline(savedDraft.repoBaseline);
@@ -1461,10 +1463,11 @@ export function HomeworkWorkspace({
       if (!opts?.stayOnCurrentTab) setLeftTab("review");
       setAnalyzingReview(true);
       try {
-        // Auto-load LATEST submitted code (read-only) if editor is empty so AI compares exact lines — NEVER modifies code!
+        // Auto-load LATEST submitted code (read-only) if editor is empty OR still holds stale files from a previous homework!
+        const ownFiles = filesOwnerHwId === targetHwId ? files : [];
         let targetFiles =
-          files.length > 0
-            ? files
+          ownFiles.length > 0
+            ? ownFiles
             : HW_FILES_DRAFT_CACHE.get(targetHwId)?.files ?? [];
         if (targetFiles.length === 0) {
           const latestGithubUrl =
@@ -1893,10 +1896,10 @@ export function HomeworkWorkspace({
                   {selectedSubState.isSubmitted && (
                     <div
                       className={`hw-submitted-banner ${selectedSubState.isPassed
-                          ? "is-pass"
-                          : isMarkedIncomplete
-                            ? "is-fail"
-                            : "is-submitted"
+                        ? "is-pass"
+                        : isMarkedIncomplete
+                          ? "is-fail"
+                          : "is-submitted"
                         }`}
                     >
                       <div className="hw-submitted-banner-head">

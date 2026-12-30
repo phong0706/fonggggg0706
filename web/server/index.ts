@@ -1125,8 +1125,13 @@ app.post("/api/ai/benchmark-gemini", async (req: Request, res: Response) => {
       try {
         const lower = m.toLowerCase();
         const genCfg: Record<string, unknown> = { temperature: 0.1, maxOutputTokens: 8 };
+        const supportsMinimal =
+          lower.includes("flash-lite") || lower === "gemini-3-flash-preview" || lower === "gemini-3-flash";
         if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
-          genCfg.thinkingConfig = { thinkingLevel: "MINIMAL", includeThoughts: false };
+          genCfg.thinkingConfig = {
+            thinkingLevel: supportsMinimal ? "MINIMAL" : "LOW",
+            includeThoughts: false,
+          };
         } else if (lower.includes("2.5") && !lower.includes("pro")) {
           genCfg.thinkingConfig = { thinkingBudget: 0 };
         }
