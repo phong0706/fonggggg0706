@@ -1,5 +1,13 @@
 export type AiProvider = "gemini" | "openai" | "ollama";
 
+export interface AiFallbackProvider {
+  label?: string;
+  provider: AiProvider;
+  apiKey?: string;
+  baseUrl?: string;
+  model: string;
+}
+
 export interface AiConfig {
   provider: AiProvider;
   apiKey?: string;
@@ -7,6 +15,7 @@ export interface AiConfig {
   model: string;
   fastMode?: boolean;
   autoFallback?: boolean;
+  fallbackProviders?: AiFallbackProvider[];
 }
 
 export interface QuizOptionInput {
@@ -148,7 +157,6 @@ const EXCLUDED_GEMINI_KEYWORDS = [
   "nano-banana",
   "omni",
   "customtools",
-  "2.5-pro",
 ];
 
 const geminiModelCache = new Map<string, { expiresAt: number; models: string[] }>();
@@ -229,50 +237,80 @@ async function fetchInlineImages(
   return results.filter((x): x is InlineImageAttachment => x !== null);
 }
 
-/** Auto-detect Groq (gsk_), xAI Grok (xai-), or OpenRouter (sk-or-) from API key prefix so pasting any key works out-of-the-box */
+/** Auto-detect Groq (gsk_), xAI Grok (xai-), or OpenRouter (sk-or-) and pick the fastest/best model for the task */
 function resolveOpenAiCompatibleTarget(
   apiKey: string,
   rawBaseUrl: string,
-  rawModel: string
-): { baseUrl: string; model: string } {
+  rawModel: string,
+  preferStrongerModel = false
+): { baseUrl: string; model: string; fallbackModels: string[] } {
   const key = apiKey.trim();
   let baseUrl = rawBaseUrl.trim().replace(/\/+$/, "");
   let model = rawModel.trim();
   const isDefaultOpenAiBase =
     !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
-  const isGenericOrOpenAiModel =
+  const isAuto =
     !model ||
-    model === "auto-fastest" ||
-    /^gpt-4/i.test(model) ||
-    /^gemini-/i.test(model);
+    model.toLowerCase() === "auto-fastest" ||
+    model.toLowerCase() === "auto";
+  const isIncompatibleModel =
+    isAuto || /^gpt-4/i.test(model) || /^gemini-/i.test(model);
 
-  if (key.startsWith("gsk_")) {
+  if (key.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
     if (isDefaultOpenAiBase || baseUrl.includes("generativelanguage.googleapis.com")) {
       baseUrl = "https://api.groq.com/openai/v1";
     }
-    if (isGenericOrOpenAiModel) {
-      model = "llama-3.1-8b-instant";
-    }
-  } else if (key.startsWith("xai-")) {
+    const ordered = preferStrongerModel
+      ? ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"]
+      : ["llama-3.1-8b-instant", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "qwen/qwen3-32b"];
+    const primary = isIncompatibleModel ? ordered[0] : model;
+    return {
+      baseUrl,
+      model: primary,
+      fallbackModels: ordered.filter((m) => m !== primary),
+    };
+  }
+
+  if (key.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
     if (isDefaultOpenAiBase || baseUrl.includes("generativelanguage.googleapis.com")) {
       baseUrl = "https://api.x.ai/v1";
     }
-    if (isGenericOrOpenAiModel) {
-      model = "grok-3-mini";
-    }
-  } else if (key.startsWith("sk-or-")) {
+    const ordered = preferStrongerModel
+      ? ["grok-4.7", "grok-4.5", "grok-4.3", "grok-4.20", "grok-3", "grok-3-mini"]
+      : ["grok-4.3-non-reasoning", "grok-4.20-non-reasoning", "grok-3-mini", "grok-3-fast", "grok-4.3"];
+    const primary = isIncompatibleModel ? ordered[0] : model;
+    return {
+      baseUrl,
+      model: primary,
+      fallbackModels: ordered.filter((m) => m !== primary),
+    };
+  }
+
+  if (key.startsWith("sk-or-") || baseUrl.includes("openrouter.ai")) {
     if (isDefaultOpenAiBase || baseUrl.includes("generativelanguage.googleapis.com")) {
       baseUrl = "https://openrouter.ai/api/v1";
     }
-    if (!model || model === "auto-fastest") {
-      model = "openai/gpt-4o-mini";
-    }
-  } else {
-    if (!baseUrl) baseUrl = "https://api.openai.com/v1";
-    if (!model || model === "auto-fastest") model = "gpt-4o-mini";
+    const ordered = preferStrongerModel
+      ? ["openai/gpt-5.2", "google/gemini-3.8-flash", "x-ai/grok-4.5", "openai/gpt-5-mini"]
+      : ["openai/gpt-5-mini", "google/gemini-3.5-flash-lite", "openai/gpt-4o-mini"];
+    const primary = isAuto ? ordered[0] : model;
+    return {
+      baseUrl,
+      model: primary,
+      fallbackModels: ordered.filter((m) => m !== primary),
+    };
   }
 
-  return { baseUrl, model };
+  if (!baseUrl) baseUrl = "https://api.openai.com/v1";
+  const ordered = preferStrongerModel
+    ? ["gpt-5.2", "gpt-5.3-codex", "gpt-5.1", "gpt-5", "gpt-5-mini", "gpt-4o"]
+    : ["gpt-5-mini", "gpt-5-nano", "gpt-4o-mini", "gpt-5"];
+  const primary = isAuto ? ordered[0] : model;
+  return {
+    baseUrl,
+    model: primary,
+    fallbackModels: ordered.filter((m) => m !== primary),
+  };
 }
 
 function getDefaultBaseUrl(provider: AiProvider): string {
@@ -529,7 +567,130 @@ async function callSingleGeminiModel(params: {
   return text;
 }
 
+const providerFailoverCooldown = new Map<string, number>();
+
+function getProviderSlotKey(cfg: { provider: AiProvider; apiKey?: string; baseUrl?: string }): string {
+  return `${cfg.provider}|${(cfg.baseUrl || "").trim().toLowerCase()}|${(cfg.apiKey || "").trim().slice(-10)}`;
+}
+
 async function callProviderJson(
+  config: AiConfig,
+  systemPrompt: string,
+  userPrompt: string,
+  timeoutMs = 35_000,
+  options?: {
+    preferStrongerModel?: boolean;
+    images?: InlineImageAttachment[];
+    plainTextMode?: boolean;
+    maxOutputTokens?: number;
+    signal?: AbortSignal;
+  }
+): Promise<{ text: string; usedModel: string; attemptedModels: ModelAttemptLog[] }> {
+  const autoFallback = config.autoFallback !== false;
+  const fallbacks =
+    autoFallback && Array.isArray(config.fallbackProviders)
+      ? config.fallbackProviders.filter(
+          (f) => f && f.provider && (f.provider === "ollama" || Boolean(f.apiKey?.trim()))
+        )
+      : [];
+
+  if (fallbacks.length === 0) {
+    return callSingleProviderJson(config, systemPrompt, userPrompt, timeoutMs, options);
+  }
+
+  // Build ordered queue: primary + fallbacks, prioritizing non-cooling providers first!
+  const allCandidates: Array<{ label: string; cfg: AiConfig }> = [
+    { label: config.provider, cfg: { ...config, fallbackProviders: undefined } },
+    ...fallbacks.map((fb) => ({
+      label: fb.label || fb.provider,
+      cfg: {
+        provider: fb.provider,
+        apiKey: fb.apiKey,
+        baseUrl: fb.baseUrl,
+        model: fb.model,
+        fastMode: config.fastMode,
+        autoFallback: config.autoFallback,
+      },
+    })),
+  ];
+
+  // Deduplicate identical provider+baseUrl+key entries
+  const seenKeys = new Set<string>();
+  const uniqueCandidates = allCandidates.filter((c) => {
+    const k = getProviderSlotKey(c.cfg);
+    if (seenKeys.has(k)) return false;
+    seenKeys.add(k);
+    return true;
+  });
+
+  const now = Date.now();
+  const ready = uniqueCandidates.filter(
+    (c) => (providerFailoverCooldown.get(getProviderSlotKey(c.cfg)) ?? 0) <= now
+  );
+  const cooling = uniqueCandidates.filter(
+    (c) => (providerFailoverCooldown.get(getProviderSlotKey(c.cfg)) ?? 0) > now
+  );
+
+  // For ultra-fast inline Copilot autocomplete, automatically put Groq first if available in the pool (~150–300ms)!
+  const isInlineFastTask = Boolean(
+    options?.plainTextMode && options?.maxOutputTokens && options.maxOutputTokens <= 260
+  );
+  const isGroqCand = (c: { cfg: AiConfig }) =>
+    Boolean(c.cfg.apiKey?.trim().startsWith("gsk_") || c.cfg.baseUrl?.includes("api.groq.com"));
+  const orderedReady = isInlineFastTask
+    ? [...ready.filter(isGroqCand), ...ready.filter((c) => !isGroqCand(c))]
+    : ready;
+  const ordered = [...orderedReady, ...cooling];
+
+  const allAttempts: ModelAttemptLog[] = [];
+  const errors: string[] = [];
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    if (options?.signal?.aborted) {
+      throw new Error("aborted");
+    }
+    const cand = ordered[i];
+    const slotKey = getProviderSlotKey(cand.cfg);
+    try {
+      const res = await callSingleProviderJson(
+        cand.cfg,
+        systemPrompt,
+        userPrompt,
+        timeoutMs,
+        options
+      );
+      providerFailoverCooldown.delete(slotKey);
+      return {
+        text: res.text,
+        usedModel: i > 0 ? `${res.usedModel} (failover: ${cand.label})` : res.usedModel,
+        attemptedModels: [...allAttempts, ...res.attemptedModels],
+      };
+    } catch (err) {
+      if (options?.signal?.aborted) {
+        throw err instanceof Error ? err : new Error("aborted");
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`[${cand.label}] ${msg}`);
+      allAttempts.push({
+        model: `${cand.label}:${cand.cfg.model}`,
+        ok: false,
+        durationMs: 0,
+        error: msg,
+      });
+      const isHardBillingOrAuth = /credit|billing|401|402|403|invalid.?api.?key|does not exist/i.test(msg);
+      providerFailoverCooldown.set(
+        slotKey,
+        Date.now() + (isHardBillingOrAuth ? 5 * 60_000 : 60_000)
+      );
+    }
+  }
+
+  throw new Error(
+    `Tất cả ${ordered.length} AI trong pool đều thất bại: ${errors.join(" | ")}`
+  );
+}
+
+async function callSingleProviderJson(
   config: AiConfig,
   systemPrompt: string,
   userPrompt: string,
@@ -755,9 +916,17 @@ async function callProviderJson(
 
   const startedAt = Date.now();
   if (provider === "openai") {
-    const resolved = resolveOpenAiCompatibleTarget(apiKey, baseUrl, requestedModel);
-    const model = resolved.model;
+    const resolved = resolveOpenAiCompatibleTarget(
+      apiKey,
+      baseUrl,
+      requestedModel,
+      preferStrongerModel
+    );
     const url = `${resolved.baseUrl}/chat/completions`;
+    const modelsToTry =
+      autoFallback && resolved.fallbackModels.length > 0
+        ? [resolved.model, ...resolved.fallbackModels]
+        : [resolved.model];
     const userContent: unknown =
       images.length > 0
         ? [
@@ -771,67 +940,95 @@ async function callProviderJson(
             ]),
           ]
         : userPrompt;
-    const bodyBase = {
-      model,
-      temperature: maxOutputTokens ? 0.12 : 0.1,
-      ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userContent },
-      ],
-    };
 
     const openaiSignal = signal
       ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
       : AbortSignal.timeout(timeoutMs);
 
-    let res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(
-        plainTextMode
-          ? bodyBase
-          : { ...bodyBase, response_format: { type: "json_object" } }
-      ),
-      signal: openaiSignal,
-    });
+    const attemptedModels: ModelAttemptLog[] = [];
+    let lastOpenAiErr = "OpenAI-compatible API thất bại.";
 
-    if (res.status === 400) {
-      res = await fetch(url, {
+    for (const candidateModel of modelsToTry) {
+      const mStart = Date.now();
+      const bodyBase = {
+        model: candidateModel,
+        temperature: maxOutputTokens ? 0.12 : 0.1,
+        ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userContent },
+        ],
+      };
+
+      let res = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify(bodyBase),
+        body: JSON.stringify(
+          plainTextMode
+            ? bodyBase
+            : { ...bodyBase, response_format: { type: "json_object" } }
+        ),
         signal: openaiSignal,
       });
+
+      if (res.status === 400) {
+        res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(bodyBase),
+          signal: openaiSignal,
+        });
+      }
+
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        const errObj = data?.error as Record<string, unknown> | undefined;
+        const msg =
+          (typeof errObj?.message === "string" && errObj.message) ||
+          `OpenAI API HTTP ${res.status}`;
+        lastOpenAiErr = msg;
+        attemptedModels.push({
+          model: candidateModel,
+          ok: false,
+          status: res.status,
+          durationMs: Date.now() - mStart,
+          error: msg,
+        });
+        // Hard auth / billing error -> stop trying more models on this same provider immediately
+        if (res.status === 401 || res.status === 402 || /credit|billing|invalid.?api.?key/i.test(msg)) {
+          throw new Error(msg);
+        }
+        continue;
+      }
+
+      const choices = Array.isArray(data?.choices) ? data.choices : [];
+      const first = choices[0] as Record<string, unknown> | undefined;
+      const message = first?.message as Record<string, unknown> | undefined;
+      const text = typeof message?.content === "string" ? message.content.trim() : "";
+      if (!text) {
+        lastOpenAiErr = `Model ${candidateModel} trả về nội dung rỗng.`;
+        continue;
+      }
+      attemptedModels.push({
+        model: candidateModel,
+        ok: true,
+        status: 200,
+        durationMs: Date.now() - mStart,
+      });
+      return {
+        text,
+        usedModel: candidateModel,
+        attemptedModels,
+      };
     }
 
-    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!res.ok) {
-      const errObj = data?.error as Record<string, unknown> | undefined;
-      const msg =
-        (typeof errObj?.message === "string" && errObj.message) ||
-        `OpenAI API HTTP ${res.status}`;
-      throw new Error(msg);
-    }
-
-    const choices = Array.isArray(data?.choices) ? data.choices : [];
-    const first = choices[0] as Record<string, unknown> | undefined;
-    const message = first?.message as Record<string, unknown> | undefined;
-    const text = typeof message?.content === "string" ? message.content.trim() : "";
-    if (!text) {
-      throw new Error("OpenAI API trả về nội dung rỗng.");
-    }
-    return {
-      text,
-      usedModel: model,
-      attemptedModels: [{ model, ok: true, status: 200, durationMs: Date.now() - startedAt }],
-    };
+    throw new Error(lastOpenAiErr);
   }
 
   const model = requestedModel === "auto-fastest" ? "qwen2.5:7b" : requestedModel;
@@ -2408,12 +2605,21 @@ export async function solveHomeworkWithAi(
     .join("\n");
 
   const useFastHw = config.fastMode !== false;
+  // Rule: Fastest model by default; escalate to strong/Pro/flagship model ONLY on hard/deep problems or fix retries!
+  const isHardOrDeepProblem =
+    !useFastHw ||
+    sanitized.cleanedText.length > 2600 ||
+    /\b(?:EXCELLENT|HARD|KHÓ|NÂNG CAO|QUY HOẠCH ĐỘNG|DYNAMIC PROGRAMMING|ĐỒ THỊ|GRAPH|BACKTRACK|QUAY LUI|CÂY PHÂN ĐOẠN|SEGMENT TREE)\b/i.test(
+      `${params.title} ${sanitized.cleanedText.slice(0, 600)}`
+    ) ||
+    Boolean(params.extraInstruction && /lỗi|fix|fail|nhận xét|sai/i.test(params.extraInstruction));
+
   const callRes = await callProviderJson(
     { ...config, fastMode: useFastHw },
     systemPrompt,
     userPrompt,
-    useFastHw ? 22_000 : 35_000,
-    { preferStrongerModel: !useFastHw, plainTextMode: true }
+    isHardOrDeepProblem ? 32_000 : 22_000,
+    { preferStrongerModel: isHardOrDeepProblem, plainTextMode: true }
   );
 
   const parseFilesFromRaw = (text: string): Array<{ path: string; content: string }> => {
@@ -2648,12 +2854,16 @@ export async function analyzeTeacherReviewWithAi(
     .filter(Boolean)
     .join("\n");
 
+  // Deep multi-file or long teacher feedback -> escalate to strong model; short review -> fastest model
+  const isDeepReview =
+    params.codeFiles.length >= 2 || params.teacherFeedback.trim().length >= 260;
+
   const callRes = await callProviderJson(
     { ...config, fastMode: config.fastMode !== false },
     systemPrompt,
     userPrompt,
-    22_000,
-    { preferStrongerModel: false }
+    isDeepReview ? 28_000 : 20_000,
+    { preferStrongerModel: isDeepReview }
   );
 
   let parsed: Record<string, unknown> = {};

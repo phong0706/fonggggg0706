@@ -147,6 +147,14 @@ export interface EndpointDescriptor {
 
 export type AiProvider = "gemini" | "openai" | "ollama";
 
+export interface AiFallbackProvider {
+  label: string;
+  provider: AiProvider;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
 export interface AiConfig {
   provider: AiProvider;
   apiKey: string;
@@ -155,6 +163,7 @@ export interface AiConfig {
   autoSubmitInModal: boolean;
   fastMode: boolean;
   autoFallback: boolean;
+  fallbackProviders?: AiFallbackProvider[];
 }
 
 export interface QuizAnswerPayload {

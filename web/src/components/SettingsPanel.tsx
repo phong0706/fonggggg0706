@@ -31,6 +31,7 @@ import {
 } from "../api";
 import type {
   AiConfig,
+  AiFallbackProvider,
   AiProvider,
   ApiEnvStatus,
   ConnectionConfig,
@@ -93,7 +94,7 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     id: "gemini",
     provider: "gemini",
     label: "Google Gemini",
-    badge: "Miễn phí",
+    badge: "Free / Pro / Ultra",
     badgeCls: "badge-success",
     placeholder: "AIzaSy... (nhiều key cách nhau dấu phẩy)",
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
@@ -101,60 +102,80 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     presets: [
       "auto-fastest",
       "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite",
       "gemini-3.8-flash",
+      "gemini-3.7-flash",
+      "gemini-3.1-pro",
+      "gemini-2.5-pro",
       "gemini-2.5-flash",
     ],
     getKeyUrl: "https://aistudio.google.com/app/apikey",
     getKeyLabel: "Lấy Gemini Key",
-    note: "Ổn định, miễn phí, hỗ trợ đọc ảnh đề bài & xoay vòng nhiều key.",
+    note: "Auto: nhanh nhất dùng Flash-Lite/Flash · bài khó/phân tích sâu tự nâng Pro/mới nhất trên key của bạn.",
   },
   {
     id: "groq",
     provider: "openai",
-    label: "Groq (Llama / Qwen)",
+    label: "Groq (Llama / Qwen / OSS)",
     badge: "Miễn phí · ~0.2s",
     badgeCls: "badge-warning",
     placeholder: "gsk_...",
     defaultBaseUrl: "https://api.groq.com/openai/v1",
-    defaultModel: "llama-3.1-8b-instant",
+    defaultModel: "auto-fastest",
     presets: [
+      "auto-fastest",
       "llama-3.1-8b-instant",
-      "llama-3.3-70b-versatile",
-      "qwen/qwen3-32b",
       "openai/gpt-oss-20b",
+      "llama-3.3-70b-versatile",
+      "openai/gpt-oss-120b",
+      "qwen/qwen3-32b",
     ],
     getKeyUrl: "https://console.groq.com/keys",
     getKeyLabel: "Lấy Groq Key",
-    note: "Nhanh nhất cho gợi ý code Copilot thời gian thực (~0.15–0.3s, miễn phí).",
+    note: "Auto: Copilot dùng 8B (~0.2s) · bài khó tự nâng 70B / GPT-OSS-120B / Qwen3-32B.",
   },
   {
     id: "openai",
     provider: "openai",
     label: "ChatGPT / OpenAI",
-    badge: "Cần nạp credit",
+    badge: "API · GPT-5 / Codex",
     badgeCls: "badge",
     placeholder: "sk-proj-... hoặc sk-...",
     defaultBaseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o-mini",
-    presets: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"],
+    defaultModel: "auto-fastest",
+    presets: [
+      "auto-fastest",
+      "gpt-5-mini",
+      "gpt-5-nano",
+      "gpt-5.2",
+      "gpt-5.3-codex",
+      "gpt-5",
+      "gpt-4o-mini",
+    ],
     getKeyUrl: "https://platform.openai.com/api-keys",
     getKeyLabel: "Lấy ChatGPT Key",
-    note: "Cần nạp tối thiểu $5 vào OpenAI Billing (không dùng chung gói ChatGPT Plus web).",
+    note: "Auto: nhanh nhất dùng GPT-5-Mini/Nano · bài khó/phân tích sâu tự nâng GPT-5.2 / GPT-5.3-Codex (bấm 'Tải ds model' để hiện cả GPT-6 nếu TK có quyền).",
   },
   {
     id: "grok",
     provider: "openai",
     label: "xAI Grok",
-    badge: "Cần credit xAI",
+    badge: "API · Grok 4.7",
     badgeCls: "badge-purple",
     placeholder: "xai-...",
     defaultBaseUrl: "https://api.x.ai/v1",
-    defaultModel: "grok-3-mini",
-    presets: ["grok-3-mini", "grok-3-fast", "grok-3"],
+    defaultModel: "auto-fastest",
+    presets: [
+      "auto-fastest",
+      "grok-4.3-non-reasoning",
+      "grok-4.7",
+      "grok-4.5",
+      "grok-4.3",
+      "grok-3-mini",
+      "grok-3",
+    ],
     getKeyUrl: "https://console.x.ai",
     getKeyLabel: "Lấy Grok Key",
-    note: "API từ console.x.ai (đầu key xai-...).",
+    note: "Auto: nhanh nhất dùng Grok-4.3 Non-Reasoning / Grok-3-Mini · bài khó tự nâng Grok-4.7 / Grok-4.5.",
   },
   {
     id: "ollama",
@@ -192,17 +213,17 @@ function loadAiSlots(current: AiConfig): Record<AiSlotId, AiSlotData> {
     groq: {
       apiKey: "",
       baseUrl: "https://api.groq.com/openai/v1",
-      model: "llama-3.1-8b-instant",
+      model: "auto-fastest",
     },
     openai: {
       apiKey: "",
       baseUrl: "https://api.openai.com/v1",
-      model: "gpt-4o-mini",
+      model: "auto-fastest",
     },
     grok: {
       apiKey: "",
       baseUrl: "https://api.x.ai/v1",
-      model: "grok-3-mini",
+      model: "auto-fastest",
     },
     ollama: {
       apiKey: "",
@@ -455,26 +476,56 @@ export function SettingsPanel({
     }
   };
 
-  const buildConfigForSlot = (slotId: AiSlotId, override?: Partial<AiSlotData>): AiConfig => {
+  const buildFallbackList = (
+    primarySlotId: AiSlotId,
+    slotsSnapshot: Record<AiSlotId, AiSlotData>
+  ): AiFallbackProvider[] => {
+    const order: AiSlotId[] = ["groq", "gemini", "grok", "openai"];
+    const out: AiFallbackProvider[] = [];
+    for (const sid of order) {
+      if (sid === primarySlotId) continue;
+      const s = slotsSnapshot[sid];
+      const meta = AI_SLOTS_META.find((m) => m.id === sid);
+      if (!meta || !s?.apiKey?.trim()) continue;
+      out.push({
+        label: meta.label,
+        provider: meta.provider,
+        apiKey: s.apiKey.trim(),
+        baseUrl: s.baseUrl.trim() || meta.defaultBaseUrl,
+        model: s.model.trim() || meta.defaultModel,
+      });
+    }
+    return out;
+  };
+
+  const buildConfigForSlot = (
+    slotId: AiSlotId,
+    override?: Partial<AiSlotData>,
+    slotsOverride?: Record<AiSlotId, AiSlotData>
+  ): AiConfig => {
     const meta = AI_SLOTS_META.find((m) => m.id === slotId) ?? AI_SLOTS_META[0];
-    const data = { ...aiSlots[slotId], ...override };
+    const baseSlots = slotsOverride ?? aiSlots;
+    const data = { ...baseSlots[slotId], ...override };
+    const mergedSlots: Record<AiSlotId, AiSlotData> = {
+      ...baseSlots,
+      [slotId]: data,
+    };
     return {
       ...aiConfig,
       provider: meta.provider,
       apiKey: data.apiKey.trim(),
       baseUrl: data.baseUrl.trim() || meta.defaultBaseUrl,
       model: data.model.trim() || meta.defaultModel,
+      fallbackProviders: buildFallbackList(slotId, mergedSlots),
     };
   };
 
   const activateSlot = (slotId: AiSlotId, override?: Partial<AiSlotData>) => {
-    const nextCfg = buildConfigForSlot(slotId, override);
-    if (override) {
-      setAiSlots((prev) => ({
-        ...prev,
-        [slotId]: { ...prev[slotId], ...override },
-      }));
-    }
+    const nextSlots: Record<AiSlotId, AiSlotData> = override
+      ? { ...aiSlots, [slotId]: { ...aiSlots[slotId], ...override } }
+      : aiSlots;
+    if (override) setAiSlots(nextSlots);
+    const nextCfg = buildConfigForSlot(slotId, override, nextSlots);
     onChangeAiConfig(nextCfg);
     setLiveModels([]);
     setAiStatus(null);
@@ -483,11 +534,22 @@ export function SettingsPanel({
 
   const updateSlotField = (slotId: AiSlotId, patch: Partial<AiSlotData>) => {
     const updated = { ...aiSlots[slotId], ...patch };
-    setAiSlots((prev) => ({ ...prev, [slotId]: updated }));
-    if (slotId === activeSlotId) {
-      onChangeAiConfig(buildConfigForSlot(slotId, updated));
-    }
+    const nextSlots: Record<AiSlotId, AiSlotData> = { ...aiSlots, [slotId]: updated };
+    setAiSlots(nextSlots);
+    // Always sync fallbackProviders into aiConfig so entering ANY secondary AI key arms failover immediately!
+    onChangeAiConfig(buildConfigForSlot(activeSlotId, undefined, nextSlots));
   };
+
+  const armedPoolNames = useMemo(() => {
+    const names: string[] = [];
+    if (activeSlotId === "ollama" ? aiSlots.ollama.baseUrl.trim() : aiSlots[activeSlotId].apiKey.trim()) {
+      names.push(activeSlotMeta.label);
+    }
+    for (const fb of buildFallbackList(activeSlotId, aiSlots)) {
+      names.push(fb.label);
+    }
+    return names;
+  }, [activeSlotId, activeSlotMeta.label, aiSlots]);
 
   const handleLoadModels = async () => {
     setLoadingModels(true);
@@ -595,7 +657,7 @@ export function SettingsPanel({
 
   const quickModels =
     liveModels.length > 0
-      ? activeSlotId === "gemini"
+      ? activeSlotId !== "ollama"
         ? ["auto-fastest", ...liveModels.filter((m) => m !== "auto-fastest").slice(0, 8)]
         : liveModels.slice(0, 8)
       : activeSlotMeta.presets;
@@ -1201,8 +1263,31 @@ export function SettingsPanel({
 
           <form className="clean-card-body" onSubmit={(e) => e.preventDefault()} autoComplete="off">
             <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-              Mỗi AI có <b>ô nhập &amp; lưu key riêng biệt</b> — đổi qua lại không bao giờ bị đè hay mất key cũ.
+              Mỗi AI có <b>ô nhập &amp; lưu key riêng biệt</b> — nhập nhiều AI cùng lúc sẽ tự bật <b>Failover Pool</b>: con đang dùng lỗi (hết credit / 429 / chậm) sẽ <b>tự nhảy sang con kế tiếp ngay lập tức</b>!
             </div>
+
+            {armedPoolNames.length >= 2 && (
+              <div
+                style={{
+                  padding: "7px 10px",
+                  borderRadius: 8,
+                  background: "rgba(16, 185, 129, 0.1)",
+                  border: "1px solid rgba(52, 211, 153, 0.4)",
+                  fontSize: 11.5,
+                  color: "#a7f3d0",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <Zap size={13} style={{ color: "#34d399", flexShrink: 0 }} />
+                <span>
+                  <b>Đang kích hoạt cùng lúc {armedPoolNames.length} AI:</b>{" "}
+                  {armedPoolNames.join(" → ")}
+                </span>
+              </div>
+            )}
 
             {/* 5 Independent AI Provider Boxes */}
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
