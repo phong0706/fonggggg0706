@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 export const config = {
   api: {
@@ -41,6 +42,7 @@ export default async function handler(req, res) {
       lower === "host" ||
       lower === "connection" ||
       lower === "content-length" ||
+      lower === "accept-encoding" ||
       lower === "x-forwarded-for" ||
       lower === "x-real-ip" ||
       lower === "x-client-ip" ||
@@ -76,7 +78,12 @@ export default async function handler(req, res) {
     res.status(upstream.status);
     upstream.headers.forEach((val, key) => {
       const lower = key.toLowerCase();
-      if (lower === "transfer-encoding" || lower === "content-encoding" || lower === "connection") {
+      if (
+        lower === "transfer-encoding" ||
+        lower === "content-encoding" ||
+        lower === "content-length" ||
+        lower === "connection"
+      ) {
         return;
       }
       res.setHeader(key, val);
@@ -88,7 +95,7 @@ export default async function handler(req, res) {
     }
 
     const nodeStream = Readable.fromWeb(upstream.body);
-    nodeStream.pipe(res);
+    await pipeline(nodeStream, res);
   } catch (err) {
     res.status(502).json({
       ok: false,
