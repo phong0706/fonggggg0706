@@ -21,6 +21,7 @@ RUN npm run build
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PYTHON_BIN=python3
+ENV NODE_OPTIONS="--dns-result-order=ipv4first"
 EXPOSE 3456
 
 CMD ["npm", "run", "start"]

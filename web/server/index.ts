@@ -1,3 +1,4 @@
+import dns from "node:dns";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,13 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import express, { type Request, type Response } from "express";
+
+// Force IPv4-first DNS resolution so Node 22 undici fetch() never stalls 10s on IPv6 inside Render Docker
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch {
+  // ignore
+}
 import {
   API_ENDPOINTS,
   API_ENDPOINT_CATALOG,
@@ -166,6 +174,18 @@ function createLmsClient(
   });
 }
 
+function isTransientNetworkError(err: unknown): boolean {
+  if (!err || err instanceof RikkeiApiError) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  const causeCode =
+    err instanceof Error && err.cause && typeof err.cause === "object"
+      ? String((err.cause as Record<string, unknown>).code ?? "")
+      : "";
+  return /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|socket hang up/i.test(
+    `${msg} ${causeCode}`
+  );
+}
+
 async function traceCall<T>(
   meta: {
     label: string;
@@ -178,34 +198,71 @@ async function traceCall<T>(
   const startedAt = Date.now();
   const id = crypto.randomUUID();
   const timestamp = new Date().toISOString();
+  const maxAttempts = String(meta.method).toUpperCase() === "GET" ? 3 : 1;
 
-  try {
-    const data = await fn();
-    const durationMs = Date.now() - startedAt;
-    return {
-      ok: true,
-      data,
-      trace: {
-        id,
-        timestamp,
-        label: meta.label,
-        method: meta.method,
-        endpoint: meta.endpoint,
-        requestBody: meta.requestBody,
-        status: 200,
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const data = await fn();
+      const durationMs = Date.now() - startedAt;
+      return {
         ok: true,
-        durationMs,
-        response: data,
-      },
-    };
-  } catch (err: unknown) {
-    const durationMs = Date.now() - startedAt;
-    if (err instanceof RikkeiApiError) {
+        data,
+        trace: {
+          id,
+          timestamp,
+          label: attempt > 1 ? `${meta.label} (retry #${attempt - 1})` : meta.label,
+          method: meta.method,
+          endpoint: meta.endpoint,
+          requestBody: meta.requestBody,
+          status: 200,
+          ok: true,
+          durationMs,
+          response: data,
+        },
+      };
+    } catch (err: unknown) {
+      if (attempt < maxAttempts && isTransientNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, 300 * attempt));
+        continue;
+      }
+      const durationMs = Date.now() - startedAt;
+      if (err instanceof RikkeiApiError) {
+        return {
+          ok: false,
+          error: err.message,
+          status: err.status,
+          payload: err.payload,
+          trace: {
+            id,
+            timestamp,
+            label: meta.label,
+            method: meta.method,
+            endpoint: meta.endpoint,
+            requestBody: meta.requestBody,
+            status: err.status,
+            ok: false,
+            durationMs,
+            response: err.payload,
+            error: err.message,
+            messageCode: err.messageCode,
+          },
+        };
+      }
+
+      const causeDetail =
+        err instanceof Error && err.cause && typeof err.cause === "object"
+          ? String(
+              (err.cause as Record<string, unknown>).code ??
+                (err.cause as Record<string, unknown>).message ??
+                ""
+            )
+          : "";
+      const baseMsg = err instanceof Error ? err.message : String(err);
+      const message = causeDetail ? `${baseMsg} (${causeDetail})` : baseMsg;
       return {
         ok: false,
-        error: err.message,
-        status: err.status,
-        payload: err.payload,
+        error: message,
+        status: 502,
         trace: {
           id,
           timestamp,
@@ -213,35 +270,15 @@ async function traceCall<T>(
           method: meta.method,
           endpoint: meta.endpoint,
           requestBody: meta.requestBody,
-          status: err.status,
+          status: 0,
           ok: false,
           durationMs,
-          response: err.payload,
-          error: err.message,
-          messageCode: err.messageCode,
+          error: message,
         },
       };
     }
-
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      error: message,
-      status: 0,
-      trace: {
-        id,
-        timestamp,
-        label: meta.label,
-        method: meta.method,
-        endpoint: meta.endpoint,
-        requestBody: meta.requestBody,
-        status: 0,
-        ok: false,
-        durationMs,
-        error: message,
-      },
-    };
   }
+  throw new Error("unreachable");
 }
 
 // ----------------------------------------------------------------------------
@@ -684,7 +721,7 @@ app.get("/api/lms/courses", async (req: Request, res: Response) => {
 
 app.get("/api/lms/courses/:courseId", async (req: Request, res: Response) => {
   const courseId = String(req.params.courseId);
-  const client = createLmsClient(req);
+  const client = createLmsClient(req, { delayMs: 0 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
     return;

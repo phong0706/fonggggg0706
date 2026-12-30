@@ -2,6 +2,7 @@ services:
   - type: web
     name: rikkei-lms-backend
     runtime: docker
+    region: singapore
     plan: free
     dockerfilePath: ./Dockerfile
     dockerContext: .
