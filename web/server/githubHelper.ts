@@ -302,8 +302,12 @@ export async function pushFilesToGithub(
 
   const normalizedFiles = params.files
     .map((file) => {
-      const relPath = file.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-      if (!relPath) return null;
+      const relPath = file.path
+        .replace(/\\/g, "/")
+        .replace(/^(?:\.\/)+/, "")
+        .replace(/^\/+|\/+$/g, "")
+        .replace(/\/{2,}/g, "/");
+      if (!relPath || relPath.split("/").includes("..")) return null;
       return {
         fullPath: cleanFolder ? `${cleanFolder}/${relPath}` : relPath,
         content: file.content ?? "",

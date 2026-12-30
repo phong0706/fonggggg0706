@@ -276,53 +276,219 @@ const SNIPPET_PACK: Record<string, SnippetDef[]> = {
       insertText:
         "CREATE TABLE ${1:users} (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  ${2:name} TEXT NOT NULL\n);",
     },
+    {
+      label: "ins",
+      detail: "INSERT INTO ... VALUES ...",
+      insertText: "INSERT INTO ${1:table_name} (${2:col1, col2})\nVALUES (${3:val1, val2});",
+    },
+  ],
+  java: [
+    {
+      label: "main",
+      detail: "Java public class + main",
+      insertText:
+        'import java.util.*;\n\npublic class ${1:Main} {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        ${2:System.out.println("Hello");}\n    }\n}',
+    },
+    {
+      label: "sout",
+      detail: "System.out.println()",
+      insertText: "System.out.println(${1:value});",
+    },
+    {
+      label: "fori",
+      detail: "Vòng lặp for Java",
+      insertText: "for (int ${1:i} = 0; ${1:i} < ${2:n}; ${1:i}++) {\n    ${3}\n}",
+    },
+  ],
+  shell: [
+    {
+      label: "bash",
+      detail: "Bash script header",
+      insertText: "#!/usr/bin/env bash\nset -euo pipefail\n\n${1:echo \"Hello\"}",
+    },
+    {
+      label: "fori",
+      detail: "Bash for loop",
+      insertText: 'for ${1:item} in ${2:"$@"}; do\n  echo "$${1:item}"\ndone',
+    },
   ],
 };
 
-const PYTHON_KEYWORDS_AND_BUILTINS: Array<{ label: string; detail: string; kind: "kw" | "fn" | "mod" }> = [
-  { label: "import", detail: "Python keyword", kind: "kw" },
-  { label: "from", detail: "Python keyword", kind: "kw" },
-  { label: "return", detail: "Python keyword", kind: "kw" },
-  { label: "elif", detail: "Python keyword", kind: "kw" },
-  { label: "else", detail: "Python keyword", kind: "kw" },
-  { label: "break", detail: "Python keyword", kind: "kw" },
-  { label: "continue", detail: "Python keyword", kind: "kw" },
-  { label: "lambda", detail: "Python keyword", kind: "kw" },
-  { label: "raise", detail: "Python keyword", kind: "kw" },
-  { label: "assert", detail: "Python keyword", kind: "kw" },
-  { label: "True", detail: "Boolean true", kind: "kw" },
-  { label: "False", detail: "Boolean false", kind: "kw" },
-  { label: "None", detail: "Null value", kind: "kw" },
-  { label: "print", detail: "builtin: print(*objects)", kind: "fn" },
-  { label: "input", detail: "builtin: input(prompt='')", kind: "fn" },
-  { label: "len", detail: "builtin: len(obj)", kind: "fn" },
-  { label: "range", detail: "builtin: range(start, stop, step)", kind: "fn" },
-  { label: "enumerate", detail: "builtin: enumerate(iterable, start=0)", kind: "fn" },
-  { label: "zip", detail: "builtin: zip(*iterables)", kind: "fn" },
-  { label: "map", detail: "builtin: map(func, iterable)", kind: "fn" },
-  { label: "filter", detail: "builtin: filter(func, iterable)", kind: "fn" },
-  { label: "sum", detail: "builtin: sum(iterable, start=0)", kind: "fn" },
-  { label: "min", detail: "builtin: min(iterable)", kind: "fn" },
-  { label: "max", detail: "builtin: max(iterable)", kind: "fn" },
-  { label: "abs", detail: "builtin: abs(x)", kind: "fn" },
-  { label: "round", detail: "builtin: round(number, ndigits)", kind: "fn" },
-  { label: "isinstance", detail: "builtin: isinstance(obj, classinfo)", kind: "fn" },
-  { label: "ValueError", detail: "Exception: invalid value", kind: "kw" },
-  { label: "TypeError", detail: "Exception: invalid type", kind: "kw" },
-  { label: "KeyError", detail: "Exception: missing dict key", kind: "kw" },
-  { label: "IndexError", detail: "Exception: index out of range", kind: "kw" },
-  { label: "math", detail: "stdlib module", kind: "mod" },
-  { label: "sys", detail: "stdlib module", kind: "mod" },
-  { label: "os", detail: "stdlib module", kind: "mod" },
-  { label: "json", detail: "stdlib module", kind: "mod" },
-  { label: "re", detail: "stdlib module (regex)", kind: "mod" },
-  { label: "random", detail: "stdlib module", kind: "mod" },
-  { label: "datetime", detail: "stdlib module", kind: "mod" },
-  { label: "collections", detail: "stdlib module (deque, Counter, defaultdict)", kind: "mod" },
-  { label: "itertools", detail: "stdlib module", kind: "mod" },
-  { label: "heapq", detail: "stdlib module (min-heap)", kind: "mod" },
-  { label: "bisect", detail: "stdlib module (binary search)", kind: "mod" },
-];
+interface LangCompletionEntry {
+  label: string;
+  detail: string;
+  kind: "kw" | "fn" | "mod";
+}
+
+const LANGUAGE_KEYWORDS_AND_BUILTINS: Record<string, LangCompletionEntry[]> = {
+  python: [
+    { label: "import", detail: "Python keyword", kind: "kw" },
+    { label: "from", detail: "Python keyword", kind: "kw" },
+    { label: "return", detail: "Python keyword", kind: "kw" },
+    { label: "elif", detail: "Python keyword", kind: "kw" },
+    { label: "else", detail: "Python keyword", kind: "kw" },
+    { label: "break", detail: "Python keyword", kind: "kw" },
+    { label: "continue", detail: "Python keyword", kind: "kw" },
+    { label: "lambda", detail: "Python keyword", kind: "kw" },
+    { label: "raise", detail: "Python keyword", kind: "kw" },
+    { label: "assert", detail: "Python keyword", kind: "kw" },
+    { label: "True", detail: "Boolean true", kind: "kw" },
+    { label: "False", detail: "Boolean false", kind: "kw" },
+    { label: "None", detail: "Null value", kind: "kw" },
+    { label: "print", detail: "builtin: print(*objects)", kind: "fn" },
+    { label: "input", detail: "builtin: input(prompt='')", kind: "fn" },
+    { label: "len", detail: "builtin: len(obj)", kind: "fn" },
+    { label: "range", detail: "builtin: range(start, stop, step)", kind: "fn" },
+    { label: "enumerate", detail: "builtin: enumerate(iterable, start=0)", kind: "fn" },
+    { label: "zip", detail: "builtin: zip(*iterables)", kind: "fn" },
+    { label: "map", detail: "builtin: map(func, iterable)", kind: "fn" },
+    { label: "filter", detail: "builtin: filter(func, iterable)", kind: "fn" },
+    { label: "sum", detail: "builtin: sum(iterable, start=0)", kind: "fn" },
+    { label: "min", detail: "builtin: min(iterable)", kind: "fn" },
+    { label: "max", detail: "builtin: max(iterable)", kind: "fn" },
+    { label: "abs", detail: "builtin: abs(x)", kind: "fn" },
+    { label: "round", detail: "builtin: round(number, ndigits)", kind: "fn" },
+    { label: "isinstance", detail: "builtin: isinstance(obj, classinfo)", kind: "fn" },
+    { label: "ValueError", detail: "Exception: invalid value", kind: "kw" },
+    { label: "TypeError", detail: "Exception: invalid type", kind: "kw" },
+    { label: "KeyError", detail: "Exception: missing dict key", kind: "kw" },
+    { label: "IndexError", detail: "Exception: index out of range", kind: "kw" },
+    { label: "math", detail: "stdlib module", kind: "mod" },
+    { label: "sys", detail: "stdlib module", kind: "mod" },
+    { label: "os", detail: "stdlib module", kind: "mod" },
+    { label: "json", detail: "stdlib module", kind: "mod" },
+    { label: "re", detail: "stdlib module (regex)", kind: "mod" },
+    { label: "random", detail: "stdlib module", kind: "mod" },
+    { label: "datetime", detail: "stdlib module", kind: "mod" },
+    { label: "collections", detail: "stdlib module (deque, Counter, defaultdict)", kind: "mod" },
+    { label: "itertools", detail: "stdlib module", kind: "mod" },
+    { label: "heapq", detail: "stdlib module (min-heap)", kind: "mod" },
+    { label: "bisect", detail: "stdlib module (binary search)", kind: "mod" },
+  ],
+  c: [
+    { label: "#include", detail: "Preprocessor include", kind: "kw" },
+    { label: "stdio.h", detail: "Standard I/O header", kind: "mod" },
+    { label: "stdlib.h", detail: "Memory & utility header", kind: "mod" },
+    { label: "string.h", detail: "String functions header", kind: "mod" },
+    { label: "math.h", detail: "Math functions header", kind: "mod" },
+    { label: "stdbool.h", detail: "Boolean type header", kind: "mod" },
+    { label: "printf", detail: "stdio: printf(fmt, ...)", kind: "fn" },
+    { label: "scanf", detail: "stdio: scanf(fmt, &var)", kind: "fn" },
+    { label: "fgets", detail: "stdio: fgets(buf, size, stdin)", kind: "fn" },
+    { label: "malloc", detail: "stdlib: malloc(size)", kind: "fn" },
+    { label: "calloc", detail: "stdlib: calloc(n, size)", kind: "fn" },
+    { label: "free", detail: "stdlib: free(ptr)", kind: "fn" },
+    { label: "qsort", detail: "stdlib: qsort(base, n, size, cmp)", kind: "fn" },
+    { label: "strlen", detail: "string.h: strlen(s)", kind: "fn" },
+    { label: "strcpy", detail: "string.h: strcpy(dst, src)", kind: "fn" },
+    { label: "strcmp", detail: "string.h: strcmp(a, b)", kind: "fn" },
+    { label: "sizeof", detail: "C operator", kind: "kw" },
+    { label: "struct", detail: "C struct", kind: "kw" },
+    { label: "typedef", detail: "C typedef", kind: "kw" },
+    { label: "return", detail: "C keyword", kind: "kw" },
+    { label: "NULL", detail: "Null pointer", kind: "kw" },
+  ],
+  cpp: [
+    { label: "#include", detail: "Preprocessor include", kind: "kw" },
+    { label: "iostream", detail: "C++ I/O header", kind: "mod" },
+    { label: "vector", detail: "STL dynamic array", kind: "mod" },
+    { label: "algorithm", detail: "STL sort/binary_search", kind: "mod" },
+    { label: "string", detail: "STL string", kind: "mod" },
+    { label: "unordered_map", detail: "STL hash map", kind: "mod" },
+    { label: "queue", detail: "STL queue / priority_queue", kind: "mod" },
+    { label: "stack", detail: "STL stack", kind: "mod" },
+    { label: "cout", detail: "std::cout << ...", kind: "fn" },
+    { label: "cin", detail: "std::cin >> ...", kind: "fn" },
+    { label: "endl", detail: "std::endl", kind: "kw" },
+    { label: "sort", detail: "std::sort(v.begin(), v.end())", kind: "fn" },
+    { label: "push_back", detail: "vector.push_back(val)", kind: "fn" },
+    { label: "emplace_back", detail: "vector.emplace_back(args...)", kind: "fn" },
+    { label: "nullptr", detail: "C++ null pointer", kind: "kw" },
+    { label: "auto", detail: "Type inference", kind: "kw" },
+    { label: "namespace", detail: "using namespace std;", kind: "kw" },
+  ],
+  javascript: [
+    { label: "const", detail: "JS block-scoped constant", kind: "kw" },
+    { label: "let", detail: "JS block-scoped variable", kind: "kw" },
+    { label: "async", detail: "Async function", kind: "kw" },
+    { label: "await", detail: "Await Promise", kind: "kw" },
+    { label: "function", detail: "JS function", kind: "kw" },
+    { label: "return", detail: "Return value", kind: "kw" },
+    { label: "console.log", detail: "Log to console", kind: "fn" },
+    { label: "fetch", detail: "HTTP fetch(url, opts)", kind: "fn" },
+    { label: "JSON.parse", detail: "Parse JSON string", kind: "fn" },
+    { label: "JSON.stringify", detail: "Serialize to JSON", kind: "fn" },
+    { label: "document.querySelector", detail: "Select DOM element", kind: "fn" },
+    { label: "addEventListener", detail: "Attach DOM event", kind: "fn" },
+    { label: "Promise.all", detail: "Await multiple promises", kind: "fn" },
+  ],
+  typescript: [
+    { label: "interface", detail: "TS interface", kind: "kw" },
+    { label: "type", detail: "TS type alias", kind: "kw" },
+    { label: "export", detail: "ES module export", kind: "kw" },
+    { label: "import", detail: "ES module import", kind: "kw" },
+    { label: "async", detail: "Async function", kind: "kw" },
+    { label: "await", detail: "Await Promise", kind: "kw" },
+    { label: "Record", detail: "Record<K, V> utility type", kind: "mod" },
+    { label: "Partial", detail: "Partial<T> utility type", kind: "mod" },
+    { label: "console.log", detail: "Log to console", kind: "fn" },
+  ],
+  html: [
+    { label: "div", detail: "Container element", kind: "kw" },
+    { label: "section", detail: "Semantic section", kind: "kw" },
+    { label: "header", detail: "Page/section header", kind: "kw" },
+    { label: "main", detail: "Main content", kind: "kw" },
+    { label: "footer", detail: "Footer", kind: "kw" },
+    { label: "nav", detail: "Navigation bar", kind: "kw" },
+    { label: "button", detail: "Clickable button", kind: "kw" },
+    { label: "input", detail: "Form input", kind: "kw" },
+    { label: "form", detail: "HTML form", kind: "kw" },
+    { label: "table", detail: "Data table", kind: "kw" },
+  ],
+  css: [
+    { label: "display", detail: "flex | grid | block | inline-flex", kind: "kw" },
+    { label: "justify-content", detail: "center | space-between | flex-start", kind: "kw" },
+    { label: "align-items", detail: "center | stretch | flex-start", kind: "kw" },
+    { label: "grid-template-columns", detail: "CSS Grid columns", kind: "kw" },
+    { label: "border-radius", detail: "Rounded corners", kind: "kw" },
+    { label: "box-shadow", detail: "Drop shadow", kind: "kw" },
+    { label: "transition", detail: "Smooth CSS transition", kind: "kw" },
+    { label: "@media", detail: "Responsive media query", kind: "kw" },
+  ],
+  sql: [
+    { label: "SELECT", detail: "Query columns", kind: "kw" },
+    { label: "FROM", detail: "Source table", kind: "kw" },
+    { label: "WHERE", detail: "Filter rows", kind: "kw" },
+    { label: "INNER JOIN", detail: "Join matching rows", kind: "kw" },
+    { label: "LEFT JOIN", detail: "Left outer join", kind: "kw" },
+    { label: "GROUP BY", detail: "Aggregate grouping", kind: "kw" },
+    { label: "HAVING", detail: "Filter groups", kind: "kw" },
+    { label: "ORDER BY", detail: "Sort results ASC/DESC", kind: "kw" },
+    { label: "INSERT INTO", detail: "Insert rows", kind: "kw" },
+    { label: "UPDATE", detail: "Update rows", kind: "kw" },
+    { label: "DELETE FROM", detail: "Delete rows", kind: "kw" },
+    { label: "CREATE TABLE", detail: "Define table", kind: "kw" },
+    { label: "COUNT(*)", detail: "Aggregate count", kind: "fn" },
+    { label: "SUM", detail: "Aggregate sum", kind: "fn" },
+    { label: "AVG", detail: "Aggregate average", kind: "fn" },
+  ],
+  java: [
+    { label: "public", detail: "Java access modifier", kind: "kw" },
+    { label: "class", detail: "Java class", kind: "kw" },
+    { label: "static", detail: "Java static", kind: "kw" },
+    { label: "void", detail: "Void return type", kind: "kw" },
+    { label: "System.out.println", detail: "Print line", kind: "fn" },
+    { label: "Scanner", detail: "java.util.Scanner", kind: "mod" },
+    { label: "ArrayList", detail: "java.util.ArrayList", kind: "mod" },
+    { label: "HashMap", detail: "java.util.HashMap", kind: "mod" },
+  ],
+  shell: [
+    { label: "echo", detail: "Print text", kind: "fn" },
+    { label: "export", detail: "Export env variable", kind: "kw" },
+    { label: "grep", detail: "Search text pattern", kind: "fn" },
+    { label: "chmod", detail: "Change permissions", kind: "fn" },
+  ],
+};
 
 const registeredMonacoInstances = new WeakSet<object>();
 
@@ -333,9 +499,16 @@ export function ensureBuiltInSnippetsRegistered(
   if (registeredMonacoInstances.has(monaco)) return;
   registeredMonacoInstances.add(monaco);
 
-  for (const [lang, items] of Object.entries(SNIPPET_PACK)) {
+  const allLangs = new Set([
+    ...Object.keys(SNIPPET_PACK),
+    ...Object.keys(LANGUAGE_KEYWORDS_AND_BUILTINS),
+  ]);
+
+  for (const lang of allLangs) {
+    const items = SNIPPET_PACK[lang] ?? [];
+    const builtins = LANGUAGE_KEYWORDS_AND_BUILTINS[lang] ?? [];
     monaco.languages.registerCompletionItemProvider(lang, {
-      triggerCharacters: [" ", "."],
+      triggerCharacters: [" ", ".", "<", "#"],
       provideCompletionItems(model, position) {
         if (!isEnabledRef.current) return { suggestions: [] };
         const word = model.getWordUntilPosition(position);
@@ -354,23 +527,20 @@ export function ensureBuiltInSnippetsRegistered(
             monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
           range,
         }));
-        const extraPython =
-          lang === "python"
-            ? PYTHON_KEYWORDS_AND_BUILTINS.map((b) => ({
-                label: b.label,
-                kind:
-                  b.kind === "fn"
-                    ? monaco.languages.CompletionItemKind.Function
-                    : b.kind === "mod"
-                      ? monaco.languages.CompletionItemKind.Module
-                      : monaco.languages.CompletionItemKind.Keyword,
-                detail: b.detail,
-                insertText: b.label,
-                range,
-              }))
-            : [];
+        const builtinSuggestions = builtins.map((b) => ({
+          label: b.label,
+          kind:
+            b.kind === "fn"
+              ? monaco.languages.CompletionItemKind.Function
+              : b.kind === "mod"
+                ? monaco.languages.CompletionItemKind.Module
+                : monaco.languages.CompletionItemKind.Keyword,
+          detail: b.detail,
+          insertText: b.label,
+          range,
+        }));
         return {
-          suggestions: [...snippetSuggestions, ...extraPython],
+          suggestions: [...snippetSuggestions, ...builtinSuggestions],
         };
       },
     });
@@ -515,6 +685,13 @@ const INSTANT_GHOST_PATTERNS: Record<string, Array<[RegExp, (m: RegExpMatchArray
   sql: [
     [/^\s*SELECT\s+\*\s+(FR(?:O(?:M)?)?)$/i, (m) => `${"FROM".slice(m[1].length)} table_name WHERE 1=1;`],
     [/^\s*CREATE\s+(TAB(?:L(?:E)?)?)$/i, (m) => `${"TABLE".slice(m[1].length)} items (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  name TEXT NOT NULL\n);`],
+  ],
+  java: [
+    [/^\s*public\s+static\s+vo\w*$/, () => "id main(String[] args) {\n        \n    }"],
+    [/^\s*System\.out\.pr\w*$/, () => 'intln("");'],
+  ],
+  shell: [
+    [/^\s*#!\/bin\/ba\w*$/, () => "sh\nset -euo pipefail\n"],
   ],
 };
 
