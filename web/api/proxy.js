@@ -11,6 +11,61 @@ export const config = {
   },
 };
 
+const WARM_COOLDOWN = new Map(); // persists across warm Vercel Serverless invocations
+
+function isCooling(key) {
+  const until = WARM_COOLDOWN.get(key) || 0;
+  return until > Date.now();
+}
+
+function setCooldown(key, ms) {
+  WARM_COOLDOWN.set(key, Date.now() + ms);
+}
+
+function buildFastGeminiGenCfg(modelName, maxTokens, isJson = false) {
+  const lower = modelName.toLowerCase();
+  const cfg = {
+    temperature: 0.1,
+    maxOutputTokens: maxTokens,
+    ...(isJson ? { responseMimeType: "application/json" } : {}),
+  };
+  if (lower.includes("gemini-3")) {
+    cfg.thinkingConfig = { thinkingLevel: "MINIMAL", includeThoughts: false };
+  } else if (lower.includes("2.5") && !lower.includes("pro")) {
+    cfg.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return cfg;
+}
+
+function pickGeminiFastModels(reqModel) {
+  const clean = String(reqModel || "").trim().replace(/^models\//i, "");
+  const isAuto = !clean || clean === "auto-fastest" || clean === "auto";
+  const baseList = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-3.1-flash-lite",
+  ];
+  const full = isAuto ? baseList : [clean, ...baseList];
+  const unique = [...new Set(full)];
+  const ready = unique.filter((m) => !isCooling(`gm:${m}`));
+  return ready.length > 0 ? ready : unique.slice(0, 2);
+}
+
+function filterReadyCandidates(rawCands) {
+  const ready = rawCands.filter((c) => {
+    const k = `cand:${c.provider}:${String(c.apiKey || "").slice(-10)}`;
+    return !isCooling(k);
+  });
+  return ready.length > 0 ? ready : rawCands;
+}
+
+function markCandidateFailed(cand, errMsg) {
+  const k = `cand:${cand.provider}:${String(cand.apiKey || "").slice(-10)}`;
+  const hard = /credit|billing|401|402|403|invalid.?api.?key|quota/i.test(String(errMsg || ""));
+  setCooldown(k, hard ? 10 * 60_000 : 45_000);
+}
+
 function stripOverlap(prefix, completion) {
   if (!completion) return "";
   const lastLine = (prefix.slice(-120).split(/\r?\n/).pop() || "");
@@ -34,36 +89,27 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
 
   if (provider === "gemini" || apiKey.startsWith("AIza")) {
     const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-    const reqModel = String(cand.model || "").trim();
-    const isAuto = !reqModel || reqModel === "auto-fastest" || reqModel === "auto";
-    const models = isAuto
-      ? ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.0-flash"]
-      : [reqModel, "gemini-2.5-flash-lite", "gemini-2.5-flash"];
+    const models = pickGeminiFastModels(cand.model).slice(0, 2);
 
     let lastErr = "Gemini thất bại";
-    for (const m of [...new Set(models)]) {
-      const cleanM = m.replace(/^models\//i, "");
+    for (const cleanM of models) {
       const url = `${base}/models/${encodeURIComponent(cleanM)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const genCfg = {
-        temperature: 0.12,
-        maxOutputTokens: 110,
-        ...(cleanM.includes("2.5") && !cleanM.includes("pro")
-          ? { thinkingConfig: { thinkingBudget: 0 } }
-          : {}),
-      };
       const r = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          generationConfig: genCfg,
+          generationConfig: buildFastGeminiGenCfg(cleanM, 110, false),
         }),
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(5000),
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) {
         lastErr = d?.error?.message || `Gemini HTTP ${r.status}`;
+        if (r.status === 404 || r.status === 429 || r.status === 503) {
+          setCooldown(`gm:${cleanM}`, r.status === 404 ? 15 * 60_000 : 60_000);
+        }
         continue;
       }
       const parts = d?.candidates?.[0]?.content?.parts || [];
@@ -177,11 +223,12 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
   ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
 
-  // Prioritize Groq first for ultra-fast inline completion (~0.2s)
+  // Prioritize Groq first for ultra-fast inline completion (~0.2s), skipping cooling/dead keys!
   const isGroq = (c) =>
     String(c.apiKey || "").trim().startsWith("gsk_") ||
     String(c.baseUrl || "").includes("api.groq.com");
-  const candidates = [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))];
+  const prioritized = [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))];
+  const candidates = filterReadyCandidates(prioritized);
 
   if (candidates.length === 0) {
     res.status(400).json({ ok: false, error: "Chưa có AI API Key (Gemini / Groq / ChatGPT / Grok)." });
@@ -206,7 +253,9 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
       });
       return;
     } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      markCandidateFailed(cand, msg);
+      errors.push(msg);
     }
   }
 
@@ -335,7 +384,10 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
   const isGroq = (c) =>
     String(c.apiKey || "").trim().startsWith("gsk_") ||
     String(c.baseUrl || "").includes("api.groq.com");
-  const candidates = [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))];
+  const candidates = filterReadyCandidates([
+    ...rawCands.filter(isGroq),
+    ...rawCands.filter((c) => !isGroq(c)),
+  ]);
 
   if (candidates.length === 0) {
     res.status(400).json({ ok: false, error: "Chưa có AI API Key (Groq / Gemini / ChatGPT / Grok)." });
@@ -352,7 +404,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
 
       if (provider === "gemini" || apiKey.startsWith("AIza")) {
         const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-        const models = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"];
+        const models = pickGeminiFastModels(cand.model).slice(0, 2);
         let gErr = "Gemini thất bại";
         for (const m of models) {
           const r = await fetch(
@@ -363,19 +415,17 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                generationConfig: {
-                  temperature: 0.1,
-                  responseMimeType: "application/json",
-                  maxOutputTokens: 1400,
-                  ...(m.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-                },
+                generationConfig: buildFastGeminiGenCfg(m, 1400, true),
               }),
-              signal: AbortSignal.timeout(12000),
+              signal: AbortSignal.timeout(10000),
             }
           );
           const d = await r.json().catch(() => null);
           if (!r.ok) {
             gErr = d?.error?.message || `Gemini HTTP ${r.status}`;
+            if (r.status === 404 || r.status === 429 || r.status === 503) {
+              setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+            }
             continue;
           }
           const parts = d?.candidates?.[0]?.content?.parts || [];
@@ -520,7 +570,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     if (struck) removedPolicyLines.push(line);
     return !struck;
   });
-  const cleanedDesc = cleanedLines.join("\n").slice(0, 7000);
+  const cleanedDesc = cleanedLines.join("\n").slice(0, 4200);
 
   const existingFiles = Array.isArray(body.existingRepoFiles) ? body.existingRepoFiles : [];
   const starterFiles = Array.isArray(body.starterFiles) ? body.starterFiles : [];
@@ -532,21 +582,23 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     if (f?.path) mergedInputMap.set(String(f.path), String(f.content ?? ""));
   }
 
+  const extraInstr = String(body.extraInstruction || "").trim();
+  const isFixMode = /lỗi|fail|fix|sửa|nhận xét|chưa đạt|test/i.test(extraInstr);
+
   const codeContextBlocks = [];
   const editableFileNames = [];
   for (const [fPath, content] of mergedInputMap.entries()) {
     const isTest = isReadOnlyTestPath(fPath);
     if (!isTest) editableFileNames.push(fPath);
+    // In fix mode, skip .md docs (README.md, PHAN_TICH.md) to slash prompt tokens & double AI speed!
+    if (isFixMode && /\.md$/i.test(fPath)) continue;
     const tag = isTest
-      ? `${fPath} [READ-ONLY TEST FILE — NEVER EDIT OR OUTPUT THIS FILE! Study EVERY assertion, expected output string, and performance test inside!]`
+      ? `${fPath} [READ-ONLY TEST FILE — NEVER EDIT OR OUTPUT THIS FILE! Study EVERY assertion & performance test inside!]`
       : fPath;
     codeContextBlocks.push(
-      `===EXISTING_FILE: ${tag}===\n${content.slice(0, isTest ? 16000 : 12000)}\n===END_EXISTING_FILE===`
+      `===EXISTING_FILE: ${tag}===\n${content.slice(0, isTest ? 10000 : 5000)}\n===END_EXISTING_FILE===`
     );
   }
-
-  const extraInstr = String(body.extraInstruction || "").trim();
-  const isFixMode = /lỗi|fail|fix|sửa|nhận xét|chưa đạt|test/i.test(extraInstr);
 
   const systemPrompt = [
     "You are an expert senior software engineer solving & fixing programming assignments.",
@@ -586,7 +638,10 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   const isGroq = (c) =>
     String(c.apiKey || "").trim().startsWith("gsk_") ||
     String(c.baseUrl || "").includes("api.groq.com");
-  const candidates = [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))];
+  const candidates = filterReadyCandidates([
+    ...rawCands.filter(isGroq),
+    ...rawCands.filter((c) => !isGroq(c)),
+  ]);
 
   if (candidates.length === 0) {
     res.status(400).json({ ok: false, error: "Chưa có AI API Key (Groq / Gemini / ChatGPT / Grok)." });
@@ -603,7 +658,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
 
       if (provider === "gemini" || apiKey.startsWith("AIza")) {
         const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-        const models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+        const models = pickGeminiFastModels(cand.model).slice(0, 2);
         let gErr = "Gemini thất bại";
         for (const m of models) {
           const r = await fetch(
@@ -614,20 +669,17 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                generationConfig: {
-                  temperature: 0.1,
-                  maxOutputTokens: 8192,
-                  ...(m.includes("2.5")
-                    ? { thinkingConfig: { thinkingBudget: isFixMode ? 1024 : 0 } }
-                    : {}),
-                },
+                generationConfig: buildFastGeminiGenCfg(m, 6500, false),
               }),
-              signal: AbortSignal.timeout(24000),
+              signal: AbortSignal.timeout(15000),
             }
           );
           const d = await r.json().catch(() => null);
           if (!r.ok) {
             gErr = d?.error?.message || `Gemini HTTP ${r.status}`;
+            if (r.status === 404 || r.status === 429 || r.status === 503) {
+              setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+            }
             continue;
           }
           const parts = d?.candidates?.[0]?.content?.parts || [];
@@ -705,7 +757,9 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
       });
       return;
     } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      markCandidateFailed(cand, msg);
+      errors.push(msg);
     }
   }
 

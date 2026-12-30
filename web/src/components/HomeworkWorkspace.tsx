@@ -1258,6 +1258,32 @@ export function HomeworkWorkspace({
     handleAiSolveHomework(fixPrompt, true);
   };
 
+  const handleAiFixFromRunError = (info: {
+    entryFile: string;
+    runner: string;
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  }) => {
+    const editablePaths = files
+      .filter((f) => !isPythonTestPath(f.path))
+      .map((f) => f.path);
+    const fullLog = `${info.stdout || ""}\n${info.stderr || ""}`.trim();
+    const tailLog = fullLog.length > 3200 ? `...\n${fullLog.slice(-3200)}` : fullLog;
+    const fixPrompt = [
+      `CHẾ ĐỘ SỬA LỖI CHẠY CODE (${info.runner} · ${info.entryFile} · exit ${info.exitCode}):`,
+      editablePaths.length > 0
+        ? `CHỈ được xuất và sửa đúng các tên tệp hiện có sau: ${editablePaths.join(", ")}`
+        : "",
+      `LOG LỖI BIÊN DỊCH / RUNTIME:\n${tailLog}`,
+      "YÊU CẦU: Sửa triệt để lỗi biên dịch / lỗi runtime trên và đảm bảo code chạy sạch không lỗi.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    setExtraAiNote(fixPrompt);
+    handleAiSolveHomework(fixPrompt, true);
+  };
+
   const handleAiFixFromTeacherReview = (
     reviewText: string,
     reviewerLabel?: string,
@@ -2305,6 +2331,7 @@ export function HomeworkWorkspace({
               onAddFile={handleAddFileByName}
               onRunTests={() => handleRunPythonTest()}
               onAiFixFromTest={handleAiFixFromTest}
+              onAiFixFromRunError={handleAiFixFromRunError}
             />
 
             {/* GitHub Push & LMS Submit Box — Progressive Disclosure (UI/UX Pro Max) */}

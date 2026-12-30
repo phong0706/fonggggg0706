@@ -95,6 +95,13 @@ interface VsCodeEditorPaneProps {
   onAddFile: (path: string) => void;
   onRunTests: () => void;
   onAiFixFromTest: () => void;
+  onAiFixFromRunError?: (info: {
+    entryFile: string;
+    runner: string;
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  }) => void;
 }
 
 function detectMonacoLanguage(filePath: string): string {
@@ -136,6 +143,7 @@ export function VsCodeEditorPane({
   onAddFile,
   onRunTests,
   onAiFixFromTest,
+  onAiFixFromRunError,
 }: VsCodeEditorPaneProps) {
   const [showExplorer, setShowExplorer] = useState(true);
   const [showExtensions, setShowExtensions] = useState(false);
@@ -1377,6 +1385,25 @@ export function VsCodeEditorPane({
                       onClick={onAiFixFromTest}
                     >
                       <Sparkles size={11} /> Gửi lỗi cho AI tự sửa
+                    </button>
+                  )}
+                  {terminalTab === "run" && runOutput && !runOutput.ok && onAiFixFromRunError && (
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      disabled={solvingAi}
+                      onClick={() =>
+                        onAiFixFromRunError({
+                          entryFile: runOutput.entryFile,
+                          runner: runOutput.runner,
+                          exitCode: runOutput.exitCode,
+                          stdout: runOutput.stdout,
+                          stderr: runOutput.stderr,
+                        })
+                      }
+                      title="Gửi lỗi biên dịch / runtime của file đang chạy cho AI sửa ngay"
+                    >
+                      <Sparkles size={11} /> Gửi lỗi {runOutput.runner} cho AI sửa
                     </button>
                   )}
                   {terminalTab === "test" && hasTestFiles && (
