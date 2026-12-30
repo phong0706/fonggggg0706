@@ -82,9 +82,24 @@ interface SnippetDef {
 const SNIPPET_PACK: Record<string, SnippetDef[]> = {
   python: [
     {
+      label: "import",
+      detail: "Import module Python",
+      insertText: "import ${1|math,sys,os,json,re,random,datetime,collections,itertools,heapq,bisect,csv,pathlib|}",
+    },
+    {
+      label: "from",
+      detail: "From ... import ...",
+      insertText: "from ${1|collections,itertools,math,typing,datetime,functools|} import ${2:defaultdict}",
+    },
+    {
       label: "def",
       detail: "Hàm Python cơ bản",
       insertText: "def ${1:func_name}(${2:params}):\n    ${3:pass}",
+    },
+    {
+      label: "class",
+      detail: "Lớp Python với __init__",
+      insertText: "class ${1:ClassName}:\n    def __init__(self, ${2:value}):\n        self.${2:value} = ${2:value}",
     },
     {
       label: "ifmain",
@@ -97,9 +112,24 @@ const SNIPPET_PACK: Record<string, SnippetDef[]> = {
       insertText: "for ${1:i} in range(${2:n}):\n    ${3:pass}",
     },
     {
+      label: "forenum",
+      detail: "Vòng lặp for enumerate",
+      insertText: "for ${1:idx}, ${2:item} in enumerate(${3:items}):\n    ${4:pass}",
+    },
+    {
+      label: "while",
+      detail: "Vòng lặp while",
+      insertText: "while ${1:condition}:\n    ${2:pass}",
+    },
+    {
       label: "tryex",
       detail: "Khối try / except ValueError",
       insertText: "try:\n    ${1:pass}\nexcept ${2:ValueError} as e:\n    ${3:print(e)}",
+    },
+    {
+      label: "withopen",
+      detail: "Đọc/ghi file UTF-8 an toàn",
+      insertText: 'with open("${1:data.txt}", "${2|r,w,a|}", encoding="utf-8") as f:\n    ${3:content = f.read()}',
     },
     {
       label: "readint",
@@ -110,6 +140,21 @@ const SNIPPET_PACK: Record<string, SnippetDef[]> = {
       label: "readlist",
       detail: "Đọc danh sách số nguyên",
       insertText: "${1:arr} = list(map(int, input().split()))",
+    },
+    {
+      label: "print",
+      detail: "In f-string ra màn hình",
+      insertText: 'print(f"${1:Kết quả: {ans}}")',
+    },
+    {
+      label: "sorted",
+      detail: "Sắp xếp list theo key",
+      insertText: "sorted(${1:items}, key=lambda x: ${2:x})",
+    },
+    {
+      label: "listcomp",
+      detail: "List comprehension",
+      insertText: "[${1:x} for ${1:x} in ${2:items} if ${3:condition}]",
     },
   ],
   c: [
@@ -234,6 +279,51 @@ const SNIPPET_PACK: Record<string, SnippetDef[]> = {
   ],
 };
 
+const PYTHON_KEYWORDS_AND_BUILTINS: Array<{ label: string; detail: string; kind: "kw" | "fn" | "mod" }> = [
+  { label: "import", detail: "Python keyword", kind: "kw" },
+  { label: "from", detail: "Python keyword", kind: "kw" },
+  { label: "return", detail: "Python keyword", kind: "kw" },
+  { label: "elif", detail: "Python keyword", kind: "kw" },
+  { label: "else", detail: "Python keyword", kind: "kw" },
+  { label: "break", detail: "Python keyword", kind: "kw" },
+  { label: "continue", detail: "Python keyword", kind: "kw" },
+  { label: "lambda", detail: "Python keyword", kind: "kw" },
+  { label: "raise", detail: "Python keyword", kind: "kw" },
+  { label: "assert", detail: "Python keyword", kind: "kw" },
+  { label: "True", detail: "Boolean true", kind: "kw" },
+  { label: "False", detail: "Boolean false", kind: "kw" },
+  { label: "None", detail: "Null value", kind: "kw" },
+  { label: "print", detail: "builtin: print(*objects)", kind: "fn" },
+  { label: "input", detail: "builtin: input(prompt='')", kind: "fn" },
+  { label: "len", detail: "builtin: len(obj)", kind: "fn" },
+  { label: "range", detail: "builtin: range(start, stop, step)", kind: "fn" },
+  { label: "enumerate", detail: "builtin: enumerate(iterable, start=0)", kind: "fn" },
+  { label: "zip", detail: "builtin: zip(*iterables)", kind: "fn" },
+  { label: "map", detail: "builtin: map(func, iterable)", kind: "fn" },
+  { label: "filter", detail: "builtin: filter(func, iterable)", kind: "fn" },
+  { label: "sum", detail: "builtin: sum(iterable, start=0)", kind: "fn" },
+  { label: "min", detail: "builtin: min(iterable)", kind: "fn" },
+  { label: "max", detail: "builtin: max(iterable)", kind: "fn" },
+  { label: "abs", detail: "builtin: abs(x)", kind: "fn" },
+  { label: "round", detail: "builtin: round(number, ndigits)", kind: "fn" },
+  { label: "isinstance", detail: "builtin: isinstance(obj, classinfo)", kind: "fn" },
+  { label: "ValueError", detail: "Exception: invalid value", kind: "kw" },
+  { label: "TypeError", detail: "Exception: invalid type", kind: "kw" },
+  { label: "KeyError", detail: "Exception: missing dict key", kind: "kw" },
+  { label: "IndexError", detail: "Exception: index out of range", kind: "kw" },
+  { label: "math", detail: "stdlib module", kind: "mod" },
+  { label: "sys", detail: "stdlib module", kind: "mod" },
+  { label: "os", detail: "stdlib module", kind: "mod" },
+  { label: "json", detail: "stdlib module", kind: "mod" },
+  { label: "re", detail: "stdlib module (regex)", kind: "mod" },
+  { label: "random", detail: "stdlib module", kind: "mod" },
+  { label: "datetime", detail: "stdlib module", kind: "mod" },
+  { label: "collections", detail: "stdlib module (deque, Counter, defaultdict)", kind: "mod" },
+  { label: "itertools", detail: "stdlib module", kind: "mod" },
+  { label: "heapq", detail: "stdlib module (min-heap)", kind: "mod" },
+  { label: "bisect", detail: "stdlib module (binary search)", kind: "mod" },
+];
+
 const registeredMonacoInstances = new WeakSet<object>();
 
 export function ensureBuiltInSnippetsRegistered(
@@ -245,6 +335,7 @@ export function ensureBuiltInSnippetsRegistered(
 
   for (const [lang, items] of Object.entries(SNIPPET_PACK)) {
     monaco.languages.registerCompletionItemProvider(lang, {
+      triggerCharacters: [" ", "."],
       provideCompletionItems(model, position) {
         if (!isEnabledRef.current) return { suggestions: [] };
         const word = model.getWordUntilPosition(position);
@@ -254,16 +345,32 @@ export function ensureBuiltInSnippetsRegistered(
           startColumn: word.startColumn,
           endColumn: word.endColumn,
         };
+        const snippetSuggestions = items.map((sn) => ({
+          label: sn.label,
+          kind: monaco.languages.CompletionItemKind.Snippet,
+          detail: `⚡ Snippet · ${sn.detail}`,
+          insertText: sn.insertText,
+          insertTextRules:
+            monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          range,
+        }));
+        const extraPython =
+          lang === "python"
+            ? PYTHON_KEYWORDS_AND_BUILTINS.map((b) => ({
+                label: b.label,
+                kind:
+                  b.kind === "fn"
+                    ? monaco.languages.CompletionItemKind.Function
+                    : b.kind === "mod"
+                      ? monaco.languages.CompletionItemKind.Module
+                      : monaco.languages.CompletionItemKind.Keyword,
+                detail: b.detail,
+                insertText: b.label,
+                range,
+              }))
+            : [];
         return {
-          suggestions: items.map((sn) => ({
-            label: sn.label,
-            kind: monaco.languages.CompletionItemKind.Snippet,
-            detail: `⚡ Snippet · ${sn.detail}`,
-            insertText: sn.insertText,
-            insertTextRules:
-              monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-            range,
-          })),
+          suggestions: [...snippetSuggestions, ...extraPython],
         };
       },
     });
@@ -371,11 +478,15 @@ export function buildHtmlPreviewDocument(
  */
 const INSTANT_GHOST_PATTERNS: Record<string, Array<[RegExp, (m: RegExpMatchArray) => string | null]>> = {
   python: [
+    [/^\s*(impo(?:r(?:t)?)?)$/, (m) => `${"import".slice(m[1].length)} sys`],
+    [/^\s*import\s+$/, () => "math"],
+    [/^\s*from\s+$/, () => "collections import defaultdict"],
     [/^\s*if (__name__?)$/, (m) => ("__name__".startsWith(m[1]) ? `${"__name__".slice(m[1].length)} == "__main__":\n    main()` : null)],
     [/^\s*def (__init__?)$/, (m) => ("__init__".startsWith(m[1]) ? `${"__init__".slice(m[1].length)}(self):\n        ` : null)],
     [/^\s*for\s+([a-zA-Z_]\w*)\s+in\s+(r(?:a(?:n(?:g(?:e)?)?)?)?)$/, (m) => `${"range".slice(m[2].length)}(n):\n    `],
     [/^\s*n\s*=\s*int\((in(?:p(?:u(?:t)?)?)?)$/, (m) => `${"input".slice(m[1].length)}().strip())`],
     [/^\s*arr\s*=\s*list\((ma(?:p)?)$/, (m) => `${"map".slice(m[1].length)}(int, input().split()))`],
+    [/^\s*with\s+op\w*$/, () => 'en("data.txt", "r", encoding="utf-8") as f:\n    data = f.read()'],
   ],
   c: [
     [/^\s*#include\s*<(st(?:d(?:i(?:o(?:\.(?:h)?)?)?)?)?)$/, (m) => `${"stdio.h".slice(m[1].length)}>\n\nint main() {\n    \n    return 0;\n}`],

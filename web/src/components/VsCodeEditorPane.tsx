@@ -305,15 +305,26 @@ export function VsCodeEditorPane({
     imeCleanupRef.current?.();
     const domNode = editor.getDomNode();
     let imeTriggerTimer: ReturnType<typeof setTimeout> | null = null;
+    let imeSafetyTimer: ReturnType<typeof setTimeout> | null = null;
     const onCompStart = () => {
       isComposingRef.current = true;
       if (imeTriggerTimer) {
         clearTimeout(imeTriggerTimer);
         imeTriggerTimer = null;
       }
+      // Failsafe: if Windows IME leaves composition underlined (e.g. typing `import` with UniKey ON),
+      // auto-release after 900ms so Copilot never stays blocked!
+      if (imeSafetyTimer) clearTimeout(imeSafetyTimer);
+      imeSafetyTimer = setTimeout(() => {
+        isComposingRef.current = false;
+      }, 900);
     };
     const onCompEnd = () => {
       isComposingRef.current = false;
+      if (imeSafetyTimer) {
+        clearTimeout(imeSafetyTimer);
+        imeSafetyTimer = null;
+      }
       if (imeTriggerTimer) clearTimeout(imeTriggerTimer);
       imeTriggerTimer = setTimeout(() => {
         if (!isComposingRef.current && copilotEnabledRef.current && !activeIsTestRef.current) {
@@ -326,6 +337,7 @@ export function VsCodeEditorPane({
       domNode.addEventListener("compositionend", onCompEnd, true);
       imeCleanupRef.current = () => {
         if (imeTriggerTimer) clearTimeout(imeTriggerTimer);
+        if (imeSafetyTimer) clearTimeout(imeSafetyTimer);
         domNode.removeEventListener("compositionstart", onCompStart, true);
         domNode.removeEventListener("compositionend", onCompEnd, true);
       };
@@ -347,17 +359,16 @@ export function VsCodeEditorPane({
         ) {
           const hasGh = Boolean(githubTokenRef.current.trim());
           const hasAi = Boolean(isAiReadyRef.current && aiConfigRef.current);
+          const isExplicit =
+            context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
           if (
             !copilotEnabledRef.current ||
             (!hasGh && !hasAi) ||
             activeIsTestRef.current ||
-            isComposingRef.current
+            (!isExplicit && isComposingRef.current)
           ) {
             return { items: [] };
           }
-
-          const isExplicit =
-            context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
 
           const startLine = Math.max(1, position.lineNumber - 35);
           const endLine = Math.min(model.getLineCount(), position.lineNumber + 12);
@@ -447,7 +458,11 @@ export function VsCodeEditorPane({
               return { items: [] };
             }
             if (!res.ok) {
-              setCopilotStatus(`⚠ ${res.error || "Không gợi ý được"}`);
+              const rawErr = res.error || "Không gợi ý được";
+              const cleanErr = /<!doctype\s+html|<html/i.test(rawErr)
+                ? "Backend production chưa cập nhật bản mới (hãy git push để Render deploy /api/ai/code-complete)"
+                : rawErr;
+              setCopilotStatus(`⚠ ${cleanErr}`);
               return { items: [] };
             }
             if (!res.completion || !res.completion.trim()) {
@@ -470,7 +485,11 @@ export function VsCodeEditorPane({
             if (ac.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
               return { items: [] };
             }
-            setCopilotStatus(`⚠ ${err instanceof Error ? err.message : String(err)}`);
+            const rawErr = err instanceof Error ? err.message : String(err);
+            const cleanErr = /<!doctype\s+html|<html/i.test(rawErr)
+              ? "Backend production chưa cập nhật bản mới (hãy git push để Render deploy /api/ai/code-complete)"
+              : rawErr;
+            setCopilotStatus(`⚠ ${cleanErr}`);
             return { items: [] };
           } finally {
             cancelSub.dispose();
