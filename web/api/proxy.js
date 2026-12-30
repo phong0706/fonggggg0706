@@ -120,10 +120,10 @@ function pickGeminiFastModels(reqModel) {
   const clean = String(reqModel || "").trim().replace(/^models\//i, "");
   const isAuto = !clean || clean === "auto-fastest" || clean === "auto";
   const baseList = [
-    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
+    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-4-hydrogen",
     "gemini-2.5-flash-lite",
@@ -1332,16 +1332,19 @@ async function handleDirectBenchmarkGemini(bodyBuffer, res) {
     models.map(async (m) => {
       const t0 = Date.now();
       try {
+        const lower = m.toLowerCase();
+        const isMinimalLite =
+          lower.includes("flash-lite") || lower === "gemini-3-flash-preview" || lower === "gemini-3-flash";
         const r = await fetch(
           `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(rawKey)}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
-              generationConfig: buildFastGeminiGenCfg(m, 8, false),
+              contents: [{ role: "user", parts: [{ text: "OK" }] }],
+              generationConfig: buildFastGeminiGenCfg(m, isMinimalLite ? 8 : 64, false),
             }),
-            signal: AbortSignal.timeout(8000),
+            signal: AbortSignal.timeout(15000),
           }
         );
         const durationMs = Date.now() - t0;

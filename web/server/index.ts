@@ -1124,9 +1124,12 @@ app.post("/api/ai/benchmark-gemini", async (req: Request, res: Response) => {
       const t0 = Date.now();
       try {
         const lower = m.toLowerCase();
-        const genCfg: Record<string, unknown> = { temperature: 0.1, maxOutputTokens: 8 };
         const supportsMinimal =
           lower.includes("flash-lite") || lower === "gemini-3-flash-preview" || lower === "gemini-3-flash";
+        const genCfg: Record<string, unknown> = {
+          temperature: 0.1,
+          maxOutputTokens: supportsMinimal ? 8 : 64,
+        };
         if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
           genCfg.thinkingConfig = {
             thinkingLevel: supportsMinimal ? "MINIMAL" : "LOW",
@@ -1141,10 +1144,10 @@ app.post("/api/ai/benchmark-gemini", async (req: Request, res: Response) => {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
+              contents: [{ role: "user", parts: [{ text: "OK" }] }],
               generationConfig: genCfg,
             }),
-            signal: AbortSignal.timeout(8000),
+            signal: AbortSignal.timeout(15000),
           }
         );
         const durationMs = Date.now() - t0;

@@ -1419,7 +1419,13 @@ export function SettingsPanel({
                               }}
                               title={r.error}
                             >
-                              {r.ok ? `${r.durationMs}ms` : `✕ ${r.status || "ERR"}`}
+                              {r.ok
+                                ? `${r.durationMs}ms`
+                                : r.status
+                                  ? `✕ ${r.status}`
+                                  : /timeout|abort/i.test(r.error || "")
+                                    ? "✕ Timeout"
+                                    : "✕ ERR"}
                             </span>
                           </div>
                         ))}

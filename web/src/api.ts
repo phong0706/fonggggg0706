@@ -1402,6 +1402,21 @@ export async function testGithubCopilotTokenApi(token: string) {
   });
 }
 
+function stripDirectCompletionOverlap(prefix: string, completion: string): string {
+  if (!completion) return "";
+  const lastLine = prefix.slice(-120).split(/\r?\n/).pop() || "";
+  if (lastLine.trim().length > 0 && completion.startsWith(lastLine)) {
+    return completion.slice(lastLine.length);
+  }
+  const maxCheck = Math.min(lastLine.length, completion.length, 64);
+  for (let len = maxCheck; len >= 3; len -= 1) {
+    if (lastLine.endsWith(completion.slice(0, len))) {
+      return completion.slice(len);
+    }
+  }
+  return completion;
+}
+
 export async function codeCompleteWithAiApi(
   params: {
     aiConfig?: AiConfig;
@@ -1415,6 +1430,115 @@ export async function codeCompleteWithAiApi(
   },
   signal?: AbortSignal
 ) {
+  // 0-hop Direct Browser Fast-Path (eliminates ~120-200ms Vercel hop -> targets 150-250ms!)
+  const cfg = params.aiConfig;
+  if (cfg) {
+    const allCands = [cfg, ...(cfg.fallbackProviders || [])].filter(
+      (c) => c && c.provider !== "ollama" && String(c.apiKey || "").trim()
+    );
+    const groqCand = allCands.find(
+      (c) =>
+        String(c.apiKey || "").trim().startsWith("gsk_") ||
+        String(c.baseUrl || "").includes("api.groq.com")
+    );
+    const geminiCand = allCands.find(
+      (c) => c.provider === "gemini" || String(c.apiKey || "").trim().startsWith("AIza")
+    );
+    const fastCand = groqCand || geminiCand;
+
+    if (fastCand) {
+      const t0 = Date.now();
+      const prefixTrim = params.prefix.slice(-1400);
+      const suffixTrim = params.suffix.slice(0, 350);
+      const isAtCommentEnd = /(?:^|\n)[ \t]*(?:#|\/\/|--)[^\n]*$/.test(prefixTrim);
+      const sysPrompt =
+        "Fast inline code autocomplete. Output ONLY raw code to insert at <CURSOR>. No markdown fences, no explanation, never repeat <PREFIX>. Max 6 concise lines." +
+        (isAtCommentEnd ? " Cursor is at end of comment: start with '\\n'." : "");
+      const usrPrompt = `Lang:${params.language}|File:${params.filePath}\n<PREFIX>${prefixTrim}<CURSOR>${suffixTrim}</SUFFIX>`;
+      const apiKey = String(fastCand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+
+      try {
+        let text = "";
+        let usedModel = "";
+        if (groqCand && fastCand === groqCand) {
+          usedModel = "llama-3.1-8b-instant";
+          const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model: usedModel,
+              temperature: 0.1,
+              max_tokens: 96,
+              messages: [
+                { role: "system", content: sysPrompt },
+                { role: "user", content: usrPrompt },
+              ],
+            }),
+            signal,
+          });
+          if (r.ok) {
+            const d = await r.json();
+            text = String(d?.choices?.[0]?.message?.content || "");
+          }
+        } else if (geminiCand) {
+          const base = (geminiCand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+          const chosen = String(geminiCand.model || "").trim();
+          usedModel =
+            chosen && chosen !== "auto-fastest" && chosen !== "auto" && /flash-lite|3-flash/i.test(chosen)
+              ? chosen
+              : "gemini-3.1-flash-lite";
+          const r = await fetch(
+            `${base}/models/${encodeURIComponent(usedModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: sysPrompt }] },
+                contents: [{ role: "user", parts: [{ text: usrPrompt }] }],
+                generationConfig: {
+                  temperature: 0.1,
+                  maxOutputTokens: 96,
+                  thinkingConfig: { thinkingLevel: "MINIMAL", includeThoughts: false },
+                },
+              }),
+              signal,
+            }
+          );
+          if (r.ok) {
+            const d = await r.json();
+            const parts = d?.candidates?.[0]?.content?.parts || [];
+            text = parts
+              .filter((p: { thought?: boolean; text?: string }) => p && !p.thought && typeof p.text === "string")
+              .map((p: { text?: string }) => p.text)
+              .join("");
+          }
+        }
+
+        if (text.trim()) {
+          let completion = text.replace(/^```[a-zA-Z0-9_-]*\r?\n/, "").replace(/\r?\n```$/, "");
+          if (isAtCommentEnd && completion.trim() && !completion.startsWith("\n")) {
+            completion = `\n${completion}`;
+          }
+          completion = stripDirectCompletionOverlap(prefixTrim, completion);
+          return {
+            ok: true,
+            completion,
+            usedModel: `${usedModel} (0-hop)`,
+            durationMs: Date.now() - t0,
+          };
+        }
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        // Fall through to Vercel Serverless proxy
+      }
+    }
+  }
+
   return fetchJson<{
     ok: boolean;
     completion?: string;
@@ -1481,6 +1605,104 @@ export async function benchmarkGeminiModelsApi(params: {
   baseUrl?: string;
   models?: string[];
 }) {
+  // 0-hop Direct Browser Benchmark (eliminates ~150ms Vercel hop so latency shows true direct speed!)
+  const rawKey = String(params.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (rawKey) {
+    const base = String(params.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
+      .trim()
+      .replace(/\/+$/, "");
+    const models =
+      params.models && params.models.length > 0
+        ? params.models
+        : [
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-4-hydrogen",
+          ];
+    try {
+      const results = await Promise.all(
+        models.map(async (m) => {
+          const t0 = Date.now();
+          try {
+            const lower = m.toLowerCase();
+            const isMinimalLite =
+              lower.includes("flash-lite") ||
+              lower === "gemini-3-flash-preview" ||
+              lower === "gemini-3-flash";
+            const genCfg: Record<string, unknown> = {
+              temperature: 0.1,
+              maxOutputTokens: isMinimalLite ? 8 : 64,
+            };
+            if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
+              genCfg.thinkingConfig = {
+                thinkingLevel: isMinimalLite ? "MINIMAL" : "LOW",
+                includeThoughts: false,
+              };
+            }
+            const r = await fetch(
+              `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(rawKey)}`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ role: "user", parts: [{ text: "OK" }] }],
+                  generationConfig: genCfg,
+                }),
+                signal: AbortSignal.timeout(15000),
+              }
+            );
+            const durationMs = Date.now() - t0;
+            const d = await r.json().catch(() => null);
+            if (!r.ok) {
+              return {
+                model: m,
+                ok: false,
+                status: r.status,
+                durationMs,
+                error: String(d?.error?.message || `HTTP ${r.status}`).slice(0, 120),
+              };
+            }
+            const parts = d?.candidates?.[0]?.content?.parts || [];
+            const text = parts
+              .filter((p: { thought?: boolean; text?: string }) => p && !p.thought && typeof p.text === "string")
+              .map((p: { text?: string }) => p.text)
+              .join("")
+              .trim();
+            return {
+              model: m,
+              ok: Boolean(text),
+              status: r.status,
+              durationMs,
+              error: text ? undefined : "Trả rỗng",
+            };
+          } catch (err) {
+            return {
+              model: m,
+              ok: false,
+              status: 0,
+              durationMs: Date.now() - t0,
+              error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+            };
+          }
+        })
+      );
+      const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+      if (okSorted.length > 0) {
+        return {
+          ok: true,
+          fastestModel: okSorted[0].model,
+          fastestMs: okSorted[0].durationMs,
+          results: [...okSorted, ...results.filter((x) => !x.ok)],
+        };
+      }
+    } catch {
+      // fallback to serverless endpoint
+    }
+  }
+
   return fetchJson<{
     ok: boolean;
     fastestModel: string | null;
