@@ -296,7 +296,10 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 // ----------------------------------------------------------------------------
-// Real-Time User Presence & Total Users Tracker (Online + Offline)
+// Real-Time UNIQUE Verified User Presence Tracker (Online + Offline)
+// Only counts distinct authenticated LMS accounts (`stu:<id>`) in `totalUsers`
+// so 1 person refreshing, opening incognito, or switching devices is counted EXACTLY ONCE.
+// Anonymous pre-login visitors are tracked separately in `guestOnline` only.
 // ----------------------------------------------------------------------------
 
 interface PresenceRecord {
@@ -307,9 +310,15 @@ interface PresenceRecord {
 const PRESENCE_FILE =
   process.env.STATS_FILE || path.resolve(SERVER_DIR, ".presence-stats.json");
 const ONLINE_WINDOW_MS = 45_000;
-const presenceUsers = new Map<string, PresenceRecord>();
-const presenceActiveStreams = new Map<Response, string>();
+const VERIFIED_PREFIX = "stu:";
+const presenceUsers = new Map<string, PresenceRecord>(); // strictly `stu:<id>` keys only!
+const guestLastSeen = new Map<string, number>(); // ephemeral anonymous guests (never added to totalUsers)
+const presenceActiveStreams = new Map<Response, { userId?: string; visitorId?: string }>();
 let presencePersistTimer: NodeJS.Timeout | null = null;
+
+function isVerifiedUserId(id: string): boolean {
+  return id.startsWith(VERIFIED_PREFIX) && id.length > VERIFIED_PREFIX.length + 3;
+}
 
 function loadPresenceFromDisk() {
   try {
@@ -318,11 +327,18 @@ function loadPresenceFromDisk() {
       users?: Record<string, PresenceRecord>;
     };
     if (raw?.users && typeof raw.users === "object") {
+      let droppedLegacy = false;
       for (const [id, rec] of Object.entries(raw.users)) {
+        if (!isVerifiedUserId(id)) {
+          // Purge old inflated anonymous visitorId UUIDs
+          droppedLegacy = true;
+          continue;
+        }
         if (rec && typeof rec.firstSeen === "number" && typeof rec.lastSeen === "number") {
           presenceUsers.set(id, rec);
         }
       }
+      if (droppedLegacy) schedulePresencePersist();
     }
   } catch {
     // ignore corrupt/unwritable disk
@@ -336,7 +352,7 @@ function schedulePresencePersist() {
     try {
       const obj: Record<string, PresenceRecord> = {};
       for (const [id, rec] of presenceUsers.entries()) {
-        obj[id] = rec;
+        if (isVerifiedUserId(id)) obj[id] = rec;
       }
       fs.writeFileSync(
         PRESENCE_FILE,
@@ -353,23 +369,35 @@ loadPresenceFromDisk();
 
 function computePresenceStats() {
   const now = Date.now();
-  const onlineIds = new Set<string>();
-  for (const [, uid] of presenceActiveStreams.entries()) {
-    if (uid) onlineIds.add(uid);
+  const onlineVerified = new Set<string>();
+  const onlineGuests = new Set<string>();
+
+  for (const meta of presenceActiveStreams.values()) {
+    if (meta.userId && isVerifiedUserId(meta.userId)) onlineVerified.add(meta.userId);
+    else if (meta.visitorId) onlineGuests.add(meta.visitorId);
   }
   for (const [id, rec] of presenceUsers.entries()) {
     if (now - rec.lastSeen <= ONLINE_WINDOW_MS) {
-      onlineIds.add(id);
+      onlineVerified.add(id);
     }
   }
-  const totalUsers = Math.max(presenceUsers.size, onlineIds.size);
-  const onlineUsers = onlineIds.size;
+  for (const [gid, ts] of Array.from(guestLastSeen.entries())) {
+    if (now - ts <= ONLINE_WINDOW_MS) {
+      onlineGuests.add(gid);
+    } else {
+      guestLastSeen.delete(gid);
+    }
+  }
+
+  const totalUsers = Math.max(presenceUsers.size, onlineVerified.size);
+  const onlineUsers = onlineVerified.size;
   const offlineUsers = Math.max(0, totalUsers - onlineUsers);
   return {
     ok: true as const,
     totalUsers,
     onlineUsers,
     offlineUsers,
+    guestOnline: onlineGuests.size,
     updatedAt: now,
   };
 }
@@ -378,7 +406,7 @@ let lastBroadcastKey = "";
 
 function broadcastPresenceStats(force = false) {
   const stats = computePresenceStats();
-  const key = `${stats.totalUsers}:${stats.onlineUsers}:${stats.offlineUsers}`;
+  const key = `${stats.totalUsers}:${stats.onlineUsers}:${stats.offlineUsers}:${stats.guestOnline}`;
   if (!force && key === lastBroadcastKey) return stats;
   lastBroadcastKey = key;
   const payload = `data: ${JSON.stringify(stats)}\n\n`;
@@ -397,10 +425,33 @@ setInterval(() => {
   broadcastPresenceStats(false);
 }, 10_000).unref();
 
-function normalizePresenceId(body: Record<string, unknown> | undefined): string {
-  const raw = String(body?.userId || body?.visitorId || "").trim();
-  if (!raw) return "";
-  return raw.slice(0, 80);
+function parsePresenceIds(source: Record<string, unknown> | undefined): {
+  userId: string;
+  visitorId: string;
+} {
+  const rawUser = String(source?.userId || "").trim().slice(0, 80);
+  const rawVisitor = String(source?.visitorId || "").trim().slice(0, 80);
+  return {
+    userId: isVerifiedUserId(rawUser) ? rawUser : "",
+    visitorId: rawVisitor,
+  };
+}
+
+function touchPresence(userId: string, visitorId: string) {
+  const now = Date.now();
+  if (userId) {
+    // Once a browser logs in as a verified student, drop its guest slot so it is never double-counted
+    if (visitorId) guestLastSeen.delete(visitorId);
+    const existing = presenceUsers.get(userId);
+    if (existing) {
+      existing.lastSeen = now;
+    } else {
+      presenceUsers.set(userId, { firstSeen: now, lastSeen: now });
+    }
+    schedulePresencePersist();
+  } else if (visitorId) {
+    guestLastSeen.set(visitorId, now);
+  }
 }
 
 app.get("/api/stats/users", (_req: Request, res: Response) => {
@@ -408,32 +459,29 @@ app.get("/api/stats/users", (_req: Request, res: Response) => {
 });
 
 app.post("/api/stats/heartbeat", (req: Request, res: Response) => {
-  const id = normalizePresenceId(req.body as Record<string, unknown> | undefined);
-  const now = Date.now();
-  if (id) {
-    const existing = presenceUsers.get(id);
-    if (existing) {
-      existing.lastSeen = now;
-    } else {
-      presenceUsers.set(id, { firstSeen: now, lastSeen: now });
-      schedulePresencePersist();
-    }
-    // Also persist periodically when lastSeen updates
-    schedulePresencePersist();
-  }
+  const { userId, visitorId } = parsePresenceIds(req.body as Record<string, unknown> | undefined);
+  touchPresence(userId, visitorId);
   const stats = broadcastPresenceStats(false);
   res.json(stats);
 });
 
 app.post("/api/stats/leave", (req: Request, res: Response) => {
-  const id = normalizePresenceId(req.body as Record<string, unknown> | undefined);
-  if (id) {
-    const existing = presenceUsers.get(id);
+  const { userId, visitorId } = parsePresenceIds(req.body as Record<string, unknown> | undefined);
+  if (userId) {
+    const existing = presenceUsers.get(userId);
     if (existing) {
       existing.lastSeen = Date.now() - ONLINE_WINDOW_MS - 1000;
     }
-    for (const [streamRes, sid] of Array.from(presenceActiveStreams.entries())) {
-      if (sid === id) {
+    for (const [streamRes, meta] of Array.from(presenceActiveStreams.entries())) {
+      if (meta.userId === userId) {
+        presenceActiveStreams.delete(streamRes);
+      }
+    }
+  }
+  if (visitorId) {
+    guestLastSeen.delete(visitorId);
+    for (const [streamRes, meta] of Array.from(presenceActiveStreams.entries())) {
+      if (!meta.userId && meta.visitorId === visitorId) {
         presenceActiveStreams.delete(streamRes);
       }
     }
@@ -443,17 +491,11 @@ app.post("/api/stats/leave", (req: Request, res: Response) => {
 });
 
 app.get("/api/stats/stream", (req: Request, res: Response) => {
-  const id = String(req.query.id || "").trim().slice(0, 80);
-  const now = Date.now();
-  if (id) {
-    const existing = presenceUsers.get(id);
-    if (existing) {
-      existing.lastSeen = now;
-    } else {
-      presenceUsers.set(id, { firstSeen: now, lastSeen: now });
-      schedulePresencePersist();
-    }
-  }
+  const { userId, visitorId } = parsePresenceIds({
+    userId: req.query.userId ?? (String(req.query.id || "").startsWith(VERIFIED_PREFIX) ? req.query.id : ""),
+    visitorId: req.query.visitorId ?? (!String(req.query.id || "").startsWith(VERIFIED_PREFIX) ? req.query.id : ""),
+  });
+  touchPresence(userId, visitorId);
 
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -461,7 +503,10 @@ app.get("/api/stats/stream", (req: Request, res: Response) => {
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
 
-  presenceActiveStreams.set(res, id);
+  presenceActiveStreams.set(res, {
+    userId: userId || undefined,
+    visitorId: visitorId || undefined,
+  });
 
   // Immediately push current snapshot to this client and notify others if count changed
   const stats = broadcastPresenceStats(false);
@@ -485,12 +530,16 @@ app.get("/api/stats/stream", (req: Request, res: Response) => {
   req.on("close", () => {
     clearInterval(ping);
     presenceActiveStreams.delete(res);
-    if (id) {
-      const stillConnected = Array.from(presenceActiveStreams.values()).includes(id);
+    if (userId) {
+      const stillConnected = Array.from(presenceActiveStreams.values()).some(
+        (m) => m.userId === userId
+      );
       if (!stillConnected) {
-        const rec = presenceUsers.get(id);
+        const rec = presenceUsers.get(userId);
         if (rec) rec.lastSeen = Date.now() - ONLINE_WINDOW_MS - 1000;
       }
+    } else if (visitorId) {
+      guestLastSeen.delete(visitorId);
     }
     broadcastPresenceStats(false);
   });

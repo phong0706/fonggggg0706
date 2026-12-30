@@ -176,8 +176,11 @@ export function sendPresenceLeave(visitorId: string, userId?: string) {
   }).catch(() => {});
 }
 
-export function getPresenceStreamUrl(id: string): string {
-  return resolveApiUrl(`/api/stats/stream?id=${encodeURIComponent(id)}`);
+export function getPresenceStreamUrl(visitorId: string, userId?: string): string {
+  const qs = new URLSearchParams();
+  if (visitorId) qs.set("visitorId", visitorId);
+  if (userId) qs.set("userId", userId);
+  return resolveApiUrl(`/api/stats/stream?${qs.toString()}`);
 }
 
 export async function getCatalog() {

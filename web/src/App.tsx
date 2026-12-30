@@ -305,9 +305,10 @@ export default function App() {
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
   const [liveUserStats, setLiveUserStats] = useState<LiveUserStats>({
-    totalUsers: 1,
-    onlineUsers: 1,
+    totalUsers: 0,
+    onlineUsers: 0,
     offlineUsers: 0,
+    guestOnline: 0,
     updatedAt: Date.now(),
   });
   const [visitorId] = useState<string>(() => {
@@ -750,7 +751,7 @@ export default function App() {
 
   // Real-time user presence (SSE live stream + 15s heartbeat fallback + pagehide leave beacon)
   useEffect(() => {
-    const activePresenceId = profile?.id ? `stu:${profile.id}` : visitorId;
+    const verifiedUserId = profile?.id ? `stu:${profile.id}` : undefined;
     let closed = false;
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -765,13 +766,14 @@ export default function App() {
           totalUsers: data.totalUsers,
           onlineUsers: data.onlineUsers,
           offlineUsers: data.offlineUsers,
+          guestOnline: typeof data.guestOnline === "number" ? data.guestOnline : 0,
           updatedAt: data.updatedAt ?? Date.now(),
         });
       }
     };
 
     const doHeartbeat = () => {
-      void sendPresenceHeartbeat(visitorId, profile?.id ? `stu:${profile.id}` : undefined)
+      void sendPresenceHeartbeat(visitorId, verifiedUserId)
         .then((res) => {
           if (!closed && res.ok) applyStats(res);
         })
@@ -781,7 +783,7 @@ export default function App() {
     const connectStream = () => {
       if (closed || typeof EventSource === "undefined") return;
       try {
-        es = new EventSource(getPresenceStreamUrl(activePresenceId));
+        es = new EventSource(getPresenceStreamUrl(visitorId, verifiedUserId));
         es.onmessage = (ev) => {
           try {
             const parsed = JSON.parse(ev.data) as Partial<LiveUserStats>;
@@ -1491,7 +1493,7 @@ export default function App() {
         <div className="topbar-status-group">
           <span
             className="live-users-pill"
-            title={`Đang online: ${liveUserStats.onlineUsers} · Đã dùng (offline): ${liveUserStats.offlineUsers} · Tổng người dùng: ${liveUserStats.totalUsers} (cập nhật real-time)`}
+            title={`Tài khoản thật đang online: ${liveUserStats.onlineUsers} · Offline: ${liveUserStats.offlineUsers} · Tổng tài khoản duy nhất: ${liveUserStats.totalUsers}${liveUserStats.guestOnline ? ` · Khách chưa đăng nhập: ${liveUserStats.guestOnline}` : ""} (cập nhật real-time)`}
           >
             <span className="live-online-dot" />
             <span>{liveUserStats.onlineUsers}</span>

@@ -416,6 +416,7 @@ export interface LiveUserStats {
   totalUsers: number;
   onlineUsers: number;
   offlineUsers: number;
+  guestOnline?: number;
   updatedAt: number;
 }
 
