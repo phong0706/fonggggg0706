@@ -1173,7 +1173,7 @@ export async function analyzeTeacherReviewWithAiApi(params: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(params),
-      signal: AbortSignal.timeout(22_000),
+      signal: AbortSignal.timeout(35_000),
     }
   );
 }
@@ -1205,7 +1205,7 @@ export async function solveHomeworkWithAiApi(params: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(55_000),
   });
 }
 

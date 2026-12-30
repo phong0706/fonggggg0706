@@ -211,12 +211,7 @@ function getInitialTab(): AppTab {
   if (rawPath !== "/" && PATH_TO_TAB[rawPath]) {
     return PATH_TO_TAB[rawPath];
   }
-  try {
-    const saved = localStorage.getItem(NAV_STORAGE_KEYS.activeTab) as AppTab | null;
-    if (saved && saved in TAB_TO_PATH) return saved;
-  } catch {
-    // ignore
-  }
+  // Opening root "/" should always show Trang Chủ instead of jumping back to /intro
   return "home";
 }
 

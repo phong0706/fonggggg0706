@@ -102,7 +102,7 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           generationConfig: buildFastGeminiGenCfg(cleanM, 110, false),
         }),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(9000),
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) {
@@ -161,7 +161,7 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
           { role: "user", content: userPrompt },
         ],
       }),
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(9000),
     });
     const d = await r.json().catch(() => null);
     if (!r.ok) {
@@ -417,7 +417,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
                 generationConfig: buildFastGeminiGenCfg(m, 1400, true),
               }),
-              signal: AbortSignal.timeout(10000),
+              signal: AbortSignal.timeout(18000),
             }
           );
           const d = await r.json().catch(() => null);
@@ -466,7 +466,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
               { role: "user", content: userPrompt },
             ],
           }),
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(18000),
         });
         const d = await r.json().catch(() => null);
         if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
@@ -671,7 +671,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
                 generationConfig: buildFastGeminiGenCfg(m, 6500, false),
               }),
-              signal: AbortSignal.timeout(15000),
+              signal: AbortSignal.timeout(30000),
             }
           );
           const d = await r.json().catch(() => null);
@@ -719,7 +719,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
               { role: "user", content: userPrompt },
             ],
           }),
-          signal: AbortSignal.timeout(24000),
+          signal: AbortSignal.timeout(30000),
         });
         const d = await r.json().catch(() => null);
         if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
@@ -825,6 +825,74 @@ function runNodeOnVercel(files, entryFile, stdinText) {
   });
 }
 
+async function handleDirectAuthVerify(req, bodyBuffer, res) {
+  let body = {};
+  if (bodyBuffer) {
+    try { body = JSON.parse(bodyBuffer.toString("utf-8")); } catch {}
+  }
+  const rawToken = String(
+    body.accessToken || req.headers["x-lms-access-token"] || ""
+  ).replace(/^Bearer\s+/i, "").trim();
+  if (!rawToken) {
+    res.status(401).json({ ok: false, error: "Chưa nhập Access Token LMS." });
+    return;
+  }
+  const lmsBase = String(
+    body.baseUrl || req.headers["x-lms-base-url"] || "https://lms-student.rikkei.edu.vn"
+  ).trim().replace(/\/+$/, "");
+
+  // Decode JWT payload locally
+  let jwtInfo = { validJwt: false };
+  try {
+    const parts = rawToken.split(".");
+    if (parts.length === 3) {
+      const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf-8"));
+      const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8"));
+      const nowSec = Math.floor(Date.now() / 1000);
+      const exp = typeof payload.exp === "number" ? payload.exp : undefined;
+      jwtInfo = {
+        validJwt: true,
+        header,
+        payload,
+        exp,
+        iat: typeof payload.iat === "number" ? payload.iat : undefined,
+        isExpired: exp ? exp <= nowSec : false,
+        expiresInSeconds: exp ? exp - nowSec : undefined,
+        sub: payload.userId || payload.sub,
+      };
+    }
+  } catch {
+    // ignore malformed JWT
+  }
+
+  try {
+    const r = await fetch(`${lmsBase}/v1/student/profile/me`, {
+      headers: { Authorization: `Bearer ${rawToken}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(12000),
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) {
+      res.status(r.status).json({
+        ok: false,
+        jwtInfo,
+        error: d?.message || `LMS từ chối token (HTTP ${r.status}).`,
+        traces: [],
+      });
+      return;
+    }
+    const profile = d?.data && typeof d.data === "object" ? d.data : d;
+    res.setHeader("Cache-Control", "no-store, private");
+    res.status(200).json({ ok: true, jwtInfo, profile, traces: [] });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      jwtInfo,
+      error: `Không kết nối được Rikkei LMS: ${err instanceof Error ? err.message : String(err)}`,
+      traces: [],
+    });
+  }
+}
+
 async function handleDirectHomeworkScan(courseId, req, bodyBuffer, res) {
   const startedAt = Date.now();
   const rawToken = String(req.headers["x-lms-access-token"] || "").replace(/^Bearer\s+/i, "").trim();
@@ -920,6 +988,12 @@ export default async function handler(req, res) {
     if (chunks.length > 0) {
       bodyBuffer = Buffer.concat(chunks);
     }
+  }
+
+  // Direct auth verify on Vercel Serverless (~250ms, never times out waiting for Render cold start!)
+  if (req.method === "POST" && normalizedSubPath === "auth/verify") {
+    await handleDirectAuthVerify(req, bodyBuffer, res);
+    return;
   }
 
   // Direct parallel homework scan on Vercel Serverless (0 Render hop, ~0.4-1.2s for 30 sessions!)
