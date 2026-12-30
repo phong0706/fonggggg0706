@@ -39,8 +39,11 @@ import {
   isTerminalRunnableFile,
   isWebPreviewFile,
   loadVscExtensionPrefs,
+  matchInstantLocalGhostText,
+  matchPrefixSliceCache,
   saveVscExtensionPrefs,
   type CopilotEngineMode,
+  type PrefixSliceEntry,
   type VscExtensionPrefs,
 } from "./vscExtensions";
 
@@ -80,6 +83,7 @@ interface VsCodeEditorPaneProps {
   aiConfig?: AiConfig;
   isAiReady?: boolean;
   githubToken?: string;
+  homeworkHint?: string;
   isTestFile: (path: string) => boolean;
   hasTestFiles: boolean;
   testingPy: boolean;
@@ -120,6 +124,7 @@ export function VsCodeEditorPane({
   aiConfig,
   isAiReady = false,
   githubToken = "",
+  homeworkHint = "",
   isTestFile,
   hasTestFiles,
   testingPy,
@@ -172,13 +177,18 @@ export function VsCodeEditorPane({
   const copilotDisposableRef = useRef<MonacoNS.IDisposable | null>(null);
   const snippetsEnabledRef = useRef(extPrefs.snippets);
   const copilotCacheRef = useRef<{ key: string; text: string }>({ key: "", text: "" });
+  const prefixSliceRef = useRef<PrefixSliceEntry | null>(null);
+  const copilotAbortRef = useRef<AbortController | null>(null);
   const aiConfigRef = useRef(aiConfig);
   const isAiReadyRef = useRef(isAiReady);
   const githubTokenRef = useRef(githubToken);
+  const homeworkHintRef = useRef(homeworkHint);
   const copilotEnabledRef = useRef(extPrefs.copilot);
   const copilotEngineRef = useRef<CopilotEngineMode>(extPrefs.copilotEngine);
   const activeFileRef = useRef<GithubFileInput | null>(null);
   const activeIsTestRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const imeCleanupRef = useRef<(() => void) | null>(null);
   const copilotReady = Boolean(isAiReady || githubToken.trim());
 
   const activeFile = files[activeFileIdx] ?? null;
@@ -211,7 +221,8 @@ export function VsCodeEditorPane({
     aiConfigRef.current = aiConfig;
     isAiReadyRef.current = isAiReady;
     githubTokenRef.current = githubToken;
-  }, [aiConfig, isAiReady, githubToken]);
+    homeworkHintRef.current = homeworkHint;
+  }, [aiConfig, isAiReady, githubToken, homeworkHint]);
 
   useEffect(() => {
     activeFileRef.current = activeFile;
@@ -268,17 +279,57 @@ export function VsCodeEditorPane({
     return () => window.removeEventListener("keydown", onKey);
   }, [fullscreen, showInlineEdit]);
 
-  // Clean up Copilot inline provider on unmount
+  // Clean up Copilot inline provider, abort pending requests & IME listeners on unmount
   useEffect(() => {
     return () => {
+      copilotAbortRef.current?.abort();
       copilotDisposableRef.current?.dispose();
       copilotDisposableRef.current = null;
+      imeCleanupRef.current?.();
+      imeCleanupRef.current = null;
     };
   }, []);
+
+  // Reset transient Copilot status when switching files
+  useEffect(() => {
+    setCopilotStatus("");
+  }, [activeFileIdx]);
 
   const handleEditorMount: OnMount = useCallback((editor, monaco) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
+
+    // 0. Track Vietnamese / CJK IME composition (UniKey / EVKey / Telex / VNI)
+    // Pause suggestions while composing so accented letters aren't corrupted,
+    // then immediately trigger Copilot right after the Vietnamese word finishes!
+    imeCleanupRef.current?.();
+    const domNode = editor.getDomNode();
+    let imeTriggerTimer: ReturnType<typeof setTimeout> | null = null;
+    const onCompStart = () => {
+      isComposingRef.current = true;
+      if (imeTriggerTimer) {
+        clearTimeout(imeTriggerTimer);
+        imeTriggerTimer = null;
+      }
+    };
+    const onCompEnd = () => {
+      isComposingRef.current = false;
+      if (imeTriggerTimer) clearTimeout(imeTriggerTimer);
+      imeTriggerTimer = setTimeout(() => {
+        if (!isComposingRef.current && copilotEnabledRef.current && !activeIsTestRef.current) {
+          editor.trigger("copilot-ime", "editor.action.inlineSuggest.trigger", {});
+        }
+      }, 120);
+    };
+    if (domNode) {
+      domNode.addEventListener("compositionstart", onCompStart, true);
+      domNode.addEventListener("compositionend", onCompEnd, true);
+      imeCleanupRef.current = () => {
+        if (imeTriggerTimer) clearTimeout(imeTriggerTimer);
+        domNode.removeEventListener("compositionstart", onCompStart, true);
+        domNode.removeEventListener("compositionend", onCompEnd, true);
+      };
+    }
 
     // 1. Register offline 0ms built-in Snippets Pack
     ensureBuiltInSnippetsRegistered(monaco, snippetsEnabledRef);
@@ -296,15 +347,20 @@ export function VsCodeEditorPane({
         ) {
           const hasGh = Boolean(githubTokenRef.current.trim());
           const hasAi = Boolean(isAiReadyRef.current && aiConfigRef.current);
-          if (!copilotEnabledRef.current || (!hasGh && !hasAi) || activeIsTestRef.current) {
+          if (
+            !copilotEnabledRef.current ||
+            (!hasGh && !hasAi) ||
+            activeIsTestRef.current ||
+            isComposingRef.current
+          ) {
             return { items: [] };
           }
 
           const isExplicit =
             context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
 
-          const startLine = Math.max(1, position.lineNumber - 60);
-          const endLine = Math.min(model.getLineCount(), position.lineNumber + 25);
+          const startLine = Math.max(1, position.lineNumber - 35);
+          const endLine = Math.min(model.getLineCount(), position.lineNumber + 12);
           const prefix = model.getValueInRange({
             startLineNumber: startLine,
             startColumn: 1,
@@ -318,49 +374,76 @@ export function VsCodeEditorPane({
             endColumn: model.getLineMaxColumn(endLine),
           });
 
-          // Allow triggering on newly indented lines (e.g. after `def foo():\n    `), just require >= 3 chars of prefix context
+          const filePath = activeFileRef.current?.path || "main.py";
+          const language = model.getLanguageId();
+          const insertRange = new monaco.Range(
+            position.lineNumber,
+            position.column,
+            position.lineNumber,
+            position.column
+          );
+
+          // LAYER 1 (0ms): Prefix-Slice Continuation Cache — keep showing remaining ghost-text instantly as user types!
+          const sliceHit = matchPrefixSliceCache(prefixSliceRef.current, filePath, prefix);
+          if (sliceHit && sliceHit.completion) {
+            setCopilotStatus(`⚡ 0ms · ${sliceHit.usedModel} · Tab để nhận`);
+            return { items: [{ insertText: sliceHit.completion, range: insertRange }] };
+          }
+
+          // LAYER 2 (0ms): High-confidence local real-time pattern ghost-text (zero network wait)
+          if (!isExplicit) {
+            const instantText = matchInstantLocalGhostText(language, prefix);
+            if (instantText) {
+              setCopilotStatus(`⚡ 0ms (local) · Tab để nhận`);
+              return { items: [{ insertText: instantText, range: insertRange }] };
+            }
+          }
+
+          // Allow triggering on newly indented lines OR Vietnamese comments (`# tính tổng`), require >= 3 chars
           if (!isExplicit && prefix.trim().length < 3) {
             return { items: [] };
           }
 
-          // Debounce 450ms on automatic typing so we don't spam API quota
+          // Cancel any stale in-flight AI request immediately before debouncing
+          copilotAbortRef.current?.abort();
+
+          // Snappy 140ms adaptive debounce (down from 350ms)
           if (!isExplicit) {
-            await new Promise((r) => setTimeout(r, 450));
-            if (token.isCancellationRequested) return { items: [] };
+            await new Promise((r) => setTimeout(r, 140));
+            if (token.isCancellationRequested || isComposingRef.current) {
+              return { items: [] };
+            }
           }
 
-          const filePath = activeFileRef.current?.path || "main.py";
-          const language = model.getLanguageId();
           const engine = copilotEngineRef.current;
-          const cacheKey = `${engine}|${filePath}|${prefix.slice(-220)}|${suffix.slice(0, 80)}`;
+          const cacheKey = `${engine}|${filePath}|${prefix.slice(-200)}|${suffix.slice(0, 60)}`;
           if (copilotCacheRef.current.key === cacheKey && copilotCacheRef.current.text) {
+            setCopilotStatus(`⚡ 0ms (cache) · Tab để nhận`);
             return {
-              items: [
-                {
-                  insertText: copilotCacheRef.current.text,
-                  range: new monaco.Range(
-                    position.lineNumber,
-                    position.column,
-                    position.lineNumber,
-                    position.column
-                  ),
-                },
-              ],
+              items: [{ insertText: copilotCacheRef.current.text, range: insertRange }],
             };
           }
 
+          const ac = new AbortController();
+          copilotAbortRef.current = ac;
+          const cancelSub = token.onCancellationRequested(() => ac.abort());
+
           setCopilotBusy(true);
           try {
-            const res = await codeCompleteWithAiApi({
-              aiConfig: hasAi ? aiConfigRef.current : undefined,
-              githubToken: hasGh ? githubTokenRef.current : undefined,
-              engine,
-              filePath,
-              language,
-              prefix,
-              suffix,
-            });
-            if (token.isCancellationRequested) {
+            const res = await codeCompleteWithAiApi(
+              {
+                aiConfig: hasAi ? aiConfigRef.current : undefined,
+                githubToken: hasGh ? githubTokenRef.current : undefined,
+                engine,
+                filePath,
+                language,
+                prefix,
+                suffix,
+                homeworkHint: homeworkHintRef.current || undefined,
+              },
+              ac.signal
+            );
+            if (token.isCancellationRequested || ac.signal.aborted) {
               return { items: [] };
             }
             if (!res.ok) {
@@ -371,26 +454,27 @@ export function VsCodeEditorPane({
               return { items: [] };
             }
             copilotCacheRef.current = { key: cacheKey, text: res.completion };
+            prefixSliceRef.current = {
+              filePath,
+              basePrefix: prefix,
+              completion: res.completion,
+              usedModel: res.usedModel || "AI",
+            };
             setCopilotStatus(
               `✓ ${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms · Nhấn Tab để nhận${res.fallbackNote ? ` (${res.fallbackNote})` : ""}`
             );
             return {
-              items: [
-                {
-                  insertText: res.completion,
-                  range: new monaco.Range(
-                    position.lineNumber,
-                    position.column,
-                    position.lineNumber,
-                    position.column
-                  ),
-                },
-              ],
+              items: [{ insertText: res.completion, range: insertRange }],
             };
           } catch (err) {
+            if (ac.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+              return { items: [] };
+            }
             setCopilotStatus(`⚠ ${err instanceof Error ? err.message : String(err)}`);
             return { items: [] };
           } finally {
+            cancelSub.dispose();
+            if (copilotAbortRef.current === ac) copilotAbortRef.current = null;
             setCopilotBusy(false);
           }
         },
@@ -799,7 +883,7 @@ export function VsCodeEditorPane({
                     type="button"
                     className="btn btn-xs"
                     onClick={handleTriggerCopilotNow}
-                    disabled={!isAiReady}
+                    disabled={!copilotReady || copilotBusy}
                     title="Gọi gợi ý Copilot ngay tại con trỏ (Alt+\)"
                   >
                     <Sparkles size={11} /> Gợi ý ngay (Alt+\)
@@ -851,9 +935,9 @@ export function VsCodeEditorPane({
                       }))
                     }
                   >
-                    <option value="auto">Tự động (GitHub Token → AI Key)</option>
-                    <option value="github">GitHub Token (GPT-4o-mini)</option>
-                    <option value="ai">AI API Key (Gemini / OpenAI)</option>
+                    <option value="ai">AI API Key (Gemini / ChatGPT / Groq · Nhanh nhất)</option>
+                    <option value="auto">Tự động (AI Key → GitHub fallback)</option>
+                    <option value="github">GitHub Token (đã ngừng 30/07/2026)</option>
                   </select>
                 </div>
               </div>

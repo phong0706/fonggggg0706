@@ -2227,7 +2227,12 @@ export function HomeworkWorkspace({
               diffRequestKey={diffRequestKey}
               aiConfig={aiConfig}
               isAiReady={isAiReady}
-              githubToken={githubConfig.token}
+              githubToken={githubConfig.copilotToken?.trim() || githubConfig.token}
+              homeworkHint={
+                selectedHw
+                  ? `${selectedHw.title}: ${(selectedHw.sanitized?.cleanedText || selectedHw.description || "").replace(/\s+/g, " ").slice(0, 260)}`
+                  : ""
+              }
               isTestFile={isPythonTestPath}
               hasTestFiles={hasPythonTestFile(files)}
               testingPy={testingPy}

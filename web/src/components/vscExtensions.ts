@@ -14,14 +14,14 @@ export interface VscExtensionPrefs {
 
 export const DEFAULT_VSC_EXTENSIONS: VscExtensionPrefs = {
   copilot: true,
-  copilotEngine: "auto",
+  copilotEngine: "ai",
   snippets: true,
   livePreview: true,
   bracketColor: true,
   wordWrap: false,
 };
 
-const EXT_STORAGE_KEY = "rikkei_lms_vsc_ext_v1";
+const EXT_STORAGE_KEY = "rikkei_lms_vsc_ext_v2";
 
 export function loadVscExtensionPrefs(): VscExtensionPrefs {
   try {
@@ -31,7 +31,7 @@ export function loadVscExtensionPrefs(): VscExtensionPrefs {
     const eng = parsed.copilotEngine;
     return {
       copilot: parsed.copilot !== false,
-      copilotEngine: eng === "github" || eng === "ai" ? eng : "auto",
+      copilotEngine: eng === "github" || eng === "auto" ? eng : "ai",
       snippets: parsed.snippets !== false,
       livePreview: parsed.livePreview !== false,
       bracketColor: parsed.bracketColor !== false,
@@ -364,3 +364,90 @@ export function buildHtmlPreviewDocument(
   }
   return html;
 }
+
+/**
+ * 0ms Real-Time Local Inline Ghost-Text matcher.
+ * Fires instantly on high-confidence prefixes while typing — ZERO network wait!
+ */
+const INSTANT_GHOST_PATTERNS: Record<string, Array<[RegExp, (m: RegExpMatchArray) => string | null]>> = {
+  python: [
+    [/^\s*if (__name__?)$/, (m) => ("__name__".startsWith(m[1]) ? `${"__name__".slice(m[1].length)} == "__main__":\n    main()` : null)],
+    [/^\s*def (__init__?)$/, (m) => ("__init__".startsWith(m[1]) ? `${"__init__".slice(m[1].length)}(self):\n        ` : null)],
+    [/^\s*for\s+([a-zA-Z_]\w*)\s+in\s+(r(?:a(?:n(?:g(?:e)?)?)?)?)$/, (m) => `${"range".slice(m[2].length)}(n):\n    `],
+    [/^\s*n\s*=\s*int\((in(?:p(?:u(?:t)?)?)?)$/, (m) => `${"input".slice(m[1].length)}().strip())`],
+    [/^\s*arr\s*=\s*list\((ma(?:p)?)$/, (m) => `${"map".slice(m[1].length)}(int, input().split()))`],
+  ],
+  c: [
+    [/^\s*#include\s*<(st(?:d(?:i(?:o(?:\.(?:h)?)?)?)?)?)$/, (m) => `${"stdio.h".slice(m[1].length)}>\n\nint main() {\n    \n    return 0;\n}`],
+    [/^\s*int\s+main\s*\(\s*$/, () => ") {\n    \n    return 0;\n}"],
+    [/^\s*for\s*\(\s*int\s+([a-zA-Z_]\w*)\s*=\s*0\s*;\s*\1\s*<\s*$/, (m) => `n; ${m[1]}++) {\n    \n}`],
+  ],
+  cpp: [
+    [/^\s*#include\s*<(bi(?:t(?:s)?)?)$/, (m) => `${"bits/stdc++.h".slice(m[1].length)}>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    \n    return 0;\n}`],
+    [/^\s*int\s+main\s*\(\s*$/, () => ") {\n    \n    return 0;\n}"],
+  ],
+  javascript: [
+    [/^\s*console\.(lo(?:g)?)$/, (m) => `${"log".slice(m[1].length)}();`],
+    [/^\s*document\.(querySe(?:l(?:e(?:c(?:t(?:o(?:r)?)?)?)?)?)?)$/, (m) => `${"querySelector".slice(m[1].length)}("");`],
+  ],
+  typescript: [
+    [/^\s*console\.(lo(?:g)?)$/, (m) => `${"log".slice(m[1].length)}();`],
+    [/^\s*export\s+interface\s+([A-Za-z_]\w*)$/, () => " {\n  id: string;\n}"],
+  ],
+  html: [
+    [/^\s*<!(DOC(?:T(?:Y(?:P(?:E)?)?)?)?)$/i, (m) => `${"DOCTYPE".slice(m[1].length)} html>\n<html lang="vi">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>Trang web</title>\n</head>\n<body>\n  \n</body>\n</html>`],
+  ],
+  css: [
+    [/^\s*display:\s*(fl(?:e(?:x)?)?)$/, (m) => `${"flex".slice(m[1].length)};\n  align-items: center;\n  justify-content: center;`],
+    [/^\s*display:\s*(gr(?:i(?:d)?)?)$/, (m) => `${"grid".slice(m[1].length)};\n  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));\n  gap: 16px;`],
+  ],
+  sql: [
+    [/^\s*SELECT\s+\*\s+(FR(?:O(?:M)?)?)$/i, (m) => `${"FROM".slice(m[1].length)} table_name WHERE 1=1;`],
+    [/^\s*CREATE\s+(TAB(?:L(?:E)?)?)$/i, (m) => `${"TABLE".slice(m[1].length)} items (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  name TEXT NOT NULL\n);`],
+  ],
+};
+
+export function matchInstantLocalGhostText(language: string, prefix: string): string | null {
+  const lastLine = prefix.split(/\r?\n/).pop() || "";
+  if (lastLine.trim().length < 4) return null;
+  const rules = INSTANT_GHOST_PATTERNS[language];
+  if (!rules) return null;
+  for (const [re, build] of rules) {
+    const m = lastLine.match(re);
+    if (m) return build(m);
+  }
+  return null;
+}
+
+/**
+ * 0ms Prefix-Slice Continuation Cache (true GitHub Copilot trick).
+ * If the user keeps typing characters matching the previous AI suggestion,
+ * immediately return the remaining suffix in 0ms without calling the API again!
+ */
+export interface PrefixSliceEntry {
+  filePath: string;
+  basePrefix: string;
+  completion: string;
+  usedModel: string;
+}
+
+export function matchPrefixSliceCache(
+  entry: PrefixSliceEntry | null,
+  filePath: string,
+  currentPrefix: string
+): { completion: string; usedModel: string } | null {
+  if (!entry || entry.filePath !== filePath || !entry.completion) return null;
+  if (!currentPrefix.startsWith(entry.basePrefix)) return null;
+  const typed = currentPrefix.slice(entry.basePrefix.length);
+  if (typed.length === 0) {
+    return { completion: entry.completion, usedModel: entry.usedModel };
+  }
+  if (typed.length < entry.completion.length && entry.completion.startsWith(typed)) {
+    return {
+      completion: entry.completion.slice(typed.length),
+      usedModel: entry.usedModel,
+    };
+  }
+  return null;
+}
+

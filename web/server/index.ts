@@ -48,6 +48,7 @@ import {
   solveHomeworkWithAi,
   solveQuizWithAi,
   testAiConnection,
+  testGithubCopilotToken,
   type AiConfig,
   type QuizAnswerPayload,
   type QuizInput,
@@ -3872,8 +3873,19 @@ app.post("/api/lms/homework/order", async (req: Request, res: Response) => {
   });
 });
 
+app.post("/api/github/test-copilot", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? getHeaderString(req, "x-github-token") ?? "").trim();
+  if (!token) {
+    res.status(400).json({ ok: false, error: "Chưa nhập GitHub Copilot / Models Token." });
+    return;
+  }
+  const result = await testGithubCopilotToken(token);
+  res.status(result.ok ? 200 : 502).json(result);
+});
+
 app.post("/api/ai/code-complete", async (req: Request, res: Response) => {
-  const { aiConfig, filePath, language, prefix, suffix, githubToken, engine } = req.body ?? {};
+  const { aiConfig, filePath, language, prefix, suffix, homeworkHint, githubToken, engine } =
+    req.body ?? {};
   const ghTok =
     typeof githubToken === "string" && githubToken.trim()
       ? githubToken.trim()
@@ -3882,21 +3894,33 @@ app.post("/api/ai/code-complete", async (req: Request, res: Response) => {
     res.status(400).json({ ok: false, error: "Chưa cấu hình AI Key hoặc GitHub Token." });
     return;
   }
+
+  const ac = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) ac.abort();
+  };
+  res.on("close", onClose);
+
   try {
     const result = await completeCodeWithAi(aiConfig as AiConfig | undefined, {
       filePath: typeof filePath === "string" ? filePath : "main.py",
       language: typeof language === "string" ? language : "plaintext",
       prefix: typeof prefix === "string" ? prefix : "",
       suffix: typeof suffix === "string" ? suffix : "",
+      homeworkHint: typeof homeworkHint === "string" ? homeworkHint : undefined,
       githubToken: ghTok || undefined,
       engine: engine === "github" || engine === "ai" ? engine : "auto",
+      signal: ac.signal,
     });
-    res.json({ ok: true, ...result });
+    if (!res.writableEnded) res.json({ ok: true, ...result });
   } catch (err) {
+    if (ac.signal.aborted || res.writableEnded) return;
     res.status(502).json({
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    res.off("close", onClose);
   }
 });
 

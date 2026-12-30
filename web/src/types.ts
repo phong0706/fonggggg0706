@@ -241,6 +241,7 @@ export interface UnlockRunState {
 
 export interface GithubConfig {
   token: string;
+  copilotToken?: string;
   defaultRepo: string;
   defaultBranch: string;
   defaultFolder: string;

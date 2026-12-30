@@ -26,6 +26,7 @@ import {
   fetchAiModelsApi,
   listGithubReposApi,
   testAiConfigApi,
+  testGithubCopilotTokenApi,
   verifyGithubTokenApi,
 } from "../api";
 import type {
@@ -111,6 +112,7 @@ export function SettingsPanel({
   const [showLmsToken, setShowLmsToken] = useState(false);
   const [showAiKey, setShowAiKey] = useState(false);
   const [showGhToken, setShowGhToken] = useState(false);
+  const [showCopilotToken, setShowCopilotToken] = useState(false);
 
   const [testingAi, setTestingAi] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -119,6 +121,8 @@ export function SettingsPanel({
 
   const [verifyingGh, setVerifyingGh] = useState(false);
   const [ghStatus, setGhStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingCopilot, setTestingCopilot] = useState(false);
+  const [copilotStatus, setCopilotStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [copiedBookmarklet, setCopiedBookmarklet] = useState(false);
   const [copiedSyncCode, setCopiedSyncCode] = useState(false);
@@ -223,6 +227,7 @@ export function SettingsPanel({
         },
         gh: {
           token: githubConfig.token.trim(),
+          copilotToken: (githubConfig.copilotToken || "").trim(),
           defaultRepo: githubConfig.defaultRepo.trim(),
           defaultBranch: githubConfig.defaultBranch.trim(),
           defaultFolder: githubConfig.defaultFolder.trim(),
@@ -261,7 +266,7 @@ export function SettingsPanel({
       if (decoded.ai?.apiKey) {
         onChangeAiConfig({ ...aiConfig, ...decoded.ai });
       }
-      if (decoded.gh?.token) {
+      if (decoded.gh?.token || decoded.gh?.copilotToken) {
         onChangeGithubConfig({ ...githubConfig, ...decoded.gh });
       }
       if (decoded.lms?.accessToken) {
@@ -356,6 +361,40 @@ export function SettingsPanel({
       setGhStatus({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setVerifyingGh(false);
+    }
+  };
+
+  const handleTestCopilotToken = async (overrideToken?: string) => {
+    const targetToken = (
+      overrideToken ??
+      (githubConfig.copilotToken?.trim() || githubConfig.token.trim())
+    ).trim();
+    if (!targetToken) {
+      setCopilotStatus({
+        ok: false,
+        text: "Hãy dán GitHub Copilot / Models Token (github_pat_... có quyền Models: Read) trước.",
+      });
+      return;
+    }
+    setTestingCopilot(true);
+    setCopilotStatus(null);
+    try {
+      const res = await testGithubCopilotTokenApi(targetToken);
+      if (res.ok) {
+        setCopilotStatus({
+          ok: true,
+          text: `Copilot OK · ${res.usedModel || "github/gpt-4o-mini"} (${res.durationMs ?? 0}ms) — Gợi ý code sẵn sàng!`,
+        });
+      } else {
+        setCopilotStatus({
+          ok: false,
+          text: res.error || "Token không truy cập được GitHub Models.",
+        });
+      }
+    } catch (err) {
+      setCopilotStatus({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTestingCopilot(false);
     }
   };
 
@@ -813,6 +852,138 @@ export function SettingsPanel({
               </a>{" "}
               (tick quyền <code>repo</code>). Hệ thống sẽ tự đẩy code lên repo <b>public</b> và nộp link thẳng lên Rikkei LMS.
             </div>
+
+            {/* Dedicated 1-Click GitHub Copilot / Models Token Block */}
+            <div
+              style={{
+                marginTop: 6,
+                padding: "10px 12px",
+                borderRadius: 10,
+                background: "rgba(139, 92, 246, 0.08)",
+                border: "1px dashed rgba(167, 139, 250, 0.42)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: "#c4b5fd",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Sparkles size={13} /> GitHub Copilot Token (Models GPT-4o-mini · 1-Click)
+                </span>
+                <span className="badge badge-purple" style={{ fontSize: 10 }}>
+                  models:read
+                </span>
+              </div>
+
+              <div className="btn-group">
+                <a
+                  href="https://github.com/settings/personal-access-tokens/new"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-xs btn-primary"
+                  style={{ textDecoration: "none" }}
+                  title="Mở trang tạo Fine-grained PAT (lưu ý: GitHub đã ngừng models.github.ai từ 30/07/2026)"
+                >
+                  <ExternalLink size={12} /> ⚡ Mở GitHub PAT (1-Click)
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={testingCopilot}
+                  onClick={async () => {
+                    try {
+                      const clip = (await navigator.clipboard.readText()).trim();
+                      if (!clip) {
+                        setCopilotStatus({ ok: false, text: "Clipboard đang trống." });
+                        return;
+                      }
+                      onChangeGithubConfig({ ...githubConfig, copilotToken: clip });
+                      await handleTestCopilotToken(clip);
+                    } catch {
+                      setCopilotStatus({
+                        ok: false,
+                        text: "Trình duyệt chưa cấp quyền clipboard — hãy dán trực tiếp vào ô bên dưới.",
+                      });
+                    }
+                  }}
+                >
+                  <ClipboardPaste size={12} /> Dán & Test Copilot
+                </button>
+              </div>
+              <div style={{ fontSize: 11, color: "#fbbf24", lineHeight: 1.45 }}>
+                ⚠ <b>Lưu ý mới (2026):</b> GitHub đã ngừng dịch vụ miễn phí{" "}
+                <code>models.github.ai</code> từ <b>30/07/2026</b>. Để gợi ý code chuẩn &amp; siêu nhanh,
+                hãy dùng <b>Gemini Key</b>, <b>ChatGPT Key</b> hoặc <b>Groq Key (miễn phí, ~0.3s)</b> ở mục 3 bên phải.
+              </div>
+
+              <div className="input-wrap">
+                <input
+                  id="gh-copilot-token"
+                  type={showCopilotToken ? "text" : "password"}
+                  className="input mono has-suffix"
+                  placeholder="github_pat_... (bỏ trống nếu GitHub Token trên đã có models:read)"
+                  value={githubConfig.copilotToken ?? ""}
+                  onChange={(e) =>
+                    onChangeGithubConfig({
+                      ...githubConfig,
+                      copilotToken: e.target.value.trim(),
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  className="input-suffix-btn"
+                  onClick={() => setShowCopilotToken((v) => !v)}
+                  aria-label="Hiện/ẩn GitHub Copilot Token"
+                >
+                  {showCopilotToken ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-success"
+                  onClick={() => handleTestCopilotToken()}
+                  disabled={
+                    testingCopilot ||
+                    !(githubConfig.copilotToken?.trim() || githubConfig.token.trim())
+                  }
+                >
+                  {testingCopilot ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
+                  Test Copilot Token
+                </button>
+                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  Trong trang GitHub: chọn <b>Account / Repository permissions → Models → Read-only</b> → Generate.
+                </span>
+              </div>
+
+              {copilotStatus && (
+                <div
+                  className={`alert ${copilotStatus.ok ? "alert-success" : "alert-error"}`}
+                  style={{ padding: "6px 10px", fontSize: 11.5 }}
+                >
+                  {copilotStatus.text}
+                </div>
+              )}
+            </div>
           </form>
         </section>
 
@@ -842,25 +1013,61 @@ export function SettingsPanel({
                   className={`btn btn-xs ${aiConfig.provider === p ? "btn-primary" : ""}`}
                   onClick={() => switchProvider(p)}
                 >
-                  {p === "gemini" ? "Gemini" : p === "openai" ? "OpenAI / Compat" : "Ollama Local"}
+                  {p === "gemini" ? "Gemini" : p === "openai" ? "ChatGPT / OpenAI" : "Ollama Local"}
                 </button>
               ))}
             </div>
 
-            {aiConfig.provider !== "ollama" && (
-              <div className="btn-group">
-                {aiConfig.provider === "gemini" && (
-                  <a
-                    href="https://aistudio.google.com/app/apikey"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-xs btn-primary"
-                    style={{ textDecoration: "none" }}
-                    title="Mở Google AI Studio để tạo Gemini API Key miễn phí"
-                  >
-                    <ExternalLink size={12} /> ⚡ Lấy Gemini API Key (1-Click)
-                  </a>
-                )}
+            <div className="btn-group">
+              <a
+                href="https://aistudio.google.com/app/apikey"
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-xs btn-primary"
+                style={{ textDecoration: "none" }}
+                title="Mở Google AI Studio để tạo Gemini API Key miễn phí"
+              >
+                <ExternalLink size={12} /> ⚡ Lấy Gemini Key (1-Click)
+              </a>
+              <a
+                href="https://platform.openai.com/api-keys"
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-xs"
+                style={{
+                  textDecoration: "none",
+                  borderColor: "rgba(16, 185, 129, 0.5)",
+                  background: "rgba(16, 185, 129, 0.14)",
+                  color: "#6ee7b7",
+                }}
+                title="Mở trang tạo ChatGPT / OpenAI API Key"
+              >
+                <ExternalLink size={12} /> ⚡ Lấy ChatGPT Key (1-Click)
+              </a>
+              <a
+                href="https://console.groq.com/keys"
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-xs"
+                style={{
+                  textDecoration: "none",
+                  borderColor: "rgba(251, 146, 60, 0.5)",
+                  background: "rgba(249, 115, 22, 0.14)",
+                  color: "#fdba74",
+                }}
+                onClick={() =>
+                  onChangeAiConfig({
+                    ...aiConfig,
+                    provider: "openai",
+                    baseUrl: "https://api.groq.com/openai/v1",
+                    model: "llama-3.1-8b-instant",
+                  })
+                }
+                title="Mở Groq Console lấy API Key miễn phí (~0.15–0.3s với llama-3.1-8b-instant — nhanh nhất cho Copilot!)"
+              >
+                <ExternalLink size={12} /> ⚡ Lấy Groq Key Free (~0.3s)
+              </a>
+              {aiConfig.provider !== "ollama" && (
                 <button
                   type="button"
                   className="btn btn-xs"
@@ -876,14 +1083,17 @@ export function SettingsPanel({
                       onChangeAiConfig(nextAi);
                       await handleTestAi(nextAi);
                     } catch {
-                      setAiStatus({ ok: false, text: "Trình duyệt chưa cấp quyền đọc clipboard — hãy dán trực tiếp vào ô bên dưới." });
+                      setAiStatus({
+                        ok: false,
+                        text: "Trình duyệt chưa cấp quyền đọc clipboard — hãy dán trực tiếp vào ô bên dưới.",
+                      });
                     }
                   }}
                 >
                   <ClipboardPaste size={12} /> Dán & Test AI ngay
                 </button>
-              </div>
-            )}
+              )}
+            </div>
 
             {aiConfig.provider !== "ollama" && (
               <div className="field">

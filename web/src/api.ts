@@ -1374,26 +1374,45 @@ export async function fetchGithubFolderFilesApi(
   });
 }
 
-export async function codeCompleteWithAiApi(params: {
-  aiConfig?: AiConfig;
-  filePath: string;
-  language: string;
-  prefix: string;
-  suffix: string;
-  githubToken?: string;
-  engine?: "auto" | "github" | "ai";
-}) {
+export async function testGithubCopilotTokenApi(token: string) {
+  return fetchJson<{
+    ok: boolean;
+    usedModel?: string;
+    durationMs?: number;
+    error?: string;
+  }>("/api/github/test-copilot", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function codeCompleteWithAiApi(
+  params: {
+    aiConfig?: AiConfig;
+    filePath: string;
+    language: string;
+    prefix: string;
+    suffix: string;
+    homeworkHint?: string;
+    githubToken?: string;
+    engine?: "auto" | "github" | "ai";
+  },
+  signal?: AbortSignal
+) {
   return fetchJson<{
     ok: boolean;
     completion?: string;
     usedModel?: string;
     durationMs?: number;
+    cached?: boolean;
     fallbackNote?: string;
     error?: string;
   }>("/api/ai/code-complete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
+    signal,
   });
 }
 

@@ -306,23 +306,28 @@ function buildGeminiGenerationConfig(
   modelName: string,
   fastMode: boolean,
   includeThinking: boolean,
-  plainTextMode = false
+  plainTextMode = false,
+  maxOutputTokensOverride?: number
 ): Record<string, unknown> {
   const cfg: Record<string, unknown> = {
-    temperature: 0.1,
+    temperature: maxOutputTokensOverride ? 0.15 : 0.1,
     ...(plainTextMode
-      ? { maxOutputTokens: 8192 }
-      : { responseMimeType: "application/json" }),
+      ? { maxOutputTokens: maxOutputTokensOverride ?? 8192 }
+      : {
+          responseMimeType: "application/json",
+          ...(maxOutputTokensOverride ? { maxOutputTokens: maxOutputTokensOverride } : {}),
+        }),
   };
 
   if (fastMode && includeThinking) {
     const lower = modelName.toLowerCase();
     const ver = extractVersionNumber(lower);
     if (ver >= 3 || lower.includes("flash-latest") || lower.includes("pro-latest")) {
-      cfg.thinkingConfig = {
-        thinkingLevel: "LOW",
-        includeThoughts: false,
-      };
+      // Inline autocomplete (plainTextMode + small maxOutputTokens) disables thinking completely for max speed!
+      cfg.thinkingConfig =
+        plainTextMode && maxOutputTokensOverride && maxOutputTokensOverride <= 260
+          ? { thinkingLevel: "MINIMAL", includeThoughts: false }
+          : { thinkingLevel: "LOW", includeThoughts: false };
     } else if (lower.includes("2.5") && !lower.includes("2.5-pro")) {
       cfg.thinkingConfig = {
         thinkingBudget: 0,
@@ -389,6 +394,8 @@ async function callSingleGeminiModel(params: {
   timeoutMs: number;
   images?: InlineImageAttachment[];
   plainTextMode?: boolean;
+  maxOutputTokens?: number;
+  signal?: AbortSignal;
 }): Promise<string> {
   const cleanModel = normalizeGeminiModelName(params.model);
   const url = `${params.baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
@@ -406,6 +413,10 @@ async function callSingleGeminiModel(params: {
     }
   }
 
+  const combinedSignal = params.signal
+    ? AbortSignal.any([AbortSignal.timeout(params.timeoutMs), params.signal])
+    : AbortSignal.timeout(params.timeoutMs);
+
   const sendAttempt = async (includeThinking: boolean) => {
     const res = await fetch(url, {
       method: "POST",
@@ -417,10 +428,11 @@ async function callSingleGeminiModel(params: {
           cleanModel,
           params.fastMode,
           includeThinking,
-          Boolean(params.plainTextMode)
+          Boolean(params.plainTextMode),
+          params.maxOutputTokens
         ),
       }),
-      signal: AbortSignal.timeout(params.timeoutMs),
+      signal: combinedSignal,
     });
 
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -480,6 +492,8 @@ async function callProviderJson(
     preferStrongerModel?: boolean;
     images?: InlineImageAttachment[];
     plainTextMode?: boolean;
+    maxOutputTokens?: number;
+    signal?: AbortSignal;
   }
 ): Promise<{ text: string; usedModel: string; attemptedModels: ModelAttemptLog[] }> {
   const provider: AiProvider = config.provider || "gemini";
@@ -487,6 +501,8 @@ async function callProviderJson(
   const autoFallback = config.autoFallback !== false;
   const preferStrongerModel = options?.preferStrongerModel === true;
   const plainTextMode = options?.plainTextMode === true;
+  const maxOutputTokens = options?.maxOutputTokens;
+  const signal = options?.signal;
   const images = options?.images ?? [];
   const requestedModel = (config.model || getDefaultModel(provider)).trim();
   const baseUrl = (config.baseUrl || getDefaultBaseUrl(provider))
@@ -601,6 +617,8 @@ async function callProviderJson(
             timeoutMs: perAttemptTimeout,
             images,
             plainTextMode,
+            maxOutputTokens,
+            signal,
           });
           attemptedModels.push({
             model: `${candidate}${keyTag}`,
@@ -642,6 +660,10 @@ async function callProviderJson(
             error: msg,
           });
 
+          const isClientAbort = Boolean(signal?.aborted);
+          if (isClientAbort) {
+            throw err instanceof Error ? err : new Error("aborted");
+          }
           if (isQuota429) {
             geminiKeyModelCooldown.set(`${activeKey.slice(-8)}|${candidate}`, Date.now() + 5 * 60_000);
             if (kIdx < keysToTry.length - 1) {
@@ -704,12 +726,17 @@ async function callProviderJson(
         : userPrompt;
     const bodyBase = {
       model,
-      temperature: 0.1,
+      temperature: maxOutputTokens ? 0.12 : 0.1,
+      ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userContent },
       ],
     };
+
+    const openaiSignal = signal
+      ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+      : AbortSignal.timeout(timeoutMs);
 
     let res = await fetch(url, {
       method: "POST",
@@ -722,7 +749,7 @@ async function callProviderJson(
           ? bodyBase
           : { ...bodyBase, response_format: { type: "json_object" } }
       ),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: openaiSignal,
     });
 
     if (res.status === 400) {
@@ -733,7 +760,7 @@ async function callProviderJson(
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(bodyBase),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: openaiSignal,
       });
     }
 
@@ -2626,91 +2653,151 @@ export async function analyzeTeacherReviewWithAi(
 
 const githubModelsTokenCooldown = new Map<string, { until: number; reason: string }>();
 
+const GITHUB_MODELS_URL = "https://models.github.ai/inference/chat/completions";
+const GITHUB_MODELS_DEFAULT = "openai/gpt-4o-mini";
+
+/** Trim accidental overlap where the AI repeats the end of prefix at the start of completion */
+function stripCompletionOverlap(prefix: string, completion: string): string {
+  if (!completion) return "";
+  const tail = prefix.slice(-120);
+  if (!tail) return completion;
+
+  // Exact line-tail overlap (e.g. prefix ends with `def tinh_`, AI returns `def tinh_tong():`)
+  const lastLine = tail.split(/\r?\n/).pop() || "";
+  if (lastLine.trim().length > 0 && completion.startsWith(lastLine)) {
+    return completion.slice(lastLine.length);
+  }
+  const maxCheck = Math.min(lastLine.length, completion.length, 64);
+  for (let len = maxCheck; len >= 3; len -= 1) {
+    if (lastLine.endsWith(completion.slice(0, len))) {
+      return completion.slice(len);
+    }
+  }
+  return completion;
+}
+
 async function callGithubModelsJson(
   githubToken: string,
   systemPrompt: string,
   userPrompt: string,
-  timeoutMs = 4_500
+  timeoutMs = 7_500,
+  bypassCooldown = false
 ): Promise<{ text: string; usedModel: string }> {
   const token = githubToken.trim();
-  if (!token) throw new Error("Chưa có GitHub Token.");
+  if (!token) throw new Error("Chưa có GitHub Copilot / Models Token.");
 
   const tokenKey = token.slice(-16);
-  const cd = githubModelsTokenCooldown.get(tokenKey);
-  if (cd && cd.until > Date.now()) {
-    throw new Error(cd.reason);
-  }
-
-  const endpoints = [
-    {
-      url: "https://models.github.ai/inference/chat/completions",
-      model: "openai/gpt-4o-mini",
-      label: "github/gpt-4o-mini",
-    },
-    {
-      url: "https://models.inference.ai.azure.com/chat/completions",
-      model: "gpt-4o-mini",
-      label: "github-azure/gpt-4o-mini",
-    },
-  ];
-
-  let lastErr = "GitHub Models không phản hồi.";
-  for (const ep of endpoints) {
-    try {
-      const res = await fetch(ep.url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        body: JSON.stringify({
-          model: ep.model,
-          temperature: 0.15,
-          max_tokens: 320,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-
-      if (!res.ok) {
-        const errBody = await res.text().catch(() => "");
-        if (res.status === 401 || res.status === 403) {
-          lastErr = `GitHub Token chưa có quyền GitHub Models (models:read) [HTTP ${res.status}]`;
-          githubModelsTokenCooldown.set(tokenKey, {
-            until: Date.now() + 5 * 60_000,
-            reason: lastErr,
-          });
-          continue;
-        }
-        lastErr = `GitHub Models HTTP ${res.status}: ${errBody.slice(0, 160)}`;
-        continue;
-      }
-
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const text = data.choices?.[0]?.message?.content ?? "";
-      if (text.trim()) {
-        githubModelsTokenCooldown.delete(tokenKey);
-        return { text, usedModel: ep.label };
-      }
-    } catch (err) {
-      lastErr = err instanceof Error ? err.message : String(err);
+  if (!bypassCooldown) {
+    const cd = githubModelsTokenCooldown.get(tokenKey);
+    if (cd && cd.until > Date.now()) {
+      throw new Error(cd.reason);
     }
   }
 
-  // Cooldown 2 min on network failure so Auto mode stays instant via AI Key
-  githubModelsTokenCooldown.set(tokenKey, {
-    until: Date.now() + 2 * 60_000,
-    reason: lastErr,
+  const res = await fetch(GITHUB_MODELS_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    body: JSON.stringify({
+      model: GITHUB_MODELS_DEFAULT,
+      temperature: 0.12,
+      max_tokens: 360,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  throw new Error(lastErr);
+
+  const rawText = await res.text().catch(() => "");
+  if (!res.ok) {
+    let reason = `GitHub Models HTTP ${res.status}`;
+    if (res.status === 401 || res.status === 403) {
+      reason =
+        "GitHub Token chưa có quyền GitHub Models (models:read) hoặc dịch vụ đã ngừng hỗ trợ.";
+    } else if (res.status === 429) {
+      reason = "GitHub Models tạm hết lượt (429 rate limit).";
+    } else if (rawText) {
+      reason = `GitHub Models HTTP ${res.status}: ${rawText.slice(0, 140)}`;
+    }
+    githubModelsTokenCooldown.set(tokenKey, {
+      until: Date.now() + 5 * 60_000,
+      reason,
+    });
+    throw new Error(reason);
+  }
+
+  let data: { choices?: Array<{ message?: { content?: string } }> } | null = null;
+  try {
+    data = JSON.parse(rawText) as { choices?: Array<{ message?: { content?: string } }> };
+  } catch {
+    const retiredMsg =
+      "GitHub Models (models.github.ai) đã ngừng hoạt động từ 30/07/2026 (trả về plain text 'OK'). Hãy dùng Gemini Key, ChatGPT Key hoặc Groq Key ở Cài Đặt mục 3 để gợi ý code!";
+    githubModelsTokenCooldown.set(tokenKey, {
+      until: Date.now() + 30 * 60_000,
+      reason: retiredMsg,
+    });
+    throw new Error(retiredMsg);
+  }
+
+  const text = data?.choices?.[0]?.message?.content ?? "";
+  if (!text.trim()) {
+    throw new Error("GitHub Models trả về nội dung rỗng.");
+  }
+  githubModelsTokenCooldown.delete(tokenKey);
+  return { text, usedModel: "github/gpt-4o-mini" };
+}
+
+export async function testGithubCopilotToken(githubToken: string): Promise<{
+  ok: boolean;
+  usedModel?: string;
+  durationMs: number;
+  error?: string;
+}> {
+  const startedAt = Date.now();
+  try {
+    const res = await callGithubModelsJson(
+      githubToken,
+      'Return ONLY JSON: {"ok": true}',
+      "ping",
+      8_000,
+      true
+    );
+    return {
+      ok: true,
+      usedModel: res.usedModel,
+      durationMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+const INLINE_COMPLETION_CACHE = new Map<
+  string,
+  { completion: string; usedModel: string; expiresAt: number }
+>();
+
+function setInlineCache(key: string, completion: string, usedModel: string) {
+  if (INLINE_COMPLETION_CACHE.size >= 160) {
+    const oldestKey = INLINE_COMPLETION_CACHE.keys().next().value;
+    if (oldestKey) INLINE_COMPLETION_CACHE.delete(oldestKey);
+  }
+  INLINE_COMPLETION_CACHE.set(key, {
+    completion,
+    usedModel,
+    expiresAt: Date.now() + 5 * 60_000,
+  });
 }
 
 export async function completeCodeWithAi(
@@ -2720,39 +2807,60 @@ export async function completeCodeWithAi(
     language: string;
     prefix: string;
     suffix: string;
+    homeworkHint?: string;
     githubToken?: string;
     engine?: "auto" | "github" | "ai";
+    signal?: AbortSignal;
   }
 ): Promise<{
   completion: string;
   usedModel: string;
   durationMs: number;
+  cached?: boolean;
   fallbackNote?: string;
 }> {
   const startedAt = Date.now();
-  const prefixTrim = (params.prefix || "").slice(-3200);
-  const suffixTrim = (params.suffix || "").slice(0, 1200);
+  // Ultra-compact FIM context (~1100 prefix + ~280 suffix) cuts prompt latency dramatically
+  const prefixTrim = (params.prefix || "").slice(-1100);
+  const suffixTrim = (params.suffix || "").slice(0, 280);
+  const hintTrim = (params.homeworkHint || "").trim().slice(0, 320);
+  const lastPrefixLine = prefixTrim.split(/\r?\n/).pop() || "";
+  const isAtCommentEnd =
+    /^\s*(?:#|\/\/|--|\/\*|\*)\s*\S+/.test(lastPrefixLine) &&
+    !prefixTrim.endsWith("\n");
 
+  const engine = params.engine || "ai";
+  const cacheKey = `${engine}|${config?.provider ?? ""}|${config?.model ?? ""}|${params.language}|${prefixTrim.slice(-200)}|${suffixTrim.slice(0, 60)}|${hintTrim.slice(0, 60)}`;
+  const cached = INLINE_COMPLETION_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      completion: cached.completion,
+      usedModel: `${cached.usedModel} (cache)`,
+      durationMs: Date.now() - startedAt,
+      cached: true,
+    };
+  }
+
+  // PLAIN TEXT mode (NO JSON wrapper!) -> faster token decode & zero JSON parsing errors
   const systemPrompt = [
-    "You are an ultra-fast, high-accuracy inline code autocomplete engine (like GitHub Copilot).",
-    "Return ONLY valid JSON: {\"completion\": \"...\"}.",
-    "Rules:",
-    "- Output ONLY the exact missing code to insert at <CURSOR>. Do NOT repeat text already in <PREFIX> or <SUFFIX>.",
-    "- Keep it concise (1 to 12 lines max), syntactically valid, matching indentation style.",
-    "- No markdown fences, no explanations.",
-    "- Always provide a helpful next-line or statement completion when the user is writing code or after a comment/function signature.",
-  ].join("\n");
+    "Fast inline code autocomplete (GitHub Copilot style).",
+    "Output ONLY raw code to insert at <CURSOR>. No JSON, no markdown fences, no explanation.",
+    "Never repeat text from <PREFIX> or <SUFFIX>.",
+    "Understand Vietnamese comments/identifiers (e.g., '# hàm tính tổng', '// kiểm tra nguyên tố') and output clean runnable code.",
+    isAtCommentEnd
+      ? "Cursor is at end of a comment line: begin output with newline '\\n' then the code."
+      : "Match indentation at <CURSOR>.",
+    "Max 10 concise lines.",
+  ].join(" ");
 
   const userPrompt = [
-    `File: ${params.filePath} (${params.language})`,
-    "<PREFIX>",
-    prefixTrim,
-    "<CURSOR>",
-    suffixTrim,
-    "</SUFFIX>",
-  ].join("\n");
+    `Lang:${params.language}|File:${params.filePath}`,
+    hintTrim ? `Task:${hintTrim}` : "",
+    `<PREFIX>${prefixTrim}<CURSOR>${suffixTrim}</SUFFIX>`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
-  const engine = params.engine || "auto";
   const ghToken = (params.githubToken || "").trim();
   const hasAiKey = Boolean(
     config &&
@@ -2763,50 +2871,66 @@ export async function completeCodeWithAi(
   let callRes: { text: string; usedModel: string } | null = null;
   let fallbackNote: string | undefined;
 
-  if ((engine === "github" || engine === "auto") && ghToken) {
+  if (ghToken && (engine === "github" || (engine === "auto" && !hasAiKey))) {
     try {
-      callRes = await callGithubModelsJson(ghToken, systemPrompt, userPrompt, 9_000);
+      callRes = await callGithubModelsJson(
+        ghToken,
+        'Return ONLY JSON: {"completion":"..."}',
+        userPrompt,
+        6_000
+      );
     } catch (ghErr) {
       const msg = ghErr instanceof Error ? ghErr.message : String(ghErr);
       if (engine === "github" || !hasAiKey) {
         throw new Error(msg);
       }
-      fallbackNote = `${msg} → đã tự chuyển sang AI Key`;
+      fallbackNote = "GitHub Models đã ngừng (30/07/2026) → dùng AI Key";
     }
   }
 
   if (!callRes) {
     if (!hasAiKey || !config) {
       throw new Error(
-        "Chưa có AI API Key hoặc GitHub Token (có quyền models:read) để bật gợi ý Copilot."
+        "Chưa có AI API Key (Gemini / ChatGPT / Groq) để gợi ý code."
       );
     }
     const aiRes = await callProviderJson(
       { ...config, fastMode: true },
       systemPrompt,
       userPrompt,
-      10_000,
-      { preferStrongerModel: false }
+      6_500,
+      {
+        preferStrongerModel: false,
+        plainTextMode: true,
+        maxOutputTokens: 160,
+        signal: params.signal,
+      }
     );
     callRes = { text: aiRes.text, usedModel: aiRes.usedModel };
   }
 
-  let completion = "";
-  try {
-    const parsed = JSON.parse(extractJsonText(callRes.text)) as Record<string, unknown>;
-    if (typeof parsed.completion === "string") {
-      completion = parsed.completion;
-    }
-  } catch {
-    // Fallback: if model returned raw code instead of JSON, strip fences and use it
-    const raw = callRes.text.trim();
-    if (raw && !raw.startsWith("{")) {
-      completion = raw;
+  let completion = callRes.text;
+  // If GitHub Models returned JSON, unwrap it
+  if (completion.trim().startsWith("{") && completion.includes('"completion"')) {
+    try {
+      const parsed = JSON.parse(extractJsonText(completion)) as Record<string, unknown>;
+      if (typeof parsed.completion === "string") completion = parsed.completion;
+    } catch {
+      // keep raw
     }
   }
 
-  // Strip accidental markdown fences if model emitted any
+  // Strip accidental markdown fences & accidental prefix duplication
   completion = completion.replace(/^```[a-zA-Z0-9_-]*\r?\n/, "").replace(/\r?\n```$/, "");
+  // Keep leading newline when completing right after a comment line
+  if (isAtCommentEnd && completion.trim() && !completion.startsWith("\n")) {
+    completion = `\n${completion}`;
+  }
+  completion = stripCompletionOverlap(prefixTrim, completion);
+
+  if (completion.trim()) {
+    setInlineCache(cacheKey, completion, callRes.usedModel);
+  }
 
   return {
     completion,
@@ -2854,7 +2978,7 @@ export async function inlineEditCodeWithAi(
     .filter(Boolean)
     .join("\n\n");
 
-  const engine = params.engine || "auto";
+  const engine = params.engine || "ai";
   const ghToken = (params.githubToken || "").trim();
   const hasAiKey = Boolean(
     config &&
@@ -2863,9 +2987,9 @@ export async function inlineEditCodeWithAi(
   );
 
   let callRes: { text: string; usedModel: string } | null = null;
-  if ((engine === "github" || engine === "auto") && ghToken) {
+  if (ghToken && (engine === "github" || (engine === "auto" && !hasAiKey))) {
     try {
-      callRes = await callGithubModelsJson(ghToken, systemPrompt, userPrompt, 15_000);
+      callRes = await callGithubModelsJson(ghToken, systemPrompt, userPrompt, 12_000);
     } catch (ghErr) {
       if (engine === "github" || !hasAiKey) {
         throw ghErr;
