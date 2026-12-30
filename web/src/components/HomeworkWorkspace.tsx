@@ -1040,23 +1040,38 @@ export function HomeworkWorkspace({
 
         // Merge: existing repo files -> starter files -> AI updated files
         // NEVER let AI overwrite an existing test file (kiem_tra.py / test_*.py) so tests stay 100% genuine!
+        // Match by exact path OR same basename so `bai-04/loc_gia.py` updates `loc_gia.py` in-place instead of creating a duplicate!
         const mergedMap = new Map<string, GithubFileInput>();
         const protectedTestPaths = new Set<string>();
+        const existingByBasename = new Map<string, string>();
+        const getBase = (p: string) =>
+          p.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+
         for (const ef of existingRepoFiles) {
           if (ef.path) {
             mergedMap.set(ef.path, ef);
+            existingByBasename.set(getBase(ef.path), ef.path);
             if (isPythonTestPath(ef.path)) protectedTestPaths.add(ef.path.toLowerCase());
           }
         }
         for (const sf of starterForAi) {
           if (sf.path && !mergedMap.has(sf.path)) {
             mergedMap.set(sf.path, sf);
+            if (!existingByBasename.has(getBase(sf.path))) {
+              existingByBasename.set(getBase(sf.path), sf.path);
+            }
             if (isPythonTestPath(sf.path)) protectedTestPaths.add(sf.path.toLowerCase());
           }
         }
         for (const af of res.files) {
-          if (af.path && !protectedTestPaths.has(af.path.toLowerCase())) {
-            mergedMap.set(af.path, af);
+          if (!af.path) continue;
+          const cleanAfPath = af.path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+          const base = getBase(cleanAfPath);
+          const targetPath = mergedMap.has(cleanAfPath)
+            ? cleanAfPath
+            : existingByBasename.get(base) || cleanAfPath;
+          if (!protectedTestPaths.has(targetPath.toLowerCase()) && !isPythonTestPath(targetPath)) {
+            mergedMap.set(targetPath, { path: targetPath, content: af.content });
           }
         }
         const mergedList = Array.from(mergedMap.values());
@@ -1222,10 +1237,20 @@ export function HomeworkWorkspace({
     const failedList = (pyTestResult.testRuns ?? [])
       .flatMap((r) => r.failedItems.map((it) => `[${r.file}] ${it}`))
       .join("\n");
+    const editablePaths = files
+      .filter((f) => !isPythonTestPath(f.path))
+      .map((f) => f.path);
+    const fullLog = `${pyTestResult.stdout || ""}\n${pyTestResult.stderr || ""}`.trim();
+    // Keep the TAIL of stdout/stderr so actual Tracebacks & AssertionErrors are never truncated!
+    const tailLog = fullLog.length > 3200 ? `...\n${fullLog.slice(-3200)}` : fullLog;
     const fixPrompt = [
-      "Dựa vào file test có sẵn (TUYỆT ĐỐI KHÔNG sửa file test!), hãy sửa code bài làm để PASS 100% các test đang lỗi sau:",
-      failedList ? `Các mục lỗi:\n${failedList}` : "",
-      `Chi tiết log lỗi:\n${(pyTestResult.stdout + "\n" + pyTestResult.stderr).trim().slice(0, 2200)}`,
+      "CHẾ ĐỘ SỬA LỖI TEST TỰ ĐỘNG (TUYỆT ĐỐI KHÔNG sửa file test!):",
+      editablePaths.length > 0
+        ? `CHỈ được xuất và sửa đúng các tên tệp hiện có sau (giữ nguyên chính xác đường dẫn): ${editablePaths.join(", ")}`
+        : "",
+      failedList ? `CÁC TEST CASE ĐANG BỊ LỖI CẦN SỬA ĐỂ PASS 100%:\n${failedList}` : "",
+      `LOG CHẠY TEST THỰC TẾ (stdout/stderr):\n${tailLog}`,
+      "YÊU CẦU: Đọc kỹ từng hàm kiểm tra trong file test chỉ đọc (kiem_tra.py / test_*.py), sửa triệt để cả thuật toán (độ phức tạp O(log n) nếu test giới hạn thời gian) lẫn định dạng in ra từng ký tự.",
     ]
       .filter(Boolean)
       .join("\n\n");

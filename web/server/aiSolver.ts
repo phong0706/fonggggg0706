@@ -2854,16 +2854,12 @@ export async function analyzeTeacherReviewWithAi(
     .filter(Boolean)
     .join("\n");
 
-  // Deep multi-file or long teacher feedback -> escalate to strong model; short review -> fastest model
-  const isDeepReview =
-    params.codeFiles.length >= 2 || params.teacherFeedback.trim().length >= 260;
-
   const callRes = await callProviderJson(
-    { ...config, fastMode: config.fastMode !== false },
+    { ...config, fastMode: true },
     systemPrompt,
     userPrompt,
-    isDeepReview ? 28_000 : 20_000,
-    { preferStrongerModel: isDeepReview }
+    14_000,
+    { preferStrongerModel: config.fastMode === false, maxOutputTokens: 1400 }
   );
 
   let parsed: Record<string, unknown> = {};
