@@ -304,11 +304,12 @@ export function SettingsPanel({
     }
   };
 
-  const handleTestAi = async () => {
+  const handleTestAi = async (overrideConfig?: AiConfig) => {
+    const target = overrideConfig ?? aiConfig;
     setTestingAi(true);
     setAiStatus(null);
     try {
-      const res = await testAiConfigApi(aiConfig);
+      const res = await testAiConfigApi(target);
       if (res.ok) {
         setAiStatus({
           ok: true,
@@ -324,8 +325,9 @@ export function SettingsPanel({
     }
   };
 
-  const handleVerifyGithub = async () => {
-    if (!githubConfig.token.trim()) {
+  const handleVerifyGithub = async (overrideToken?: string) => {
+    const targetToken = (overrideToken ?? githubConfig.token).trim();
+    if (!targetToken) {
       setGhStatus({ ok: false, text: "Hãy dán GitHub Personal Access Token trước." });
       return;
     }
@@ -333,8 +335,8 @@ export function SettingsPanel({
     setGhStatus(null);
     try {
       const [userRes, reposRes] = await Promise.all([
-        verifyGithubTokenApi(githubConfig.token),
-        listGithubReposApi(githubConfig.token),
+        verifyGithubTokenApi(targetToken),
+        listGithubReposApi(targetToken),
       ]);
       if (userRes.ok && userRes.user) {
         const repos = reposRes.ok && reposRes.repos ? reposRes.repos : [];
@@ -662,6 +664,39 @@ export function SettingsPanel({
           </div>
 
           <form className="clean-card-body" onSubmit={(e) => e.preventDefault()} autoComplete="off">
+            <div className="btn-group">
+              <a
+                href="https://github.com/settings/tokens/new?scopes=repo&description=Rikkei-LMS-Studio"
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-xs btn-primary"
+                style={{ textDecoration: "none" }}
+                title="Mở trang tạo GitHub Token đã tick sẵn quyền repo"
+              >
+                <ExternalLink size={12} /> ⚡ Tạo GitHub Token nhanh (1-Click)
+              </a>
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={verifyingGh}
+                onClick={async () => {
+                  try {
+                    const clip = (await navigator.clipboard.readText()).trim();
+                    if (!clip) {
+                      setGhStatus({ ok: false, text: "Clipboard đang trống." });
+                      return;
+                    }
+                    onChangeGithubConfig({ ...githubConfig, token: clip });
+                    await handleVerifyGithub(clip);
+                  } catch {
+                    setGhStatus({ ok: false, text: "Trình duyệt chưa cấp quyền đọc clipboard — hãy dán trực tiếp vào ô bên dưới." });
+                  }
+                }}
+              >
+                <ClipboardPaste size={12} /> Dán & Kết nối ngay
+              </button>
+            </div>
+
             <div className="field">
               <label className="field-label" htmlFor="gh-pat-token">
                 <span>GitHub Personal Access Token</span>
@@ -730,7 +765,7 @@ export function SettingsPanel({
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                onClick={handleVerifyGithub}
+                onClick={() => handleVerifyGithub()}
                 disabled={verifyingGh || !githubConfig.token.trim()}
               >
                 {verifyingGh ? <Loader2 size={13} className="spin" /> : <Github size={13} />}
@@ -792,6 +827,44 @@ export function SettingsPanel({
                 </button>
               ))}
             </div>
+
+            {aiConfig.provider !== "ollama" && (
+              <div className="btn-group">
+                {aiConfig.provider === "gemini" && (
+                  <a
+                    href="https://aistudio.google.com/app/apikey"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-xs btn-primary"
+                    style={{ textDecoration: "none" }}
+                    title="Mở Google AI Studio để tạo Gemini API Key miễn phí"
+                  >
+                    <ExternalLink size={12} /> ⚡ Lấy Gemini API Key (1-Click)
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={testingAi}
+                  onClick={async () => {
+                    try {
+                      const clip = (await navigator.clipboard.readText()).trim();
+                      if (!clip) {
+                        setAiStatus({ ok: false, text: "Clipboard đang trống." });
+                        return;
+                      }
+                      const nextAi = { ...aiConfig, apiKey: clip };
+                      onChangeAiConfig(nextAi);
+                      await handleTestAi(nextAi);
+                    } catch {
+                      setAiStatus({ ok: false, text: "Trình duyệt chưa cấp quyền đọc clipboard — hãy dán trực tiếp vào ô bên dưới." });
+                    }
+                  }}
+                >
+                  <ClipboardPaste size={12} /> Dán & Test AI ngay
+                </button>
+              </div>
+            )}
 
             {aiConfig.provider !== "ollama" && (
               <div className="field">
@@ -885,7 +958,7 @@ export function SettingsPanel({
               <button
                 type="button"
                 className="btn btn-success btn-sm"
-                onClick={handleTestAi}
+                onClick={() => handleTestAi()}
                 disabled={testingAi || !isAiReady}
               >
                 {testingAi ? <Loader2 size={13} className="spin" /> : <Bot size={13} />}
