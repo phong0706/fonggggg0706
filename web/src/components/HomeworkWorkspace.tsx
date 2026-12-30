@@ -108,6 +108,27 @@ function formatDue(iso?: string | null): string | null {
   });
 }
 
+// Instant client-side caches so switching tabs to Bài Tập & GitHub opens in 0ms
+const HW_SCAN_CLIENT_CACHE = new Map<
+  string,
+  { expiresAt: number; sessions: CourseHomeworkSessionSummary[] }
+>();
+const HW_SESSION_CLIENT_CACHE = new Map<
+  string,
+  {
+    expiresAt: number;
+    items: HomeworkItem[];
+    submissions: HomeworkSubmission[];
+    teacherReviews: HomeworkTeacherReview[];
+    sessionTeacherNote: string | null;
+    orderOptions: HomeworkOrderOption[];
+    sessionClosed: boolean;
+    canOrder: boolean;
+    defaultDueAt: string | null;
+  }
+>();
+const HW_CLIENT_CACHE_TTL_MS = 180_000;
+
 export function HomeworkWorkspace({
   config,
   course,
@@ -318,22 +339,58 @@ export function HomeworkWorkspace({
   const [orderingId, setOrderingId] = useState<string | null>(null);
 
   const loadSessionHomework = useCallback(
-    async (sid: string) => {
+    async (sid: string, forceRefresh = false) => {
       setSelectedSessionId(sid);
+      const cached = !forceRefresh ? HW_SESSION_CLIENT_CACHE.get(sid) : null;
+      if (cached && cached.expiresAt > Date.now()) {
+        setItems(cached.items);
+        setSubmissions(cached.submissions);
+        setTeacherReviews(cached.teacherReviews);
+        setSessionTeacherNote(cached.sessionTeacherNote);
+        setOrderOptions(cached.orderOptions);
+        setSessionClosed(cached.sessionClosed);
+        setCanOrder(cached.canOrder);
+        setDefaultDueAt(cached.defaultDueAt);
+        setSelectedHwId((prev) =>
+          prev && cached.items.some((i) => i.id === prev) ? prev : cached.items[0]?.id ?? null
+        );
+        return;
+      }
+
       setLoadingSessionHw(true);
       try {
         const res = await fetchSessionHomeworks(config, sid);
         onTraces(res.traces);
         if (res.ok) {
           const list = res.items ?? [];
+          const subs = res.submissions ?? [];
+          const reviews = res.teacherReviews ?? [];
+          const note = res.sessionResult?.teacherNote ?? null;
+          const opts = res.orderOptions ?? [];
+          const closed = Boolean(res.sessionResult?.closedAt);
+          const orderable = Boolean(res.canOrder);
+          const due = res.defaultDueAt ?? null;
+
+          HW_SESSION_CLIENT_CACHE.set(sid, {
+            expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
+            items: list,
+            submissions: subs,
+            teacherReviews: reviews,
+            sessionTeacherNote: note,
+            orderOptions: opts,
+            sessionClosed: closed,
+            canOrder: orderable,
+            defaultDueAt: due,
+          });
+
           setItems(list);
-          setSubmissions(res.submissions ?? []);
-          setTeacherReviews(res.teacherReviews ?? []);
-          setSessionTeacherNote(res.sessionResult?.teacherNote ?? null);
-          setOrderOptions(res.orderOptions ?? []);
-          setSessionClosed(Boolean(res.sessionResult?.closedAt));
-          setCanOrder(Boolean(res.canOrder));
-          setDefaultDueAt(res.defaultDueAt ?? null);
+          setSubmissions(subs);
+          setTeacherReviews(reviews);
+          setSessionTeacherNote(note);
+          setOrderOptions(opts);
+          setSessionClosed(closed);
+          setCanOrder(orderable);
+          setDefaultDueAt(due);
           setSelectedHwId((prev) =>
             prev && list.some((i) => i.id === prev) ? prev : list[0]?.id ?? null
           );
@@ -349,42 +406,68 @@ export function HomeworkWorkspace({
     [config, onToast, onTraces]
   );
 
-  const handleScanCourse = useCallback(async () => {
-    if (!courseId || !config.accessToken.trim()) return;
-    setScanning(true);
-    try {
-      const res = await scanCourseHomeworks(config, courseId);
-      onTraces(res.traces);
-      if (res.ok && res.sessionsWithHomework) {
-        setHwSessions(res.sessionsWithHomework);
+  const handleScanCourse = useCallback(
+    async (forceRefresh = false) => {
+      if (!courseId || !config.accessToken.trim()) return;
+
+      const cached = !forceRefresh ? HW_SCAN_CLIENT_CACHE.get(courseId) : null;
+      if (cached && cached.expiresAt > Date.now()) {
+        setHwSessions(cached.sessions);
         const preferred =
-          initialSessionId &&
-          res.sessionsWithHomework.some((s) => s.sessionId === initialSessionId)
+          initialSessionId && cached.sessions.some((s) => s.sessionId === initialSessionId)
             ? initialSessionId
-            : res.sessionsWithHomework.find((s) => !s.closed && s.submittedCount < s.totalCount)
+            : cached.sessions.find((s) => !s.closed && s.submittedCount < s.totalCount)
                 ?.sessionId ??
-              res.sessionsWithHomework[0]?.sessionId ??
+              cached.sessions[0]?.sessionId ??
               null;
         if (preferred) {
-          await loadSessionHomework(preferred);
+          await loadSessionHomework(preferred, false);
         }
+        return;
       }
-    } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      setScanning(false);
-    }
-  }, [config, courseId, initialSessionId, loadSessionHomework, onToast, onTraces]);
+
+      setScanning(true);
+      try {
+        const res = await scanCourseHomeworks(config, courseId, forceRefresh);
+        onTraces(res.traces);
+        if (res.ok && res.sessionsWithHomework) {
+          HW_SCAN_CLIENT_CACHE.set(courseId, {
+            expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
+            sessions: res.sessionsWithHomework,
+          });
+          setHwSessions(res.sessionsWithHomework);
+          const preferred =
+            initialSessionId &&
+            res.sessionsWithHomework.some((s) => s.sessionId === initialSessionId)
+              ? initialSessionId
+              : res.sessionsWithHomework.find((s) => !s.closed && s.submittedCount < s.totalCount)
+                  ?.sessionId ??
+                res.sessionsWithHomework[0]?.sessionId ??
+                null;
+          if (preferred && preferred !== initialSessionId) {
+            await loadSessionHomework(preferred, forceRefresh);
+          } else if (preferred && !initialSessionId) {
+            await loadSessionHomework(preferred, forceRefresh);
+          }
+        }
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      } finally {
+        setScanning(false);
+      }
+    },
+    [config, courseId, initialSessionId, loadSessionHomework, onToast, onTraces]
+  );
 
   useEffect(() => {
     if (initialSessionId) {
-      loadSessionHomework(initialSessionId);
+      void loadSessionHomework(initialSessionId, false);
     }
   }, [initialSessionId, loadSessionHomework]);
 
   useEffect(() => {
     if (courseId && config.accessToken.trim()) {
-      handleScanCourse();
+      void handleScanCourse(false);
     }
   }, [courseId, config.accessToken, handleScanCourse]);
 
@@ -760,7 +843,7 @@ export function HomeworkWorkspace({
       onTraces(res.traces);
       if (res.ok) {
         onToast("success", `Nộp bài "${selectedHw.title}" lên Rikkei LMS thành công! ✓`);
-        await loadSessionHomework(selectedSessionId);
+        await loadSessionHomework(selectedSessionId, true);
       } else {
         onToast("error", res.error || "Nộp bài lên LMS thất bại.");
       }
@@ -779,7 +862,7 @@ export function HomeworkWorkspace({
       onTraces(res.traces);
       if (res.ok) {
         onToast("success", "Đã bốc thêm bài tập thành công!");
-        await loadSessionHomework(selectedSessionId);
+        await loadSessionHomework(selectedSessionId, true);
       } else {
         onToast("error", res.error || "Không bốc được bài tập.");
       }
@@ -842,7 +925,7 @@ export function HomeworkWorkspace({
           <button
             type="button"
             className="btn btn-xs"
-            onClick={handleScanCourse}
+            onClick={() => handleScanCourse(true)}
             disabled={scanning}
           >
             {scanning ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}

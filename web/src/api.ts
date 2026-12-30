@@ -1000,14 +1000,20 @@ export async function aiSolveSubmitClassQuiz(
 // Homework & GitHub PAT API Helpers
 // ----------------------------------------------------------------------------
 
-export async function scanCourseHomeworks(config: ConnectionConfig, courseId: string) {
+export async function scanCourseHomeworks(
+  config: ConnectionConfig,
+  courseId: string,
+  forceRefresh = false
+) {
+  const qs = forceRefresh ? "?refresh=1" : "";
   return fetchJson<{
     ok: boolean;
     courseId?: string;
     sessionsWithHomework?: CourseHomeworkSessionSummary[];
+    cached?: boolean;
     error?: string;
     traces?: ApiTraceEntry[];
-  }>(`/api/lms/courses/${encodeURIComponent(courseId)}/homeworks-scan`, {
+  }>(`/api/lms/courses/${encodeURIComponent(courseId)}/homeworks-scan${qs}`, {
     headers: buildAuthHeaders(config),
   });
 }

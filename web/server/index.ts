@@ -3205,11 +3205,26 @@ app.get("/api/lms/search", async (req: Request, res: Response) => {
   });
 });
 
+const homeworkScanCache = new Map<
+  string,
+  { expiresAt: number; payload: { ok: true; courseId: string; sessionsWithHomework: unknown[] } }
+>();
+const HOMEWORK_SCAN_CACHE_TTL_MS = 120_000;
+
 app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: Response) => {
   const courseId = String(req.params.courseId);
-  const client = createLmsClient(req, { delayMs: 40, maxRequests: 500 });
+  const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+  const client = createLmsClient(req, { delayMs: 10, maxRequests: 500 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const rawAuthToken = String(req.headers["x-lms-access-token"] || "").slice(-24);
+  const cacheKey = `${courseId}:${rawAuthToken}`;
+  const cached = !forceRefresh ? homeworkScanCache.get(cacheKey) : null;
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ ...cached.payload, cached: true, traces: [] });
     return;
   }
 
@@ -3237,7 +3252,7 @@ app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: R
     sessionsList: slCall.ok ? slCall.data : undefined,
   });
 
-  // Scan unlocked sessions (and practice sessions) in concurrent batches of 5
+  // Scan unlocked sessions in concurrent batches of 10 for fast initial load
   const candidateSessions = sessions.filter((s) => !s.locked);
   const results: Array<{
     sessionId: string;
@@ -3252,7 +3267,7 @@ app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: R
     sessionResultStatus: string | null;
   }> = [];
 
-  const BATCH = 5;
+  const BATCH = 10;
   for (let i = 0; i < candidateSessions.length; i += BATCH) {
     const slice = candidateSessions.slice(i, i + BATCH);
     const batchRes = await Promise.all(
@@ -3296,10 +3311,18 @@ app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: R
 
   results.sort((a, b) => b.position - a.position);
 
-  res.json({
-    ok: true,
+  const responsePayload = {
+    ok: true as const,
     courseId,
     sessionsWithHomework: results,
+  };
+  homeworkScanCache.set(cacheKey, {
+    expiresAt: Date.now() + HOMEWORK_SCAN_CACHE_TTL_MS,
+    payload: responsePayload,
+  });
+
+  res.json({
+    ...responsePayload,
     traces: [pdCall.trace, slCall.trace],
   });
 });
