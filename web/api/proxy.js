@@ -8,8 +8,9 @@ export const config = {
 
 /**
  * Vercel Serverless Same-Origin Proxy -> Backend (Render / Railway / Fly.io)
- * Keeps browser requests on the same Vercel origin (zero CORS issues, works smoothly on mobile).
- * Set BACKEND_URL in Vercel Project Settings -> Environment Variables (e.g. https://your-backend.onrender.com).
+ * Works 100% reliably on Vite + Vercel Functions via rewrite:
+ *   /api/(.*) -> /api/proxy?__path=$1
+ * Set BACKEND_URL in Vercel Project Settings -> Environment Variables.
  */
 export default async function handler(req, res) {
   const backendBase = (process.env.BACKEND_URL || "").trim().replace(/\/+$/, "");
@@ -17,15 +18,21 @@ export default async function handler(req, res) {
     res.status(500).json({
       ok: false,
       error:
-        "Thiếu biến môi trường BACKEND_URL trên Vercel (ví dụ: https://rikkei-lms-api.onrender.com).",
+        "Thiếu biến môi trường BACKEND_URL trên Vercel (ví dụ: https://rikkei-lms-backend.onrender.com).",
     });
     return;
   }
 
-  const incomingUrl = req.url || "/api/health";
-  const targetUrl = `${backendBase}${incomingUrl.startsWith("/") ? incomingUrl : `/${incomingUrl}`}`;
+  // Reconstruct exact upstream path + query params cleanly
+  const parsed = new URL(req.url || "/api/proxy", "http://localhost");
+  const rawSubPath = parsed.searchParams.get("__path") || "";
+  parsed.searchParams.delete("__path");
 
-  // Forward safe headers (including custom X-LMS-* & X-GitHub-Token)
+  const normalizedSubPath = rawSubPath.replace(/^\/+/, "");
+  const queryString = parsed.searchParams.toString();
+  const targetUrl = `${backendBase}/api/${normalizedSubPath}${queryString ? `?${queryString}` : ""}`;
+
+  // Forward safe headers only (strip hop-by-hop and client IP headers)
   const forwardHeaders = {};
   for (const [key, value] of Object.entries(req.headers || {})) {
     if (value === undefined) continue;
@@ -80,7 +87,6 @@ export default async function handler(req, res) {
       return;
     }
 
-    // Stream response directly (supports JSON & NDJSON streams cleanly)
     const nodeStream = Readable.fromWeb(upstream.body);
     nodeStream.pipe(res);
   } catch (err) {
