@@ -23,6 +23,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  benchmarkCerebrasModelsApi,
   benchmarkGeminiModelsApi,
   benchmarkGroqModelsApi,
   benchmarkGrokModelsApi,
@@ -60,6 +61,11 @@ interface SettingsPanelProps {
   aiConfig: AiConfig;
   onChangeAiConfig: (next: AiConfig) => void;
   isAiReady: boolean;
+  defaultAiStatus?: {
+    available: boolean;
+    provider: string;
+    model: string;
+  };
   githubConfig: GithubConfig;
   onChangeGithubConfig: (next: GithubConfig) => void;
   githubUser: GithubUserInfo | null;
@@ -68,7 +74,7 @@ interface SettingsPanelProps {
   onOpenGuide?: () => void;
 }
 
-type AiSlotId = "gemini" | "groq" | "openai" | "grok" | "ollama";
+type AiSlotId = "gemini" | "groq" | "cerebras" | "openai" | "grok" | "ollama";
 
 interface AiSlotData {
   apiKey: string;
@@ -133,6 +139,26 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     getKeyUrl: "https://console.groq.com/keys",
     getKeyLabel: "Lấy Groq Key",
     note: "Gợi ý nhanh ~150-250ms: GPT-OSS-20B (~1000 tok/s) / Qwen3.8-27B (TTFT ~0.15s) · bài khó tự nâng GPT-OSS-120B (Streaming + Keep-Alive).",
+  },
+  {
+    id: "cerebras",
+    provider: "openai",
+    label: "Cerebras AI",
+    badge: "3000 tok/s · Free",
+    badgeCls: "badge-warning",
+    placeholder: "csk-...",
+    defaultBaseUrl: "https://api.cerebras.ai/v1",
+    defaultModel: "auto-fastest",
+    presets: [
+      "auto-fastest",
+      "llama3.1-8b",
+      "qwen-3.8-27b",
+      "gpt-oss-120b",
+      "inkling-2-small",
+    ],
+    getKeyUrl: "https://cloud.cerebras.ai/",
+    getKeyLabel: "Lấy Cerebras Key",
+    note: "Siêu tốc Wafer-Scale (~1.850–3.000 tok/s): Llama3.1-8B / Qwen-3.8-27B cho gợi ý nhanh & debug · GPT-OSS-120B (~3.000 tok/s) cho giải thuật/sửa test khó.",
   },
   {
     id: "openai",
@@ -200,6 +226,7 @@ function detectSlotFromAiConfig(cfg: AiConfig): AiSlotId {
   const key = (cfg.apiKey || "").trim();
   const base = (cfg.baseUrl || "").toLowerCase();
   if (key.startsWith("gsk_") || base.includes("api.groq.com")) return "groq";
+  if (key.startsWith("csk-") || base.includes("api.cerebras.ai")) return "cerebras";
   if (key.startsWith("xai-") || base.includes("api.x.ai")) return "grok";
   return "openai";
 }
@@ -214,6 +241,11 @@ function loadAiSlots(current: AiConfig): Record<AiSlotId, AiSlotData> {
     groq: {
       apiKey: "",
       baseUrl: "https://api.groq.com/openai/v1",
+      model: "auto-fastest",
+    },
+    cerebras: {
+      apiKey: "",
+      baseUrl: "https://api.cerebras.ai/v1",
       model: "auto-fastest",
     },
     openai: {
@@ -281,6 +313,7 @@ export function SettingsPanel({
   aiConfig,
   onChangeAiConfig,
   isAiReady,
+  defaultAiStatus,
   githubConfig,
   onChangeGithubConfig,
   githubUser,
@@ -1096,7 +1129,9 @@ export function SettingsPanel({
                 <Sparkles size={11} />
                 {armedPoolNames.length > 1
                   ? `${armedPoolNames.length} AI sẵn sàng`
-                  : activeSlotMeta.label.split(" ")[0]}
+                  : armedPoolNames.length === 1
+                    ? activeSlotMeta.label.split(" ")[0]
+                    : "AI Mặc định"}
               </span>
             ) : (
               <span className="badge badge-warning">Chưa có key</span>
@@ -1104,8 +1139,59 @@ export function SettingsPanel({
           </div>
 
           <form className="clean-card-body" onSubmit={(e) => e.preventDefault()} autoComplete="off">
-            {/* Compact Failover Pool Status */}
-            {armedPoolNames.length >= 2 && (
+            {/* Cloudflare Default Priority + Auto-Fallback Chain Status */}
+            {defaultAiStatus?.available && (
+              <div
+                style={{
+                  padding: "7px 10px",
+                  borderRadius: 8,
+                  background:
+                    aiConfig.preferDefaultAi === true || armedPoolNames.length === 0
+                      ? "rgba(56, 189, 248, 0.12)"
+                      : "rgba(15, 23, 42, 0.6)",
+                  border:
+                    aiConfig.preferDefaultAi === true || armedPoolNames.length === 0
+                      ? "1px solid rgba(56, 189, 248, 0.45)"
+                      : "1px solid rgba(148, 163, 184, 0.25)",
+                  fontSize: 11.5,
+                  color: "#bae6fd",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flex: 1 }}>
+                  <Sparkles size={12} style={{ color: "#38bdf8", flexShrink: 0 }} />
+                  <span>
+                    {aiConfig.preferDefaultAi === true || armedPoolNames.length === 0 ? (
+                      <>
+                        <b>Ưu tiên mặc định:</b> Cloudflare (<code>{defaultAiStatus.model}</code>)
+                        {armedPoolNames.length > 0 ? ` → Fallback: ${armedPoolNames.join(" → ")}` : ""}
+                      </>
+                    ) : (
+                      <>
+                        <b>Đang ưu tiên key cá nhân:</b> {armedPoolNames.join(" → ")}
+                      </>
+                    )}
+                  </span>
+                </span>
+                {aiConfig.preferDefaultAi !== true && armedPoolNames.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-primary"
+                    onClick={() =>
+                      onChangeAiConfig({ ...aiConfig, preferDefaultAi: true })
+                    }
+                  >
+                    Dùng mặc định
+                  </button>
+                )}
+              </div>
+            )}
+
+            {!defaultAiStatus?.available && armedPoolNames.length >= 2 && (
               <div
                 style={{
                   padding: "6px 10px",
@@ -1140,11 +1226,13 @@ export function SettingsPanel({
                     ? "Gemini"
                     : slot.id === "groq"
                       ? "Groq ~0.2s"
-                      : slot.id === "openai"
-                        ? "ChatGPT"
-                        : slot.id === "grok"
-                          ? "Grok"
-                          : "Ollama";
+                      : slot.id === "cerebras"
+                        ? "Cerebras ⚡"
+                        : slot.id === "openai"
+                          ? "ChatGPT"
+                          : slot.id === "grok"
+                            ? "Grok"
+                            : "Ollama";
                 return (
                   <button
                     key={slot.id}
@@ -1215,7 +1303,7 @@ export function SettingsPanel({
                         {slot.badge}
                       </span>
                     </div>
-                    {isActive ? (
+                    {isActive && aiConfig.preferDefaultAi !== true ? (
                       <span className="badge badge-success" style={{ fontSize: 10.5 }}>
                         ✓ Đang ưu tiên chính
                       </span>
@@ -1223,7 +1311,10 @@ export function SettingsPanel({
                       <button
                         type="button"
                         className="btn btn-xs btn-primary"
-                        onClick={() => activateSlot(slot.id)}
+                        onClick={() => {
+                          const next = activateSlot(slot.id);
+                          onChangeAiConfig({ ...next, preferDefaultAi: false });
+                        }}
                       >
                         Đặt làm AI chính
                       </button>
@@ -1313,7 +1404,10 @@ export function SettingsPanel({
                       {testingAi ? <Loader2 size={11} className="spin" /> : <Bot size={11} />}
                       Test kết nối
                     </button>
-                    {(slot.id === "gemini" || slot.id === "groq" || slot.id === "grok") && (
+                    {(slot.id === "gemini" ||
+                      slot.id === "groq" ||
+                      slot.id === "cerebras" ||
+                      slot.id === "grok") && (
                       <button
                         type="button"
                         className="btn btn-xs btn-primary"
@@ -1333,10 +1427,15 @@ export function SettingsPanel({
                                       apiKey: data.apiKey,
                                       baseUrl: data.baseUrl,
                                     })
-                                  : await benchmarkGrokModelsApi({
-                                      apiKey: data.apiKey,
-                                      baseUrl: data.baseUrl,
-                                    });
+                                  : slot.id === "cerebras"
+                                    ? await benchmarkCerebrasModelsApi({
+                                        apiKey: data.apiKey,
+                                        baseUrl: data.baseUrl,
+                                      })
+                                    : await benchmarkGrokModelsApi({
+                                        apiKey: data.apiKey,
+                                        baseUrl: data.baseUrl,
+                                      });
                             setSlotBenchResults((prev) => ({
                               ...prev,
                               [slot.id]: res.results || [],
@@ -1375,12 +1474,17 @@ export function SettingsPanel({
                           ? "Đang đo TTFT..."
                           : slot.id === "groq"
                             ? "Test tốc độ Groq (TTFT)"
-                            : "Test tốc độ 6 model"}
+                            : slot.id === "cerebras"
+                              ? "Test tốc độ Cerebras (TTFT)"
+                              : "Test tốc độ 6 model"}
                       </button>
                     )}
                   </div>
 
-                  {(slot.id === "gemini" || slot.id === "groq" || slot.id === "grok") &&
+                  {(slot.id === "gemini" ||
+                    slot.id === "groq" ||
+                    slot.id === "cerebras" ||
+                    slot.id === "grok") &&
                     (slotBenchResults[slot.id]?.length ?? 0) > 0 && (
                       <div
                         style={{

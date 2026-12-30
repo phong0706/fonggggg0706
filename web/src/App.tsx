@@ -27,11 +27,14 @@ import {
   listGithubReposApi,
   loadEnvTokens,
   refreshAuthToken,
+  fetchDefaultAiStatusApi,
   runFlashcardAction,
   runSilentAiQuizAction,
   saveEnvTokens,
   sendPresenceHeartbeat,
   sendPresenceLeave,
+  setActiveAiProviderListener,
+  setDefaultAiLimitListener,
   setTokenRefreshListener,
   streamCourseAutoSync,
   streamCourseFlashcardsSync,
@@ -97,6 +100,7 @@ const DEFAULT_AI_CONFIG: AiConfig = {
   autoSubmitInModal: false,
   fastMode: true,
   autoFallback: true,
+  preferDefaultAi: true,
 };
 
 const DEFAULT_GITHUB_CONFIG: GithubConfig = {
@@ -250,10 +254,63 @@ export default function App() {
     readStorage(STORAGE_KEYS.courseSync, DEFAULT_COURSE_SYNC_CONFIG)
   );
 
-  const isAiReady =
+  const [defaultAiStatus, setDefaultAiStatus] = useState<{
+    available: boolean;
+    provider: string;
+    model: string;
+  }>({
+    available: false,
+    provider: "Cloudflare Workers AI",
+    model: "@cf/qwen/qwen3-30b-a3b-fp8",
+  });
+  const [defaultAiLimitAlert, setDefaultAiLimitAlert] = useState<string | null>(null);
+  const [lastAiProviderLabel, setLastAiProviderLabel] = useState<string | null>(null);
+
+  const hasPersonalAiKey =
     aiConfig.provider === "ollama"
       ? Boolean(aiConfig.baseUrl.trim() && aiConfig.model.trim())
-      : Boolean(aiConfig.apiKey.trim() && aiConfig.model.trim());
+      : Boolean(aiConfig.apiKey.trim() && aiConfig.model.trim()) ||
+      Boolean(aiConfig.fallbackProviders?.some((fb) => fb.apiKey?.trim()));
+
+  const isAiReady = hasPersonalAiKey || defaultAiStatus.available;
+
+  useEffect(() => {
+    let alive = true;
+    fetchDefaultAiStatusApi()
+      .then((res) => {
+        if (!alive || !res?.ok) return;
+        setDefaultAiStatus({
+          available: Boolean(res.available),
+          provider: res.provider || "Cloudflare Workers AI",
+          model: res.model || "@cf/qwen/qwen3-30b-a3b-fp8",
+        });
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setDefaultAiLimitListener((msg) => {
+      setDefaultAiLimitAlert(msg);
+    });
+    setActiveAiProviderListener((label) => {
+      setLastAiProviderLabel(label);
+    });
+    return () => {
+      setDefaultAiLimitListener(null);
+      setActiveAiProviderListener(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (hasPersonalAiKey && defaultAiLimitAlert) {
+      setDefaultAiLimitAlert(null);
+    }
+  }, [hasPersonalAiKey, defaultAiLimitAlert]);
 
   const [envStatus, setEnvStatus] = useState<ApiEnvStatus | null>(null);
   const [profile, setProfile] = useState<StudentProfile | null>(() => {
@@ -537,7 +594,7 @@ export default function App() {
       .then((res) => {
         if (res.ok) setEnvStatus(res.envStatus);
       })
-      .catch(() => {});
+      .catch(() => { });
 
     if (githubConfig.token.trim()) {
       Promise.all([
@@ -548,7 +605,7 @@ export default function App() {
           if (uRes.ok && uRes.user) setGithubUser(uRes.user);
           if (rRes.ok && rRes.repos) setGithubRepos(rRes.repos);
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -773,7 +830,7 @@ export default function App() {
         .then((res) => {
           if (!closed && res.ok) applyStats(res);
         })
-        .catch(() => {});
+        .catch(() => { });
     };
 
     const connectStream = () => {
@@ -914,28 +971,28 @@ export default function App() {
               const mergedLessons: NormalizedLesson[] =
                 loadedLessons.length > 0
                   ? loadedLessons.map((inc) => {
-                      const prevL = existingById.get(inc.id);
-                      if (!prevL) return inc;
-                      return {
-                        ...inc,
-                        status: prevL.status ?? inc.status,
-                        locked: prevL.locked,
-                        completed: prevL.completed || inc.completed,
-                        durationTime:
-                          inc.durationTime && inc.durationTime > 0
-                            ? inc.durationTime
-                            : prevL.durationTime,
-                        hasVideo: prevL.hasVideo || inc.hasVideo,
-                        hasReading: prevL.hasReading || inc.hasReading,
-                        hasQuiz: prevL.hasQuiz || inc.hasQuiz,
-                        quizId: inc.quizId ?? prevL.quizId,
-                        videoCompleted: prevL.videoCompleted ?? inc.videoCompleted,
-                        readingCompleted: prevL.readingCompleted ?? inc.readingCompleted,
-                        quizCompleted: prevL.quizCompleted ?? inc.quizCompleted,
-                        quizLockedUntil: prevL.quizLockedUntil ?? inc.quizLockedUntil,
-                        flashcardDeckId: inc.flashcardDeckId ?? prevL.flashcardDeckId,
-                      };
-                    })
+                    const prevL = existingById.get(inc.id);
+                    if (!prevL) return inc;
+                    return {
+                      ...inc,
+                      status: prevL.status ?? inc.status,
+                      locked: prevL.locked,
+                      completed: prevL.completed || inc.completed,
+                      durationTime:
+                        inc.durationTime && inc.durationTime > 0
+                          ? inc.durationTime
+                          : prevL.durationTime,
+                      hasVideo: prevL.hasVideo || inc.hasVideo,
+                      hasReading: prevL.hasReading || inc.hasReading,
+                      hasQuiz: prevL.hasQuiz || inc.hasQuiz,
+                      quizId: inc.quizId ?? prevL.quizId,
+                      videoCompleted: prevL.videoCompleted ?? inc.videoCompleted,
+                      readingCompleted: prevL.readingCompleted ?? inc.readingCompleted,
+                      quizCompleted: prevL.quizCompleted ?? inc.quizCompleted,
+                      quizLockedUntil: prevL.quizLockedUntil ?? inc.quizLockedUntil,
+                      flashcardDeckId: inc.flashcardDeckId ?? prevL.flashcardDeckId,
+                    };
+                  })
                   : s.lessons;
               return {
                 ...s,
@@ -1007,10 +1064,10 @@ export default function App() {
           prev.map((s) =>
             s.id === session.id
               ? {
-                  ...s,
-                  flashcardKnownCount: res.knownAfter ?? s.flashcardCardCount,
-                  flashcardCardCount: res.totalCount ?? s.flashcardCardCount,
-                }
+                ...s,
+                flashcardKnownCount: res.knownAfter ?? s.flashcardCardCount,
+                flashcardCardCount: res.totalCount ?? s.flashcardCardCount,
+              }
               : s
           )
         );
@@ -1039,10 +1096,10 @@ export default function App() {
               prev.map((s) =>
                 s.id === ev.sessionId
                   ? {
-                      ...s,
-                      flashcardKnownCount: ev.knownAfter ?? s.flashcardCardCount,
-                      flashcardCardCount: ev.totalCount ?? s.flashcardCardCount,
-                    }
+                    ...s,
+                    flashcardKnownCount: ev.knownAfter ?? s.flashcardCardCount,
+                    flashcardCardCount: ev.totalCount ?? s.flashcardCardCount,
+                  }
                   : s
               )
             );
@@ -1543,8 +1600,21 @@ export default function App() {
             </span>
           )}
           {isAiReady && (
-            <span className="badge badge-accent topbar-hide-xl" title={`AI: ${aiConfig.provider}/${aiConfig.model}`}>
-              <Bot size={11} /> AI Ready
+            <span
+              className="badge badge-accent topbar-hide-xl"
+              title={
+                lastAiProviderLabel
+                  ? `Request gần nhất chạy bằng: ${lastAiProviderLabel}`
+                  : aiConfig.preferDefaultAi === true || !hasPersonalAiKey
+                    ? `AI mặc định: ${defaultAiStatus.provider} (${defaultAiStatus.model})`
+                    : `AI cá nhân: ${aiConfig.provider}/${aiConfig.model}`
+              }
+            >
+              <Bot size={11} />{" "}
+              {lastAiProviderLabel ||
+                (aiConfig.preferDefaultAi === true || !hasPersonalAiKey
+                  ? "Cloudflare (Mặc định)"
+                  : "AI Ready")}
             </span>
           )}
           {profile ? (
@@ -1565,6 +1635,58 @@ export default function App() {
           )}
         </div>
       </header>
+
+      {defaultAiLimitAlert && (
+        <div
+          style={{
+            position: "fixed",
+            top: 64,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 9800,
+            maxWidth: 640,
+            width: "calc(100vw - 24px)",
+            padding: "12px 14px",
+            borderRadius: 12,
+            border: "1px solid rgba(251, 146, 60, 0.65)",
+            background: "linear-gradient(135deg, rgba(30, 20, 15, 0.97), rgba(15, 23, 42, 0.97))",
+            boxShadow: "0 16px 40px rgba(0, 0, 0, 0.65)",
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+            color: "#fed7aa",
+            fontSize: 13,
+            lineHeight: 1.45,
+          }}
+          role="alert"
+        >
+          <span style={{ flex: 1, minWidth: 240 }}>
+            <strong>⚠ AI mặc định tạm hết lượt / quá tải:</strong> {defaultAiLimitAlert}
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-xs btn-primary"
+              onClick={() => {
+                setDefaultAiLimitAlert(null);
+                setActiveTab("settings");
+              }}
+            >
+              <Settings size={12} /> Mở Cài đặt AI
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              style={{ padding: 4 }}
+              onClick={() => setDefaultAiLimitAlert(null)}
+              aria-label="Đóng thông báo"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div
@@ -1738,6 +1860,7 @@ export default function App() {
               aiConfig={aiConfig}
               onChangeAiConfig={setAiConfig}
               isAiReady={isAiReady}
+              defaultAiStatus={defaultAiStatus}
               githubConfig={githubConfig}
               onChangeGithubConfig={setGithubConfig}
               githubUser={githubUser}

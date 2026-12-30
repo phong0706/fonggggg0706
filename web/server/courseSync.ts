@@ -15,6 +15,7 @@ import {
 } from "./normalizer.ts";
 import {
   extractReadingPlainText,
+  hasServerDefaultAi,
   solveQuizWithAi,
   solveReadingQuestionsWithAi,
   type AiConfig,
@@ -259,7 +260,7 @@ function isAiConfigReady(aiConfig: AiConfig | null): aiConfig is AiConfig {
   if (aiConfig.provider === "ollama") {
     return Boolean(aiConfig.baseUrl?.trim() && aiConfig.model?.trim());
   }
-  return Boolean(aiConfig.apiKey?.trim());
+  return Boolean(aiConfig.apiKey?.trim()) || hasServerDefaultAi();
 }
 
 export type TranslateLessonAction = "needs_open" | "needs_reading" | "skip_cleanly" | "fatal";

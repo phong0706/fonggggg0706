@@ -13,6 +13,202 @@ export const config = {
 
 const WARM_COOLDOWN = new Map(); // persists across warm Vercel Serverless invocations
 
+// Default backend-only AI Provider: Cloudflare Workers AI via AI Gateway
+// API token MUST ONLY live in server env (`process.env.CF_API_TOKEN`) — NEVER sent to browser!
+const CF_DEFAULT_GATEWAY_URL = (
+  process.env.CF_AI_GATEWAY_URL ||
+  "https://gateway.ai.cloudflare.com/v1/10f96495917fac5da3c11eedbfb26fab/my-ai/workers-ai/v1/chat/completions"
+).trim();
+const CF_DEFAULT_MODEL = (
+  process.env.CF_AI_MODEL || "@cf/qwen/qwen3-30b-a3b-fp8"
+).trim();
+const CF_DEFAULT_TIMEOUT_MS = 30_000;
+const CF_FIRST_TOKEN_TIMEOUT_MS = 10_000;
+const DEFAULT_AI_LIMIT_MSG =
+  "AI mặc định và các cấu hình dự phòng hiện tại đều đang quá tải, hết hạn mức hoặc quá thời gian (30s). Vui lòng vào Cài đặt AI để bổ sung API Key khác.";
+
+function getCloudflareApiToken() {
+  return String(process.env.CF_API_TOKEN || "").trim();
+}
+
+/**
+ * Calls Cloudflare Workers AI via AI Gateway with:
+ * - SSE streaming (`stream: true`) for fastest TTFT
+ * - 10s first-token timeout (fast failover if endpoint stalls) + 30s total timeout
+ * - Deterministic `temperature: 0` & stable prompts for high AI Gateway cache-hit rate
+ * - Zero pre-ping / extra roundtrips; reuses keep-alive HTTP pool
+ */
+async function callCloudflareDefaultAi(systemPrompt, userPrompt, opts = {}) {
+  const token = getCloudflareApiToken();
+  if (!token) {
+    const err = new Error(DEFAULT_AI_LIMIT_MSG);
+    err.defaultAiUnavailable = true;
+    err.httpStatus = 503;
+    throw err;
+  }
+  const maxTokens = opts.maxTokens || 1536;
+  const isJson = Boolean(opts.isJson);
+  const startedAt = Date.now();
+  let ttftMs = 0;
+  let cacheHit = false;
+  const controller = new AbortController();
+  const totalTimer = setTimeout(() => controller.abort(new Error("timeout_30s")), CF_DEFAULT_TIMEOUT_MS);
+  let firstTokenTimer = setTimeout(
+    () => controller.abort(new Error("first_token_timeout_10s")),
+    CF_FIRST_TOKEN_TIMEOUT_MS
+  );
+
+  try {
+    const r = await fetch(CF_DEFAULT_GATEWAY_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        Connection: "keep-alive",
+      },
+      body: JSON.stringify({
+        model: CF_DEFAULT_MODEL,
+        temperature: 0,
+        max_tokens: maxTokens,
+        stream: true,
+        ...(isJson ? { response_format: { type: "json_object" } } : {}),
+        messages: [
+          ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
+          { role: "user", content: userPrompt },
+        ],
+      }),
+      signal: controller.signal,
+    });
+
+    cacheHit =
+      String(r.headers.get("cf-aig-cache-status") || r.headers.get("cf-cache-status") || "")
+        .toUpperCase() === "HIT";
+
+    if (!r.ok) {
+      clearTimeout(firstTokenTimer);
+      clearTimeout(totalTimer);
+      const d = await r.json().catch(() => null);
+      const rawMsg = String(d?.error?.message || d?.errors?.[0]?.message || d?.message || `HTTP ${r.status}`);
+      const isLimitOrServer =
+        r.status === 429 ||
+        r.status >= 500 ||
+        /rate|limit|quota|neuron|exceeded|too many|capacity|overload|timeout/i.test(rawMsg);
+      const err = new Error(isLimitOrServer ? DEFAULT_AI_LIMIT_MSG : rawMsg);
+      err.defaultAiUnavailable = true;
+      err.httpStatus = r.status === 429 ? 429 : 503;
+      throw err;
+    }
+
+    let text = "";
+    const contentType = String(r.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("text/event-stream") && r.body) {
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let gotFirstToken = false;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!gotFirstToken && value && value.length > 0) {
+          gotFirstToken = true;
+          ttftMs = Date.now() - startedAt;
+          clearTimeout(firstTokenTimer);
+        }
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const ln of lines) {
+          const trimmed = ln.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const j = JSON.parse(payload);
+            const delta = j?.choices?.[0]?.delta?.content ?? j?.response;
+            if (typeof delta === "string") text += delta;
+          } catch {
+            // ignore partial JSON chunk
+          }
+        }
+      }
+    } else {
+      ttftMs = Date.now() - startedAt;
+      clearTimeout(firstTokenTimer);
+      const d = await r.json().catch(() => null);
+      text = String(d?.choices?.[0]?.message?.content || d?.result?.response || "");
+    }
+
+    clearTimeout(firstTokenTimer);
+    clearTimeout(totalTimer);
+    const totalMs = Date.now() - startedAt;
+    if (!ttftMs) ttftMs = totalMs;
+    text = text.trim();
+    if (!text) {
+      const err = new Error(DEFAULT_AI_LIMIT_MSG);
+      err.defaultAiUnavailable = true;
+      err.httpStatus = 503;
+      throw err;
+    }
+    const telemetry = {
+      provider_used: "Cloudflare",
+      model: CF_DEFAULT_MODEL,
+      ttft_ms: ttftMs,
+      total_ms: totalMs,
+      cache_hit: cacheHit,
+    };
+    console.info("[ai-telemetry]", JSON.stringify(telemetry));
+    return {
+      text,
+      usedModel: `Cloudflare (Mặc định) · ${CF_DEFAULT_MODEL}`,
+      providerLabel: "Cloudflare",
+      telemetry,
+    };
+  } catch (err) {
+    clearTimeout(firstTokenTimer);
+    clearTimeout(totalTimer);
+    if (err && err.defaultAiUnavailable) throw err;
+    const wrapped = new Error(DEFAULT_AI_LIMIT_MSG);
+    wrapped.defaultAiUnavailable = true;
+    wrapped.httpStatus = 503;
+    throw wrapped;
+  }
+}
+
+function shouldTryCloudflareFirst(aiConfig) {
+  if (!getCloudflareApiToken()) return false;
+  if (!aiConfig) return true;
+  if (aiConfig.preferDefaultAi === true) return true;
+  if (aiConfig.preferDefaultAi === false) return false;
+  // Default for new users (unset): try Cloudflare first when no personal key is saved
+  const hasPersonal =
+    aiConfig.provider === "ollama" ||
+    Boolean(String(aiConfig.apiKey || "").trim()) ||
+    (Array.isArray(aiConfig.fallbackProviders) &&
+      aiConfig.fallbackProviders.some((fb) => fb && String(fb.apiKey || "").trim()));
+  return !hasPersonal;
+}
+
+function formatFallbackProviderLabel(cand) {
+  const key = String(cand?.apiKey || "").trim();
+  const base = String(cand?.baseUrl || "").toLowerCase();
+  if (key.startsWith("gsk_") || base.includes("api.groq.com")) return "Groq";
+  if (key.startsWith("csk-") || base.includes("api.cerebras.ai")) return "Cerebras";
+  if (key.startsWith("xai-") || base.includes("api.x.ai")) return "Grok";
+  if (cand?.provider === "gemini" || key.startsWith("AIza")) return "Gemini";
+  return "OpenAI";
+}
+
+function sendDefaultAiLimitError(res, err) {
+  const status = err && typeof err.httpStatus === "number" ? err.httpStatus : 503;
+  res.setHeader("Cache-Control", "no-store, private");
+  res.status(status).json({
+    ok: false,
+    defaultAiUnavailable: true,
+    code: "DEFAULT_AI_LIMIT",
+    error: (err && err.message) || DEFAULT_AI_LIMIT_MSG,
+  });
+}
+
 function isCooling(key) {
   const until = WARM_COOLDOWN.get(key) || 0;
   return until > Date.now();
@@ -235,6 +431,11 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
     models = isAuto || /^gpt-4|^gemini-/i.test(reqModel)
       ? ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]
       : [reqModel, "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
+  } else if (apiKey.startsWith("csk-") || baseUrl.includes("api.cerebras.ai")) {
+    if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
+    models = isAuto || /^gpt-4|^gemini-/i.test(reqModel)
+      ? ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"]
+      : [reqModel, "llama3.1-8b", "qwen-3.8-27b"];
   } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
     if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
     models = pickGrokFastModels(reqModel).slice(0, 3);
@@ -329,16 +530,11 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
   const prioritized = [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))];
   const candidates = filterReadyCandidates(prioritized);
 
-  if (candidates.length === 0) {
-    res.status(400).json({ ok: false, error: "Chưa có AI API Key (Gemini / Groq / ChatGPT / Grok)." });
-    return;
-  }
-
   const errors = [];
-  let lastValidEmptyResult = null;
-  for (const cand of candidates) {
+  const cfFirst = shouldTryCloudflareFirst(aiConfig);
+  if (cfFirst) {
     try {
-      const out = await callDirectAiForCompletion(cand, systemPrompt, userPrompt);
+      const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, { maxTokens: 160 });
       let completion = out.text.replace(/^```[a-zA-Z0-9_-]*\r?\n/, "").replace(/\r?\n```$/, "");
       if (isAtCommentEnd && completion.trim() && !completion.startsWith("\n")) {
         completion = `\n${completion}`;
@@ -349,6 +545,34 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
         ok: true,
         completion,
         usedModel: out.usedModel,
+        activeProviderLabel: out.providerLabel,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+      if (candidates.length === 0) {
+        sendDefaultAiLimitError(res, err);
+        return;
+      }
+    }
+  }
+
+  for (const cand of candidates) {
+    try {
+      const out = await callDirectAiForCompletion(cand, systemPrompt, userPrompt);
+      let completion = out.text.replace(/^```[a-zA-Z0-9_-]*\r?\n/, "").replace(/\r?\n```$/, "");
+      if (isAtCommentEnd && completion.trim() && !completion.startsWith("\n")) {
+        completion = `\n${completion}`;
+      }
+      completion = stripOverlap(prefixTrim, completion);
+      const pLabel = formatFallbackProviderLabel(cand);
+      res.setHeader("Cache-Control", "no-store, private");
+      res.status(200).json({
+        ok: true,
+        completion,
+        usedModel: cfFirst ? `Fallback: ${pLabel} · ${out.usedModel}` : out.usedModel,
+        activeProviderLabel: cfFirst ? `Fallback: ${pLabel}` : pLabel,
         durationMs: Date.now() - startedAt,
       });
       return;
@@ -359,7 +583,7 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
     }
   }
 
-  res.status(502).json({ ok: false, error: errors.join(" | ") || "Không gợi ý được code." });
+  sendDefaultAiLimitError(res, new Error(DEFAULT_AI_LIMIT_MSG));
 }
 
 async function handleDirectInlineEdit(bodyBuffer, res) {
@@ -401,6 +625,29 @@ async function handleDirectInlineEdit(bodyBuffer, res) {
     aiConfig,
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
   ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
+
+  if (candidates.length === 0) {
+    try {
+      const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, { maxTokens: 1280 });
+      const replacement = out.text
+        .replace(/^```[a-zA-Z0-9_-]*\r?\n/, "")
+        .replace(/\r?\n```$/, "");
+      res.setHeader("Cache-Control", "no-store, private");
+      res.status(200).json({
+        ok: true,
+        replacement,
+        note: "Đã sửa đoạn code bằng AI mặc định (Cloudflare).",
+        usedModel: out.usedModel,
+        activeProviderLabel: out.providerLabel,
+        telemetry: out.telemetry,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    } catch (err) {
+      sendDefaultAiLimitError(res, err);
+      return;
+    }
+  }
 
   const errors = [];
   let lastValidEmptyResult = null;
@@ -510,9 +757,59 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
     ...rawCands.filter((c) => !isGroq(c)),
   ]);
 
-  if (candidates.length === 0) {
-    res.status(400).json({ ok: false, error: "Chưa có AI API Key (Groq / Gemini / ChatGPT / Grok)." });
-    return;
+  const cfFirst = shouldTryCloudflareFirst(aiConfig);
+  if (cfFirst || candidates.length === 0) {
+    try {
+      const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, {
+        maxTokens: 1536,
+        isJson: true,
+      });
+      const firstBrace = out.text.indexOf("{");
+      const lastBrace = out.text.lastIndexOf("}");
+      const jsonStr =
+        firstBrace >= 0 && lastBrace > firstBrace
+          ? out.text.slice(firstBrace, lastBrace + 1)
+          : out.text;
+      let parsed = {};
+      try { parsed = JSON.parse(jsonStr); } catch {}
+      const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
+      const issues = rawIssues
+        .filter((x) => x && typeof x === "object")
+        .slice(0, 12)
+        .map((it) => {
+          const sev = String(it.severity || "error").toLowerCase();
+          const lineStart = Math.max(1, Number(it.lineStart) || 1);
+          return {
+            file: String(it.file || "code").trim(),
+            lineStart,
+            lineEnd: Math.max(lineStart, Number(it.lineEnd) || lineStart),
+            severity: sev === "warning" ? "warning" : sev === "suggestion" ? "suggestion" : "error",
+            codeSnippet: String(it.codeSnippet || "").trim().slice(0, 320),
+            reason: String(it.reason || "").trim(),
+            suggestedFix: String(it.suggestedFix || "").trim(),
+          };
+        })
+        .filter((it) => it.reason || it.suggestedFix);
+      res.setHeader("Cache-Control", "no-store, private");
+      res.status(200).json({
+        ok: true,
+        summary: String(parsed.summary || "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
+        rootCause: String(parsed.rootCause || "").trim(),
+        issues,
+        provider: "cloudflare",
+        usedModel: out.usedModel,
+        activeProviderLabel: out.providerLabel,
+        telemetry: out.telemetry,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    } catch (err) {
+      if (candidates.length === 0) {
+        sendDefaultAiLimitError(res, err);
+        return;
+      }
+      // Fall through to user/configured fallback providers!
+    }
   }
 
   const expectIssues =
@@ -565,14 +862,18 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
       const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
       const isGroqCand = apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com");
+      const isCerebrasCand = apiKey.startsWith("csk-") || baseUrl.includes("api.cerebras.ai");
       const isGrokCand = apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai");
-      if (isOpenAiDefault && !isGroqCand && !isGrokCand && !apiKey.startsWith("sk-")) {
+      if (isOpenAiDefault && !isGroqCand && !isCerebrasCand && !isGrokCand && !apiKey.startsWith("sk-")) {
         throw new Error("API Key ở mục ChatGPT không đúng định dạng OpenAI (sk-...).");
       }
       let tryModels = ["gpt-5-mini"];
       if (isGroqCand) {
         if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
         tryModels = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
+      } else if (isCerebrasCand) {
+        if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
+        tryModels = ["qwen-3.8-27b", "gpt-oss-120b", "llama3.1-8b", "inkling-2-small"];
       } else if (isGrokCand) {
         if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
         tryModels = pickGrokFastModels(cand.model).slice(0, 2);
@@ -707,7 +1008,12 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
     return;
   }
 
-  res.status(502).json({ ok: false, error: errors.join(" | ") || "Không phân tích được nhận xét." });
+  res.status(503).json({
+    ok: false,
+    defaultAiUnavailable: true,
+    code: "DEFAULT_AI_LIMIT",
+    error: cfFirst ? DEFAULT_AI_LIMIT_MSG : errors.join(" | ") || "Không phân tích được nhận xét.",
+  });
 }
 
 const AI_POLICY_RE_LIST = [
@@ -926,9 +1232,53 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
       : [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))]
   );
 
-  if (candidates.length === 0) {
-    res.status(400).json({ ok: false, error: "Chưa có AI API Key (Groq / Gemini / ChatGPT / Grok)." });
-    return;
+  const cfFirst = shouldTryCloudflareFirst(aiConfig);
+  if (cfFirst || candidates.length === 0) {
+    try {
+      const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, {
+        maxTokens: editableFileNames.length <= 1 ? 1536 : 2560,
+      });
+      const rawText = out.text;
+      const files = [];
+      const fileRegex = /===FILE:\s*([^\r\n=]+?)===\r?\n([\s\S]*?)\r?\n?===END_FILE===/gi;
+      let fm;
+      while ((fm = fileRegex.exec(rawText)) !== null) {
+        const cleanPath = String(fm[1] || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!cleanPath || isReadOnlyTestPath(cleanPath)) continue;
+        const cleanContent = String(fm[2] || "")
+          .replace(/^```[a-zA-Z0-9_-]*\r?\n/, "")
+          .replace(/\r?\n```\s*$/, "");
+        files.push({ path: cleanPath, content: cleanContent });
+      }
+      if (files.length === 0) {
+        const err = new Error(DEFAULT_AI_LIMIT_MSG);
+        err.defaultAiUnavailable = true;
+        err.httpStatus = 503;
+        throw err;
+      }
+      const sumMatch = rawText.match(/===SUMMARY===\r?\n([\s\S]*?)\r?\n?===END_SUMMARY===/i);
+      const summary = sumMatch?.[1]?.trim() || `Đã cập nhật ${files.length} tệp code.`;
+      res.setHeader("Cache-Control", "no-store, private");
+      res.status(200).json({
+        ok: true,
+        files,
+        summary,
+        commitMessage: `Update ${body.title || "homework"}`,
+        removedPolicyLines,
+        provider: "cloudflare",
+        usedModel: out.usedModel,
+        activeProviderLabel: out.providerLabel,
+        telemetry: out.telemetry,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    } catch (err) {
+      if (candidates.length === 0) {
+        sendDefaultAiLimitError(res, err);
+        return;
+      }
+      // Automatically fall back to configured user/system AI keys!
+    }
   }
 
   const errors = [];
@@ -980,8 +1330,9 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
         let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
         const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
         const isGroqCand = apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com");
+        const isCerebrasCand = apiKey.startsWith("csk-") || baseUrl.includes("api.cerebras.ai");
         const isGrokCand = apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai");
-        if (isOpenAiDefault && !isGroqCand && !isGrokCand && !apiKey.startsWith("sk-")) {
+        if (isOpenAiDefault && !isGroqCand && !isCerebrasCand && !isGrokCand && !apiKey.startsWith("sk-")) {
           throw new Error("API Key ở mục ChatGPT không đúng định dạng OpenAI (sk-...).");
         }
         let tryModels = ["gpt-5-mini"];
@@ -990,6 +1341,11 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
           tryModels = isFixMode
             ? ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
             : ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"];
+        } else if (isCerebrasCand) {
+          if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
+          tryModels = isFixMode
+            ? ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small", "llama3.1-8b"]
+            : ["qwen-3.8-27b", "gpt-oss-120b", "llama3.1-8b", "inkling-2-small"];
         } else if (isGrokCand) {
           if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
           tryModels = (isFixMode ? pickGrokStrongModels(cand.model) : pickGrokFastModels(cand.model)).slice(0, 3);
@@ -1080,7 +1436,12 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     }
   }
 
-  res.status(502).json({ ok: false, error: errors.join(" | ") || "AI không sửa được bài tập này." });
+  res.status(503).json({
+    ok: false,
+    defaultAiUnavailable: true,
+    code: "DEFAULT_AI_LIMIT",
+    error: cfFirst ? DEFAULT_AI_LIMIT_MSG : errors.join(" | ") || "AI không sửa được bài tập này.",
+  });
 }
 
 function runNodeOnVercel(files, entryFile, stdinText) {
@@ -1518,6 +1879,70 @@ async function handleDirectBenchmarkGrok(bodyBuffer, res) {
   });
 }
 
+async function handleDirectBenchmarkCerebras(bodyBuffer, res) {
+  let body = {};
+  if (bodyBuffer) {
+    try { body = JSON.parse(bodyBuffer.toString("utf-8")); } catch {}
+  }
+  const rawKey = String(body.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (!rawKey) {
+    res.status(400).json({ ok: false, error: "Chưa nhập Cerebras API Key." });
+    return;
+  }
+  const base = String(body.baseUrl || "https://api.cerebras.ai/v1").trim().replace(/\/+$/, "");
+  const models =
+    Array.isArray(body.models) && body.models.length > 0
+      ? body.models.map((m) => String(m || "").trim()).filter(Boolean).slice(0, 10)
+      : ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+
+  const results = await Promise.all(
+    models.map(async (m) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${rawKey}`,
+          },
+          body: JSON.stringify({
+            model: m,
+            temperature: 0.1,
+            max_tokens: 8,
+            messages: [{ role: "user", content: "OK" }],
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const durationMs = Date.now() - t0;
+        const d = await r.json().catch(() => null);
+        if (!r.ok) {
+          const errMsg = d?.error?.message || d?.message || `HTTP ${r.status}`;
+          return { model: m, ok: false, status: r.status, durationMs, error: String(errMsg).slice(0, 120) };
+        }
+        const text = String(d?.choices?.[0]?.message?.content || "").trim();
+        return { model: m, ok: Boolean(text), status: r.status, durationMs, error: text ? undefined : "Trả rỗng" };
+      } catch (err) {
+        return {
+          model: m,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - t0,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+        };
+      }
+    })
+  );
+
+  const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+  res.setHeader("Cache-Control", "no-store, private");
+  res.status(200).json({
+    ok: okSorted.length > 0,
+    fastestModel: okSorted[0]?.model || null,
+    fastestMs: okSorted[0]?.durationMs ?? null,
+    results: [...okSorted, ...results.filter((x) => !x.ok)],
+  });
+}
+
 /**
  * Vercel Serverless Same-Origin Proxy -> Backend (Render / Railway / Fly.io)
  * Works 100% reliably on Vite + Vercel Functions via rewrite:
@@ -1562,6 +1987,18 @@ export default async function handler(req, res) {
     return;
   }
 
+  // Safe status check for backend default Cloudflare Workers AI (NEVER exposes CF_API_TOKEN!)
+  if (req.method === "GET" && normalizedSubPath === "ai/default-status") {
+    res.setHeader("Cache-Control", "no-store, private");
+    res.status(200).json({
+      ok: true,
+      available: Boolean(getCloudflareApiToken()),
+      provider: "Cloudflare Workers AI",
+      model: CF_DEFAULT_MODEL,
+    });
+    return;
+  }
+
   // Direct parallel speed benchmark for Gemini 4 & 3.x / xAI Grok models (~1-3s!)
   if (req.method === "POST" && normalizedSubPath === "ai/benchmark-gemini") {
     await handleDirectBenchmarkGemini(bodyBuffer, res);
@@ -1569,6 +2006,10 @@ export default async function handler(req, res) {
   }
   if (req.method === "POST" && normalizedSubPath === "ai/benchmark-grok") {
     await handleDirectBenchmarkGrok(bodyBuffer, res);
+    return;
+  }
+  if (req.method === "POST" && normalizedSubPath === "ai/benchmark-cerebras") {
+    await handleDirectBenchmarkCerebras(bodyBuffer, res);
     return;
   }
 

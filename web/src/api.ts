@@ -40,7 +40,7 @@ const RAW_API_BASE = (
 // Endpoints handled directly by Vercel Serverless (`web/api/proxy.js`) at ~0.2-3s with ZERO Render hop.
 // Always route these to same-origin `/api/...` even when `VITE_API_URL` (Render) is configured!
 const SAME_ORIGIN_SERVERLESS_RE =
-  /^\/api\/(?:auth\/verify|github\/fetch-starter|ai\/(?:code-complete|inline-edit|analyze-review|solve-homework|benchmark-gemini|benchmark-grok)|lms\/courses\/[^/]+\/homeworks-scan)(?:\?|$)/;
+  /^\/api\/(?:auth\/verify|github\/fetch-starter|ai\/(?:default-status|code-complete|inline-edit|analyze-review|solve-homework|benchmark-gemini|benchmark-grok|benchmark-cerebras)|lms\/courses\/[^/]+\/homeworks-scan)(?:\?|$)/;
 
 export function resolveApiUrl(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
@@ -55,8 +55,31 @@ let tokenRefreshListener: TokenRefreshListener | null = null;
 let inflightSilentRefresh: Promise<{ accessToken: string; refreshToken: string } | null> | null =
   null;
 
+type DefaultAiLimitListener = (message: string) => void;
+let defaultAiLimitListener: DefaultAiLimitListener | null = null;
+
+type ActiveAiProviderListener = (label: string) => void;
+let activeAiProviderListener: ActiveAiProviderListener | null = null;
+
 export function setTokenRefreshListener(listener: TokenRefreshListener | null): void {
   tokenRefreshListener = listener;
+}
+
+export function setDefaultAiLimitListener(listener: DefaultAiLimitListener | null): void {
+  defaultAiLimitListener = listener;
+}
+
+export function setActiveAiProviderListener(listener: ActiveAiProviderListener | null): void {
+  activeAiProviderListener = listener;
+}
+
+export async function fetchDefaultAiStatusApi() {
+  return fetchJson<{
+    ok: boolean;
+    available: boolean;
+    provider: string;
+    model: string;
+  }>("/api/ai/default-status");
 }
 
 function buildAuthHeaders(config: ConnectionConfig): Record<string, string> {
@@ -144,6 +167,31 @@ async function fetchJson<T>(url: string, init?: RequestInit, allowRetry = true):
     parsed = text ? JSON.parse(text) : {};
   } catch {
     parsed = { ok: false, error: text || `HTTP ${res.status}` };
+  }
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    ((parsed as Record<string, unknown>).defaultAiUnavailable === true ||
+      (parsed as Record<string, unknown>).code === "DEFAULT_AI_LIMIT")
+  ) {
+    const errMsg =
+      typeof (parsed as Record<string, unknown>).error === "string"
+        ? String((parsed as Record<string, unknown>).error)
+        : "AI mặc định và các cấu hình dự phòng hiện tại đều đang quá tải, hết hạn mức hoặc quá thời gian (30s). Vui lòng vào Cài đặt AI để bổ sung API Key khác.";
+    defaultAiLimitListener?.(errMsg);
+  }
+  if (parsed && typeof parsed === "object" && (parsed as Record<string, unknown>).ok === true) {
+    const pObj = parsed as Record<string, unknown>;
+    if (typeof pObj.activeProviderLabel === "string" && pObj.activeProviderLabel.trim()) {
+      activeAiProviderListener?.(pObj.activeProviderLabel.trim());
+    } else if (typeof pObj.usedModel === "string" && pObj.usedModel.trim()) {
+      const m = pObj.usedModel.trim();
+      if (m.toLowerCase().includes("cloudflare")) {
+        activeAiProviderListener?.("Cloudflare (Mặc định)");
+      } else if (m.toLowerCase().includes("fallback:")) {
+        activeAiProviderListener?.(m.split("·")[0].trim());
+      }
+    }
   }
   return parsed as T;
 }
@@ -1430,11 +1478,16 @@ export async function codeCompleteWithAiApi(
   },
   signal?: AbortSignal
 ) {
-  // 0-hop Direct Browser Fast-Path (eliminates ~120-200ms Vercel hop -> targets 150-250ms!)
+  // 0-hop Direct Browser Fast-Path (only when user chose personal AI over Cloudflare default!)
   const cfg = params.aiConfig;
-  if (cfg) {
+  if (cfg && cfg.preferDefaultAi !== true) {
     const allCands = [cfg, ...(cfg.fallbackProviders || [])].filter(
       (c) => c && c.provider !== "ollama" && String(c.apiKey || "").trim()
+    );
+    const cerebrasCand = allCands.find(
+      (c) =>
+        String(c.apiKey || "").trim().startsWith("csk-") ||
+        String(c.baseUrl || "").includes("api.cerebras.ai")
     );
     const groqCand = allCands.find(
       (c) =>
@@ -1444,7 +1497,7 @@ export async function codeCompleteWithAiApi(
     const geminiCand = allCands.find(
       (c) => c.provider === "gemini" || String(c.apiKey || "").trim().startsWith("AIza")
     );
-    const fastCand = groqCand || geminiCand;
+    const fastCand = cerebrasCand || groqCand || geminiCand;
 
     if (fastCand) {
       const t0 = Date.now();
@@ -1460,16 +1513,20 @@ export async function codeCompleteWithAiApi(
       try {
         let text = "";
         let usedModel = "";
-        if (groqCand && fastCand === groqCand) {
-          const chosen = String(groqCand.model || "").trim();
-          usedModel =
-            chosen &&
-            chosen !== "auto-fastest" &&
-            chosen !== "auto" &&
-            /gpt-oss|qwen|llama/i.test(chosen)
+        if ((cerebrasCand && fastCand === cerebrasCand) || (groqCand && fastCand === groqCand)) {
+          const isCerebras = Boolean(cerebrasCand && fastCand === cerebrasCand);
+          const chosen = String(fastCand.model || "").trim();
+          const endpoint = isCerebras
+            ? "https://api.cerebras.ai/v1/chat/completions"
+            : "https://api.groq.com/openai/v1/chat/completions";
+          usedModel = isCerebras
+            ? chosen && chosen !== "auto-fastest" && chosen !== "auto" && /llama|qwen|gpt-oss|inkling/i.test(chosen)
+              ? chosen
+              : "llama3.1-8b"
+            : chosen && chosen !== "auto-fastest" && chosen !== "auto" && /gpt-oss|qwen|llama/i.test(chosen)
               ? chosen
               : "openai/gpt-oss-20b";
-          const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          const r = await fetch(endpoint, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -1480,7 +1537,7 @@ export async function codeCompleteWithAiApi(
               temperature: 0.1,
               max_tokens: 96,
               stream: true,
-              ...(usedModel.includes("gpt-oss") || usedModel.includes("qwen3")
+              ...(!isCerebras && (usedModel.includes("gpt-oss") || usedModel.includes("qwen3"))
                 ? { reasoning_effort: "low" }
                 : {}),
               messages: [
@@ -1836,6 +1893,104 @@ export async function benchmarkGroqModelsApi(params: {
     fastestMs: okSorted[0]?.durationMs ?? null,
     results: [...okSorted, ...results.filter((x) => !x.ok)],
   };
+}
+
+export async function benchmarkCerebrasModelsApi(params: {
+  apiKey: string;
+  baseUrl?: string;
+  models?: string[];
+}) {
+  // 0-hop Direct Browser SSE Streaming Benchmark for Cerebras (~1,800-3,000 tok/s!)
+  const rawKey = String(params.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (rawKey) {
+    const base = String(params.baseUrl || "https://api.cerebras.ai/v1")
+      .trim()
+      .replace(/\/+$/, "");
+    const models =
+      params.models && params.models.length > 0
+        ? params.models
+        : ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+    try {
+      const results = await Promise.all(
+        models.map(async (m) => {
+          const t0 = Date.now();
+          try {
+            const r = await fetch(`${base}/chat/completions`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${rawKey}`,
+              },
+              body: JSON.stringify({
+                model: m,
+                temperature: 0.1,
+                max_tokens: 8,
+                stream: true,
+                messages: [{ role: "user", content: "OK" }],
+              }),
+              signal: AbortSignal.timeout(10000),
+            });
+            if (!r.ok) {
+              const durationMs = Date.now() - t0;
+              const d = await r.json().catch(() => null);
+              return {
+                model: m,
+                ok: false,
+                status: r.status,
+                durationMs,
+                error: String(d?.error?.message || d?.message || `HTTP ${r.status}`).slice(0, 120),
+              };
+            }
+            if (r.body) {
+              const reader = r.body.getReader();
+              await reader.read();
+              const ttftMs = Date.now() - t0;
+              try { await reader.cancel(); } catch {}
+              return { model: m, ok: true, status: r.status, durationMs: ttftMs };
+            }
+            return { model: m, ok: true, status: r.status, durationMs: Date.now() - t0 };
+          } catch (err) {
+            return {
+              model: m,
+              ok: false,
+              status: 0,
+              durationMs: Date.now() - t0,
+              error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+            };
+          }
+        })
+      );
+      const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+      if (okSorted.length > 0) {
+        return {
+          ok: true,
+          fastestModel: okSorted[0].model,
+          fastestMs: okSorted[0].durationMs,
+          results: [...okSorted, ...results.filter((x) => !x.ok)],
+        };
+      }
+    } catch {
+      // fallback to serverless endpoint if browser CORS blocked
+    }
+  }
+
+  return fetchJson<{
+    ok: boolean;
+    fastestModel: string | null;
+    fastestMs: number | null;
+    results: Array<{
+      model: string;
+      ok: boolean;
+      status: number;
+      durationMs: number;
+      error?: string;
+    }>;
+    error?: string;
+  }>("/api/ai/benchmark-cerebras", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
 }
 
 export async function benchmarkGrokModelsApi(params: {

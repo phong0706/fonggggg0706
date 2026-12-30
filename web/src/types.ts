@@ -163,6 +163,7 @@ export interface AiConfig {
   autoSubmitInModal: boolean;
   fastMode: boolean;
   autoFallback: boolean;
+  preferDefaultAi?: boolean;
   fallbackProviders?: AiFallbackProvider[];
 }
 

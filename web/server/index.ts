@@ -41,7 +41,9 @@ import {
 import {
   analyzeTeacherReviewWithAi,
   completeCodeWithAi,
+  DefaultAiLimitError,
   extractReadingPlainText,
+  getServerDefaultAiStatus,
   inlineEditCodeWithAi,
   listAiModels,
   sanitizeHomeworkDescription,
@@ -1098,6 +1100,11 @@ app.post("/api/ai/models", async (req: Request, res: Response) => {
   }
 });
 
+app.get("/api/ai/default-status", (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, private");
+  res.json(getServerDefaultAiStatus());
+});
+
 app.post("/api/ai/benchmark-gemini", async (req: Request, res: Response) => {
   const rawKey = String(req.body?.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
   if (!rawKey) {
@@ -1255,6 +1262,70 @@ app.post("/api/ai/benchmark-grok", async (req: Request, res: Response) => {
   });
 });
 
+app.post("/api/ai/benchmark-cerebras", async (req: Request, res: Response) => {
+  const rawKey = String(req.body?.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (!rawKey) {
+    res.status(400).json({ ok: false, error: "Chưa nhập Cerebras API Key." });
+    return;
+  }
+  const base = String(req.body?.baseUrl || "https://api.cerebras.ai/v1").trim().replace(/\/+$/, "");
+  const models: string[] =
+    Array.isArray(req.body?.models) && req.body.models.length > 0
+      ? req.body.models.map((m: unknown) => String(m || "").trim()).filter(Boolean).slice(0, 10)
+      : ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+
+  const results = await Promise.all(
+    models.map(async (m) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${rawKey}`,
+          },
+          body: JSON.stringify({
+            model: m,
+            temperature: 0.1,
+            max_tokens: 8,
+            messages: [{ role: "user", content: "OK" }],
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const durationMs = Date.now() - t0;
+        const d = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!r.ok) {
+          const errObj = d?.error as Record<string, unknown> | undefined;
+          return {
+            model: m,
+            ok: false,
+            status: r.status,
+            durationMs,
+            error: String(errObj?.message || d?.message || `HTTP ${r.status}`).slice(0, 120),
+          };
+        }
+        return { model: m, ok: true, status: r.status, durationMs };
+      } catch (err) {
+        return {
+          model: m,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - t0,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+        };
+      }
+    })
+  );
+
+  const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+  res.json({
+    ok: okSorted.length > 0,
+    fastestModel: okSorted[0]?.model ?? null,
+    fastestMs: okSorted[0]?.durationMs ?? null,
+    results: [...okSorted, ...results.filter((x) => !x.ok)],
+  });
+});
+
 app.post("/api/ai/test", async (req: Request, res: Response) => {
   const aiConfig = req.body?.aiConfig as AiConfig | undefined;
   if (!aiConfig || !aiConfig.provider) {
@@ -1325,6 +1396,8 @@ app.post("/api/ai/solve-quiz", async (req: Request, res: Response) => {
       traces: [trace],
     });
   } catch (err: unknown) {
+    const isDefaultLimit = err instanceof DefaultAiLimitError;
+    const status = isDefaultLimit ? err.status : 502;
     const message = err instanceof Error ? err.message : String(err);
     const trace: ApiTraceEntry = {
       id,
@@ -1332,13 +1405,14 @@ app.post("/api/ai/solve-quiz", async (req: Request, res: Response) => {
       label: `AI Solve Quiz (${aiConfig.provider}/${aiConfig.model || "default"})`,
       method: "POST",
       endpoint: `/api/ai/solve-quiz [${aiConfig.provider}]`,
-      status: 502,
+      status,
       ok: false,
       durationMs: Date.now() - startedAt,
       error: message,
     };
-    res.status(502).json({
+    res.status(status).json({
       ok: false,
+      ...(isDefaultLimit ? { defaultAiUnavailable: true, code: "DEFAULT_AI_LIMIT" } : {}),
       error: message,
       traces: [trace],
     });
