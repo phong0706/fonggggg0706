@@ -481,7 +481,7 @@ export async function streamCourseFlashcardsSync(
     {
       method: "POST",
       headers: buildAuthHeaders(config),
-      body: JSON.stringify({ includeLocked: false, delayMs: Math.min(config.delayMs, 200) }),
+      body: JSON.stringify({ includeLocked: false, delayMs: Math.min(config.delayMs, 30) }),
       signal,
     }
   );

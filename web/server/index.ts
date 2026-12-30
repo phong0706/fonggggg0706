@@ -1499,7 +1499,7 @@ app.post("/api/lms/courses/:courseId/flashcards-sync", async (req: Request, res:
   const { includeLocked = false, delayMs = 150 } = req.body ?? {};
 
   const client = createLmsClient(req, {
-    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 150,
+    delayMs: typeof delayMs === "number" && delayMs >= 0 ? Math.min(delayMs, 30) : 20,
     maxRequests: 5000,
   });
 
@@ -1692,7 +1692,7 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
   } = req.body ?? {};
 
   const client = createLmsClient(req, {
-    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 50,
+    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 15,
     maxRequests: 1000,
   });
 
@@ -2462,7 +2462,7 @@ app.post("/api/lms/courses/:courseId/sync-run", async (req: Request, res: Respon
   } = req.body ?? {};
 
   const client = createLmsClient(req, {
-    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 50,
+    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 15,
     maxRequests: 5000,
   });
 
@@ -2560,7 +2560,7 @@ app.post("/api/lms/courses/multi-sync-run", async (req: Request, res: Response) 
       const courseId = tc.courseId!.trim();
       const courseName = typeof tc.courseName === "string" ? tc.courseName : courseId;
       const client = createLmsClient(req, {
-        delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 50,
+        delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 15,
         maxRequests: 3000,
       });
       try {
@@ -2657,7 +2657,7 @@ function extractActiveClasses(rawClasses: unknown[]): Array<{
 }
 
 app.get("/api/lms/class-quizzes/live", async (req: Request, res: Response) => {
-  const client = createLmsClient(req, { delayMs: 30, maxRequests: 200 });
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 200 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
     return;
@@ -2871,7 +2871,7 @@ app.post("/api/lms/class-quizzes/ai-solve-submit", async (req: Request, res: Res
     return;
   }
 
-  const client = createLmsClient(req, { delayMs: 40, maxRequests: 100 });
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 100 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
     return;
@@ -3266,7 +3266,7 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
 
 app.get("/api/lms/courses/:courseId/resources", async (req: Request, res: Response) => {
   const courseId = String(req.params.courseId);
-  const client = createLmsClient(req, { delayMs: 40, maxRequests: 100 });
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 100 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
     return;
@@ -3476,7 +3476,7 @@ app.get("/api/lms/search", async (req: Request, res: Response) => {
     return;
   }
 
-  const client = createLmsClient(req, { delayMs: 20, maxRequests: 20 });
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 20 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
     return;

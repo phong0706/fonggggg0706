@@ -245,7 +245,7 @@ function extractReadingState(data: unknown): {
 }
 
 async function abortableSleep(ms: number, isAborted: () => boolean): Promise<void> {
-  const step = 350;
+  const step = 200;
   let elapsed = 0;
   while (elapsed < ms && !isAborted()) {
     const chunk = Math.min(step, ms - elapsed);
@@ -491,7 +491,7 @@ export async function completeLessonReading(params: {
         lessonName,
         message: `${labelPrefix} · Server báo đọc hơi nhanh (HTTP ${attemptRes.status}) — tự chờ ${tooFastSec}s rồi nộp lại Bài đọc...`,
       });
-      await abortableSleep((tooFastSec + 0.5) * 1000, isAborted);
+      await abortableSleep((tooFastSec + 0.25) * 1000, isAborted);
       continue;
     }
 
@@ -563,7 +563,7 @@ export async function completeLessonReading(params: {
       lessonName,
       message: `${labelPrefix} · Đang chờ AI của Rikkei LMS chấm Bài đọc (lần ${pollAttempt})...`,
     });
-    const pollDelayMs = pollAttempt === 1 ? 1200 : pollAttempt === 2 ? 1500 : 2000;
+    const pollDelayMs = pollAttempt === 1 ? 650 : pollAttempt === 2 ? 900 : 1200;
     await abortableSleep(pollDelayMs, isAborted);
     if (isAborted()) break;
 

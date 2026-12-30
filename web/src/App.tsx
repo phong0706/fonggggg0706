@@ -83,7 +83,7 @@ const DEFAULT_CONFIG: ConnectionConfig = {
   accessToken: "",
   refreshToken: "",
   baseUrl: "https://lms-student.rikkei.edu.vn",
-  delayMs: 50,
+  delayMs: 15,
 };
 
 const DEFAULT_AI_CONFIG: AiConfig = {

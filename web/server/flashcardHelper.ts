@@ -214,14 +214,14 @@ export async function completeFlashcardDeck(
     };
   }
 
-  // 3. Mark every remaining card as known: true in fast concurrent batches of 6
+  // 3. Mark every remaining card as known: true in fast concurrent batches of 12
   const batchStartedAt = Date.now();
   let markedNow = 0;
   let failedCount = 0;
   let lastProgress: unknown = null;
   let lastError: string | undefined;
   let fatalAuthError = false;
-  const BATCH_SIZE = 6;
+  const BATCH_SIZE = 12;
 
   for (let i = 0; i < remainingCardIds.length; i += BATCH_SIZE) {
     if (isAborted() || fatalAuthError) {
