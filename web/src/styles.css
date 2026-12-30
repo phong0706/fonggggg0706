@@ -1792,13 +1792,51 @@ body,
   overflow: hidden;
 }
 
+.vsc-explorer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 5px 10px;
+  border-bottom: 1px solid #26262b;
+}
+
 .vsc-explorer-title {
-  padding: 7px 10px 5px;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #94a3b8;
-  border-bottom: 1px solid #26262b;
+}
+
+.vsc-clean-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vsc-clean-btn:hover {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fff;
+}
+
+.vsc-unrelated-tag {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  flex-shrink: 0;
 }
 
 .vsc-file-list {
@@ -1846,11 +1884,13 @@ body,
 .vsc-file-del {
   background: transparent;
   border: none;
-  color: #64748b;
+  color: #94a3b8;
   cursor: pointer;
-  padding: 2px;
+  padding: 2px 3px;
   display: inline-flex;
-  opacity: 0;
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: opacity 0.15s, color 0.15s;
 }
 
 .vsc-file-row:hover .vsc-file-del {

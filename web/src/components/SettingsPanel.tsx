@@ -23,6 +23,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  benchmarkGeminiModelsApi,
   fetchAiModelsApi,
   listGithubReposApi,
   testAiConfigApi,
@@ -93,7 +94,7 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     id: "gemini",
     provider: "gemini",
     label: "Google Gemini",
-    badge: "Free / Pro / Ultra",
+    badge: "4 & 3.x · Free/Pro",
     badgeCls: "badge-success",
     placeholder: "AIzaSy... (nhiều key cách nhau dấu phẩy)",
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
@@ -101,15 +102,15 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     presets: [
       "auto-fastest",
       "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
       "gemini-3.8-flash",
-      "gemini-3.7-flash",
-      "gemini-3.1-pro",
-      "gemini-2.5-pro",
-      "gemini-2.5-flash",
+      "gemini-3.6-flash",
+      "gemini-3-flash-preview",
+      "gemini-4-hydrogen",
     ],
     getKeyUrl: "https://aistudio.google.com/app/apikey",
     getKeyLabel: "Lấy Gemini Key",
-    note: "Auto: nhanh nhất dùng Flash-Lite/Flash · bài khó/phân tích sâu tự nâng Pro/mới nhất trên key của bạn.",
+    note: "Ưu tiên nhóm Gemini 4 Hydrogen & 3.x (3.5/3.1 Flash-Lite, 3.8/3.6 Flash, 3 Flash Preview). Bấm 'Test tốc độ 6 model' để tự chọn model nhanh nhất trên key của bạn!",
   },
   {
     id: "groq",
@@ -290,6 +291,10 @@ export function SettingsPanel({
   const [showSlotKeys, setShowSlotKeys] = useState<Record<string, boolean>>({});
   const [showGhToken, setShowGhToken] = useState(false);
   const [showAdvancedAi, setShowAdvancedAi] = useState(false);
+  const [benchmarkingGemini, setBenchmarkingGemini] = useState(false);
+  const [geminiBenchResults, setGeminiBenchResults] = useState<
+    Array<{ model: string; ok: boolean; status: number; durationMs: number; error?: string }>
+  >([]);
 
   const [aiSlots, setAiSlots] = useState<Record<AiSlotId, AiSlotData>>(() =>
     loadAiSlots(aiConfig)
@@ -1307,7 +1312,106 @@ export function SettingsPanel({
                       {testingAi ? <Loader2 size={11} className="spin" /> : <Bot size={11} />}
                       Test kết nối
                     </button>
+                    {slot.id === "gemini" && (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-primary"
+                        disabled={benchmarkingGemini || !hasKey}
+                        onClick={async () => {
+                          setBenchmarkingGemini(true);
+                          setGeminiBenchResults([]);
+                          try {
+                            const res = await benchmarkGeminiModelsApi({
+                              apiKey: data.apiKey,
+                              baseUrl: data.baseUrl,
+                            });
+                            setGeminiBenchResults(res.results || []);
+                            if (res.ok && res.fastestModel) {
+                              activateSlot("gemini", { model: res.fastestModel });
+                              setAiStatus({
+                                ok: true,
+                                text: `⚡ Nhanh nhất: ${res.fastestModel} (${res.fastestMs}ms) — đã đặt làm model mặc định!`,
+                              });
+                            } else {
+                              setAiStatus({
+                                ok: false,
+                                text: res.error || "Không có model nào trong nhóm 6 model phản hồi OK trên key này.",
+                              });
+                            }
+                          } catch (err) {
+                            setAiStatus({
+                              ok: false,
+                              text: err instanceof Error ? err.message : String(err),
+                            });
+                          } finally {
+                            setBenchmarkingGemini(false);
+                          }
+                        }}
+                        title="Đo tốc độ song song 6 model Gemini 4 & 3.x và tự đặt model nhanh nhất làm mặc định"
+                      >
+                        {benchmarkingGemini ? (
+                          <Loader2 size={11} className="spin" />
+                        ) : (
+                          <Zap size={11} />
+                        )}
+                        {benchmarkingGemini ? "Đang đo 6 model..." : "Test tốc độ 6 model"}
+                      </button>
+                    )}
                   </div>
+
+                  {slot.id === "gemini" && geminiBenchResults.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                        padding: "7px 9px",
+                        borderRadius: 8,
+                        background: "rgba(2, 6, 23, 0.55)",
+                        border: "1px solid rgba(148, 163, 184, 0.18)",
+                        fontSize: 11,
+                      }}
+                    >
+                      {geminiBenchResults.map((r, i) => (
+                        <div
+                          key={r.model}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-ghost mono"
+                            style={{
+                              padding: "1px 4px",
+                              fontSize: 11,
+                              color: r.ok ? (i === 0 ? "#34d399" : "#e2e8f0") : "#94a3b8",
+                              fontWeight: i === 0 && r.ok ? 700 : 500,
+                            }}
+                            disabled={!r.ok}
+                            onClick={() => activateSlot("gemini", { model: r.model })}
+                            title={r.ok ? "Bấm để chọn model này" : r.error}
+                          >
+                            {i === 0 && r.ok ? "🏆 " : ""}
+                            {r.model}
+                          </button>
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 10.5,
+                              color: r.ok ? "#34d399" : "#f87171",
+                            }}
+                            title={r.error}
+                          >
+                            {r.ok ? `${r.durationMs}ms` : `✕ ${r.status || "ERR"}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.45 }}>
                     {slot.note}

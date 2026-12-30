@@ -102,6 +102,8 @@ interface VsCodeEditorPaneProps {
     stdout: string;
     stderr: string;
   }) => void;
+  unrelatedPaths?: string[];
+  onCleanUnrelatedFiles?: () => void;
 }
 
 function detectMonacoLanguage(filePath: string): string {
@@ -144,6 +146,8 @@ export function VsCodeEditorPane({
   onRunTests,
   onAiFixFromTest,
   onAiFixFromRunError,
+  unrelatedPaths = [],
+  onCleanUnrelatedFiles,
 }: VsCodeEditorPaneProps) {
   const [showExplorer, setShowExplorer] = useState(true);
   const [showExtensions, setShowExtensions] = useState(false);
@@ -1119,28 +1123,52 @@ export function VsCodeEditorPane({
       <div className="vsc-body">
         {showExplorer && (
           <aside className="vsc-explorer">
-            <div className="vsc-explorer-title">EXPLORER ({files.length})</div>
+            <div className="vsc-explorer-head">
+              <span className="vsc-explorer-title">EXPLORER ({files.length})</span>
+              {unrelatedPaths.length > 0 && onCleanUnrelatedFiles && (
+                <button
+                  type="button"
+                  className="vsc-clean-btn"
+                  onClick={onCleanUnrelatedFiles}
+                  title={`Xóa nhanh ${unrelatedPaths.length} file không liên quan: ${unrelatedPaths.join(", ")}`}
+                >
+                  <Trash2 size={10} /> Dọn thừa ({unrelatedPaths.length})
+                </button>
+              )}
+            </div>
             <div className="vsc-file-list">
               {files.map((f, idx) => {
                 const locked = isTestFile(f.path);
                 const modified =
                   repoBaseline[f.path] !== undefined && repoBaseline[f.path] !== f.content;
                 const isMd = f.path.toLowerCase().endsWith(".md");
+                const isUnrelated = unrelatedPaths.includes(f.path);
                 return (
                   <div
                     key={`${f.path}-${idx}`}
                     className={`vsc-file-row ${idx === activeFileIdx ? "active" : ""}`}
                     onClick={() => onSelectFile(idx)}
-                    title={locked ? `${f.path} (File test gốc — chỉ đọc)` : f.path}
+                    title={
+                      locked
+                        ? `${f.path} (File test gốc — chỉ đọc)`
+                        : isUnrelated
+                          ? `${f.path} (File không liên quan tới bài hiện tại — có thể xóa)`
+                          : f.path
+                    }
                   >
                     {locked ? (
                       <Lock size={12} style={{ color: "var(--warning)", flexShrink: 0 }} />
                     ) : isMd ? (
                       <FileText size={12} style={{ color: "var(--accent)", flexShrink: 0 }} />
                     ) : (
-                      <FileCode2 size={12} style={{ color: "#34d399", flexShrink: 0 }} />
+                      <FileCode2 size={12} style={{ color: isUnrelated ? "#f87171" : "#34d399", flexShrink: 0 }} />
                     )}
                     <span className="vsc-file-name mono">{f.path}</span>
+                    {isUnrelated && (
+                      <span className="vsc-unrelated-tag" title="Không liên quan tới đề/test bài này">
+                        thừa
+                      </span>
+                    )}
                     {modified && (
                       <span className="vsc-mod-dot" title="Đã cập nhật so với bản gốc repo">
                         ●

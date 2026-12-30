@@ -123,23 +123,23 @@ export interface SolveQuizResult {
 export const GEMINI_FASTEST_FALLBACK_ORDER: readonly string[] = [
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3-flash-preview",
+  "gemini-3.6-flash",
+  "gemini-4-hydrogen",
   "gemini-flash-lite-latest",
   "gemini-2.5-flash-lite",
-  "gemini-3.8-flash",
   "gemini-3.7-flash",
-  "gemini-3-flash-preview",
   "gemini-3-flash",
   "gemini-flash-latest",
   "gemini-2.5-flash",
-  "gemini-3.6-flash",
-  "gemini-3.5-flash",
   "gemini-3.1-pro",
   "gemini-3-pro",
   "gemini-pro-latest",
 ];
 
 // Models observed hanging >20s in production on AI Studio free/shared tier: keep as last-resort fallback
-const SLOW_GEMINI_MODELS = new Set(["gemini-3.6-flash", "gemini-3.5-flash"]);
+const SLOW_GEMINI_MODELS = new Set(["gemini-3.5-flash"]);
 
 const EXCLUDED_GEMINI_KEYWORDS = [
   "embedding",

@@ -1098,6 +1098,84 @@ app.post("/api/ai/models", async (req: Request, res: Response) => {
   }
 });
 
+app.post("/api/ai/benchmark-gemini", async (req: Request, res: Response) => {
+  const rawKey = String(req.body?.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (!rawKey) {
+    res.status(400).json({ ok: false, error: "Chưa nhập Gemini API Key." });
+    return;
+  }
+  const base = String(req.body?.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
+    .trim()
+    .replace(/\/+$/, "");
+  const models: string[] =
+    Array.isArray(req.body?.models) && req.body.models.length > 0
+      ? req.body.models.map((m: unknown) => String(m || "").trim()).filter(Boolean).slice(0, 10)
+      : [
+          "gemini-3.5-flash-lite",
+          "gemini-3.1-flash-lite",
+          "gemini-3.8-flash",
+          "gemini-3.6-flash",
+          "gemini-3-flash-preview",
+          "gemini-4-hydrogen",
+        ];
+
+  const results = await Promise.all(
+    models.map(async (m) => {
+      const t0 = Date.now();
+      try {
+        const lower = m.toLowerCase();
+        const genCfg: Record<string, unknown> = { temperature: 0.1, maxOutputTokens: 8 };
+        if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
+          genCfg.thinkingConfig = { thinkingLevel: "MINIMAL", includeThoughts: false };
+        } else if (lower.includes("2.5") && !lower.includes("pro")) {
+          genCfg.thinkingConfig = { thinkingBudget: 0 };
+        }
+        const r = await fetch(
+          `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(rawKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
+              generationConfig: genCfg,
+            }),
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        const durationMs = Date.now() - t0;
+        const d = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!r.ok) {
+          const errObj = d?.error as Record<string, unknown> | undefined;
+          return {
+            model: m,
+            ok: false,
+            status: r.status,
+            durationMs,
+            error: String(errObj?.message || `HTTP ${r.status}`).slice(0, 120),
+          };
+        }
+        return { model: m, ok: true, status: r.status, durationMs };
+      } catch (err) {
+        return {
+          model: m,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - t0,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+        };
+      }
+    })
+  );
+
+  const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+  res.json({
+    ok: okSorted.length > 0,
+    fastestModel: okSorted[0]?.model ?? null,
+    fastestMs: okSorted[0]?.durationMs ?? null,
+    results: [...okSorted, ...results.filter((x) => !x.ok)],
+  });
+});
+
 app.post("/api/ai/test", async (req: Request, res: Response) => {
   const aiConfig = req.body?.aiConfig as AiConfig | undefined;
   if (!aiConfig || !aiConfig.provider) {

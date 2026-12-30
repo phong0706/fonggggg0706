@@ -1467,3 +1467,27 @@ export async function runUniversalCodeApi(params: {
     body: JSON.stringify(params),
   });
 }
+
+export async function benchmarkGeminiModelsApi(params: {
+  apiKey: string;
+  baseUrl?: string;
+  models?: string[];
+}) {
+  return fetchJson<{
+    ok: boolean;
+    fastestModel: string | null;
+    fastestMs: number | null;
+    results: Array<{
+      model: string;
+      ok: boolean;
+      status: number;
+      durationMs: number;
+      error?: string;
+    }>;
+    error?: string;
+  }>("/api/ai/benchmark-gemini", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+}

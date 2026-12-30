@@ -29,7 +29,7 @@ function buildFastGeminiGenCfg(modelName, maxTokens, isJson = false) {
     maxOutputTokens: maxTokens,
     ...(isJson ? { responseMimeType: "application/json" } : {}),
   };
-  if (lower.includes("gemini-3")) {
+  if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
     cfg.thinkingConfig = { thinkingLevel: "MINIMAL", includeThoughts: false };
   } else if (lower.includes("2.5") && !lower.includes("pro")) {
     cfg.thinkingConfig = { thinkingBudget: 0 };
@@ -37,16 +37,61 @@ function buildFastGeminiGenCfg(modelName, maxTokens, isJson = false) {
   return cfg;
 }
 
+function buildStrongGeminiGenCfg(modelName, maxTokens) {
+  const lower = modelName.toLowerCase();
+  const cfg = {
+    temperature: 0.1,
+    maxOutputTokens: maxTokens,
+  };
+  if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
+    cfg.thinkingConfig = { thinkingLevel: "MEDIUM", includeThoughts: false };
+  } else if (lower.includes("2.5")) {
+    cfg.thinkingConfig = { thinkingBudget: 2048 };
+  }
+  return cfg;
+}
+
+const GEMINI_BENCHMARK_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-4-hydrogen",
+];
+
 function pickGeminiFastModels(reqModel) {
   const clean = String(reqModel || "").trim().replace(/^models\//i, "");
   const isAuto = !clean || clean === "auto-fastest" || clean === "auto";
   const baseList = [
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3.1-flash-lite",
   ];
   const full = isAuto ? baseList : [clean, ...baseList];
+  const unique = [...new Set(full)];
+  const ready = unique.filter((m) => !isCooling(`gm:${m}`));
+  return ready.length > 0 ? ready : unique.slice(0, 2);
+}
+
+function pickGeminiStrongModels(reqModel) {
+  const clean = String(reqModel || "").trim().replace(/^models\//i, "");
+  const isAuto = !clean || clean === "auto-fastest" || clean === "auto";
+  const baseList = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+  ];
+  const full = isAuto || /lite/i.test(clean) ? baseList : [clean, ...baseList];
   const unique = [...new Set(full)];
   const ready = unique.filter((m) => !isCooling(`gm:${m}`));
   return ready.length > 0 ? ready : unique.slice(0, 2);
@@ -351,41 +396,45 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
 
   const rawFiles = Array.isArray(body.codeFiles) ? body.codeFiles : [];
   const feedbackMentionsMd = /\.md|phan_?tich|readme|báo cáo|mô tả/i.test(teacherFeedback);
+  const filteredFiles = rawFiles
+    .filter((f) => f && typeof f.content === "string" && f.content.trim().length > 0)
+    .filter((f) => feedbackMentionsMd || !/\.md$/i.test(String(f.path || "")))
+    .slice(0, 5);
+
+  let codeBudget = 9500;
+  const numberedParts = [];
+  for (const f of filteredFiles) {
+    if (codeBudget <= 300) break;
+    const isTest = isReadOnlyTestPath(f.path);
+    const lines = f.content.replace(/\r\n/g, "\n").split("\n").slice(0, 180);
+    const tag = isTest
+      ? `${f.path} [READ-ONLY TEST — đối chiếu assertion, KHÔNG sửa file này]`
+      : f.path;
+    const block = `--- FILE: ${tag} ---\n${lines.map((ln, i) => `L${i + 1}: ${ln}`).join("\n")}\n--- END ${f.path} ---`;
+    const clipped = block.length > codeBudget ? `${block.slice(0, codeBudget)}\n...(truncated)` : block;
+    numberedParts.push(clipped);
+    codeBudget -= clipped.length;
+  }
   const numberedCodeBlock =
-    rawFiles.length > 0
-      ? rawFiles
-          .filter((f) => f && typeof f.content === "string" && f.content.trim().length > 0)
-          .filter((f) => feedbackMentionsMd || !/\.md$/i.test(String(f.path || "")))
-          .slice(0, 10)
-          .map((f) => {
-            const isTest = isReadOnlyTestPath(f.path);
-            const lines = f.content.replace(/\r\n/g, "\n").split("\n").slice(0, 350);
-            const tag = isTest
-              ? `${f.path} [READ-ONLY TEST SPEC — đối chiếu TỪNG assertion với code bài làm, KHÔNG gợi ý sửa file này]`
-              : f.path;
-            return `--- FILE: ${tag} ---\n${lines.map((ln, i) => `L${i + 1}: ${ln}`).join("\n")}\n--- END ${f.path} ---`;
-          })
-          .join("\n\n")
+    numberedParts.length > 0
+      ? numberedParts.join("\n\n")
       : "(Chưa có code đính kèm — phân tích dựa theo nhận xét & đề bài.)";
 
   const systemPrompt = [
-    "You are a strict, exhaustive senior code reviewer auditing student code to 100% pass standard.",
-    'Return ONLY valid JSON: {"summary":"...","rootCause":"...","issues":[{"file":"exact_filename","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"exact wrong line(s)","reason":"Clear Vietnamese explanation of WHY it fails","suggestedFix":"Exact concrete code fix"}]}',
-    "EXHAUSTIVE 6-POINT AUDIT CHECKLIST (DO NOT MISS ANY BUG!):",
-    "1. Check EVERY point in Teacher Feedback / Auto-grader report.",
-    "2. Check EVERY requirement in Assignment Description (function signatures, return types, exact output string/Vietnamese accents, edge cases: empty/negative/duplicate/invalid input & ValueError).",
-    "3. Cross-check EVERY assertion and time/complexity test in the READ-ONLY TEST SPEC (e.g. O(log n) bisect vs O(n) loop for 100k items).",
-    "4. Check syntax errors, NameError, IndexError, KeyError, off-by-one, wrong sort order, mutating input list.",
-    "5. Check incomplete code (TODO, pass, NotImplementedError, missing menu options or missing CLI branches).",
-    "6. List ALL distinct bugs found (up to 15 issues, ordered critical errors first) with exact L1/L2 line numbers and exact suggestedFix. NEVER suggest editing test files.",
+    "You are a fast, strict senior code reviewer.",
+    'Return ONLY valid JSON: {"summary":"...","rootCause":"...","issues":[{"file":"exact_filename","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"exact wrong line","reason":"Short clear Vietnamese explanation","suggestedFix":"Concrete fix"}]}',
+    "Rules:",
+    "1. Check EVERY point in Teacher Feedback / Auto-grader report, Assignment Description, and READ-ONLY TEST assertions.",
+    "2. Check O(log n) vs O(n) complexity, exact output formatting/Vietnamese accents, edge cases, syntax/runtime bugs, and incomplete TODO/pass.",
+    "3. Return up to 10 critical/concrete issues with exact L1/L2 line numbers. Keep each reason & suggestedFix concise. NEVER suggest editing test files.",
   ].join("\n");
 
   const userPrompt = [
     `Bài tập: ${body.title || "Bài tập lập trình"}`,
     body.statusLabel ? `Trạng thái: ${body.statusLabel}` : "",
-    `## NHẬN XÉT GIẢNG VIÊN / BÁO CÁO CHẤM:\n${teacherFeedback.slice(0, 3500)}`,
-    body.description ? `## ĐỀ BÀI ĐẦY ĐỦ:\n${String(body.description).slice(0, 4500)}` : "",
-    `## TOÀN BỘ CODE HIỆN TẠI (ĐÃ ĐÁNH SỐ DÒNG):\n${numberedCodeBlock}`,
+    `## NHẬN XÉT / BÁO CÁO CHẤM:\n${teacherFeedback.slice(0, 2200)}`,
+    body.description ? `## ĐỀ BÀI:\n${String(body.description).slice(0, 2000)}` : "",
+    `## CODE HIỆN TẠI (ĐÁNH SỐ DÒNG):\n${numberedCodeBlock}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -408,150 +457,161 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
     return;
   }
 
-  const errors = [];
+  const expectIssues =
+    /fail|chưa hoàn thành|cần sửa|lỗi|không đạt|0\/|thiếu|sai|reject|incomplete/i.test(
+      `${body.statusLabel || ""} ${teacherFeedback}`
+    );
+
   let lastValidEmptyResult = null;
-  for (const cand of candidates) {
-    try {
-      const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
-      const provider = cand.provider || (apiKey.startsWith("AIza") ? "gemini" : "openai");
-      let rawText = "";
-      let usedModel = "";
+  const runCandidate = async (cand) => {
+    const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+    const provider = cand.provider || (apiKey.startsWith("AIza") ? "gemini" : "openai");
+    let rawText = "";
+    let usedModel = "";
 
-      if (provider === "gemini" || apiKey.startsWith("AIza")) {
-        const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-        const models = pickGeminiFastModels(cand.model).slice(0, 2);
-        let gErr = "Gemini thất bại";
-        for (const m of models) {
-            const r = await fetch(
-              `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  systemInstruction: { parts: [{ text: systemPrompt }] },
-                  contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                  generationConfig: buildFastGeminiGenCfg(m, 2600, true),
-                }),
-                signal: AbortSignal.timeout(16000),
-              }
-            );
-          const d = await r.json().catch(() => null);
-          if (!r.ok) {
-            gErr = d?.error?.message || `Gemini HTTP ${r.status}`;
-            if (r.status === 404 || r.status === 429 || r.status === 503) {
-              setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
-            }
-            continue;
-          }
-          const parts = d?.candidates?.[0]?.content?.parts || [];
-          rawText = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("");
-          if (rawText.trim()) {
-            usedModel = m;
-            break;
-          }
-        }
-        if (!rawText.trim()) throw new Error(gErr);
-      } else {
-        let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
-        const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
-        let model = "gpt-5-mini";
-        if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
-          if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
-          model = "llama-3.3-70b-versatile";
-        } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
-          if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-          model = "grok-4.3";
-        } else {
-          if (!baseUrl) baseUrl = "https://api.openai.com/v1";
-          model = "gpt-5-mini";
-        }
-        const r = await fetch(`${baseUrl}/chat/completions`, {
+    if (provider === "gemini" || apiKey.startsWith("AIza")) {
+      const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+      const m = pickGeminiFastModels(cand.model)[0] || "gemini-2.5-flash-lite";
+      const r = await fetch(
+        `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            max_tokens: 2600,
-            response_format: { type: "json_object" },
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: userPrompt },
-            ],
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+            generationConfig: buildFastGeminiGenCfg(m, 1800, true),
           }),
-          signal: AbortSignal.timeout(16000),
-        });
-        const d = await r.json().catch(() => null);
-        if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
-        rawText = d?.choices?.[0]?.message?.content || "";
-        usedModel = model;
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        if (r.status === 404 || r.status === 429 || r.status === 503) {
+          setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+        }
+        throw new Error(d?.error?.message || `Gemini HTTP ${r.status}`);
       }
-
-      const firstBrace = rawText.indexOf("{");
-      const lastBrace = rawText.lastIndexOf("}");
-      const jsonStr = firstBrace >= 0 && lastBrace > firstBrace ? rawText.slice(firstBrace, lastBrace + 1) : rawText;
-      let parsed = null;
-      try {
-        parsed = JSON.parse(jsonStr);
-      } catch {
-        throw new Error("AI trả về JSON không hợp lệ — đang chuyển AI kế tiếp.");
+      const parts = d?.candidates?.[0]?.content?.parts || [];
+      rawText = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("");
+      if (!rawText.trim()) throw new Error("Gemini trả rỗng.");
+      usedModel = m;
+    } else {
+      let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
+      const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
+      let model = "gpt-5-mini";
+      if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
+        if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
+        model = "llama-3.3-70b-versatile";
+      } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
+        if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
+        model = "grok-4.3-non-reasoning";
+      } else {
+        if (!baseUrl) baseUrl = "https://api.openai.com/v1";
+        model = "gpt-5-mini";
       }
-      if (!parsed || typeof parsed !== "object") {
-        throw new Error("AI trả về dữ liệu rỗng — đang chuyển AI kế tiếp.");
-      }
-      const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
-      const issues = rawIssues
-        .filter((x) => x && typeof x === "object")
-        .slice(0, 15)
-        .map((it) => {
-          const sev = String(it.severity || "error").toLowerCase();
-          const lineStart = Math.max(1, Number(it.lineStart) || 1);
-          return {
-            file: String(it.file || "code").trim(),
-            lineStart,
-            lineEnd: Math.max(lineStart, Number(it.lineEnd) || lineStart),
-            severity: sev === "warning" ? "warning" : sev === "suggestion" ? "suggestion" : "error",
-            codeSnippet: String(it.codeSnippet || "").trim().slice(0, 400),
-            reason: String(it.reason || "").trim(),
-            suggestedFix: String(it.suggestedFix || "").trim(),
-          };
-        })
-        .filter((it) => it.reason || it.suggestedFix);
-
-      const expectIssues =
-        /fail|chưa hoàn thành|cần sửa|lỗi|không đạt|0\/|thiếu|sai|reject|incomplete/i.test(
-          `${body.statusLabel || ""} ${teacherFeedback}`
-        );
-      if (issues.length === 0 && expectIssues && candidates.length > 1) {
-        lastValidEmptyResult = {
-          summary: String(parsed.summary || "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
-          rootCause: String(parsed.rootCause || "").trim(),
-          issues,
-          provider,
-          usedModel,
-        };
-        throw new Error("AI trả về 0 lỗi dù bài đang FAIL — đang chuyển AI kế tiếp để soi kỹ hơn.");
-      }
-
-      res.setHeader("Cache-Control", "no-store, private");
-      res.status(200).json({
-        ok: true,
-        summary: String(parsed.summary || "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
-        rootCause: String(parsed.rootCause || "").trim(),
-        issues,
-        provider,
-        usedModel,
-        durationMs: Date.now() - startedAt,
+      const r = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.1,
+          max_tokens: 1800,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(10000),
       });
-      return;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("0 lỗi dù bài đang FAIL")) {
-        markCandidateFailed(cand, msg);
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
+      rawText = d?.choices?.[0]?.message?.content || "";
+      usedModel = model;
+    }
+
+    const firstBrace = rawText.indexOf("{");
+    const lastBrace = rawText.lastIndexOf("}");
+    const jsonStr = firstBrace >= 0 && lastBrace > firstBrace ? rawText.slice(firstBrace, lastBrace + 1) : rawText;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(jsonStr);
+    } catch {
+      throw new Error("JSON không hợp lệ.");
+    }
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Dữ liệu rỗng.");
+    }
+    const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
+    const issues = rawIssues
+      .filter((x) => x && typeof x === "object")
+      .slice(0, 12)
+      .map((it) => {
+        const sev = String(it.severity || "error").toLowerCase();
+        const lineStart = Math.max(1, Number(it.lineStart) || 1);
+        return {
+          file: String(it.file || "code").trim(),
+          lineStart,
+          lineEnd: Math.max(lineStart, Number(it.lineEnd) || lineStart),
+          severity: sev === "warning" ? "warning" : sev === "suggestion" ? "suggestion" : "error",
+          codeSnippet: String(it.codeSnippet || "").trim().slice(0, 320),
+          reason: String(it.reason || "").trim(),
+          suggestedFix: String(it.suggestedFix || "").trim(),
+        };
+      })
+      .filter((it) => it.reason || it.suggestedFix);
+
+    const payload = {
+      summary: String(parsed.summary || "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
+      rootCause: String(parsed.rootCause || "").trim(),
+      issues,
+      provider,
+      usedModel,
+    };
+
+    if (issues.length === 0 && expectIssues && candidates.length > 1) {
+      lastValidEmptyResult = payload;
+      throw new Error("0 lỗi trên bài FAIL — ưu tiên kết quả từ AI song song còn lại.");
+    }
+    return payload;
+  };
+
+  // Race top 2 ready providers in PARALLEL so fastest valid answer wins in ~1.5-3.5s!
+  const errors = [];
+  const primaryBatch = candidates.slice(0, 2);
+  const restBatch = candidates.slice(2);
+
+  try {
+    const winner = await Promise.any(
+      primaryBatch.map((cand) =>
+        runCandidate(cand).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes("0 lỗi trên bài FAIL")) markCandidateFailed(cand, msg);
+          errors.push(msg);
+          throw err;
+        })
+      )
+    );
+    res.setHeader("Cache-Control", "no-store, private");
+    res.status(200).json({ ok: true, ...winner, durationMs: Date.now() - startedAt });
+    return;
+  } catch {
+    // Fallback to remaining candidates sequentially if both primary providers failed
+    for (const cand of restBatch) {
+      try {
+        const winner = await runCandidate(cand);
+        res.setHeader("Cache-Control", "no-store, private");
+        res.status(200).json({ ok: true, ...winner, durationMs: Date.now() - startedAt });
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.includes("0 lỗi trên bài FAIL")) markCandidateFailed(cand, msg);
+        errors.push(msg);
       }
-      errors.push(msg);
     }
   }
 
@@ -724,7 +784,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
         ? `${fPath} [REQUIRED TARGET FILE — MUST FIX & OUTPUT COMPLETE FILE]`
         : fPath;
     codeContextBlocks.push(
-      `===EXISTING_FILE: ${tag}===\n${content.slice(0, isTest ? 12000 : 6000)}\n===END_EXISTING_FILE===`
+      `===EXISTING_FILE: ${tag}===\n${content.slice(0, isTest ? 18000 : 12000)}\n===END_EXISTING_FILE===`
     );
   }
 
@@ -748,7 +808,13 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
       : "2. Output COMPLETE file contents (never leave TODO, pass, or NotImplementedError).",
     "3. Match EXACT function/class/CSS/SQL names, signatures, output strings, Vietnamese accents, and performance complexity.",
     isFixMode
-      ? "4. FIX MODE: Carefully inspect EVERY failing test/compiler/runtime error AND any READ-ONLY test file assertions. Rewrite EVERY broken section across ALL required target files so 100% of tests/checks PASS."
+      ? [
+          "4. FIX MODE — 100% PASS ENGINEERING CHECKLIST:",
+          "   a) PERFORMANCE / TIME-LIMIT TESTS (e.g. 100,000 items in 2s): NEVER sort, copy, iterate O(N), or build key lists inside query functions! Use direct O(log N) binary search (e.g. Python `bisect_left(arr, (min_price,))` / `bisect_right(arr, (max_price, '\\uffff', '\\uffff'))` or pure index binary search without `key=lambda` overhead on 100k loops).",
+          "   b) CLI / STDIN-STDOUT TESTS (e.g. main.py interactive menu): Trace EVERY simulated keystroke & expected output line inside the READ-ONLY test file character-by-character! Match EXACT item numbering, `|` separators, currency formatting, ordering, and Vietnamese text.",
+          "   c) CROSS-FILE CONSISTENCY: Ensure helper modules and entrypoints (e.g. `loc_gia.py` + `main.py`, or `.h` + `.c`) agree on every function name, return value, and tuple/object layout.",
+          "   d) Rewrite EVERY broken section across ALL required target files so 100% of assertions PASS on the very next test run.",
+        ].join("\n")
       : "4. Preserve working existing code and complete all missing parts cleanly.",
   ].join("\n");
 
@@ -770,10 +836,13 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   const isGroq = (c) =>
     String(c.apiKey || "").trim().startsWith("gsk_") ||
     String(c.baseUrl || "").includes("api.groq.com");
-  const candidates = filterReadyCandidates([
-    ...rawCands.filter(isGroq),
-    ...rawCands.filter((c) => !isGroq(c)),
-  ]);
+  // In FIX MODE (fixing failing unit tests / algorithmic performance / CLI scripts),
+  // prioritize stronger reasoning models (Gemini 2.5 Flash/Pro with thinking, GPT-5, Grok) BEFORE Groq!
+  const candidates = filterReadyCandidates(
+    isFixMode
+      ? [...rawCands.filter((c) => !isGroq(c)), ...rawCands.filter(isGroq)]
+      : [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))]
+  );
 
   if (candidates.length === 0) {
     res.status(400).json({ ok: false, error: "Chưa có AI API Key (Groq / Gemini / ChatGPT / Grok)." });
@@ -781,7 +850,6 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   }
 
   const errors = [];
-  let lastValidEmptyResult = null;
   for (const cand of candidates) {
     try {
       const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
@@ -791,7 +859,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
 
       if (provider === "gemini" || apiKey.startsWith("AIza")) {
         const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-        const models = pickGeminiFastModels(cand.model).slice(0, 2);
+        const models = (isFixMode ? pickGeminiStrongModels(cand.model) : pickGeminiFastModels(cand.model)).slice(0, 2);
         let gErr = "Gemini thất bại";
         for (const m of models) {
           const r = await fetch(
@@ -802,9 +870,11 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                generationConfig: buildFastGeminiGenCfg(m, 6500, false),
+                generationConfig: isFixMode
+                  ? buildStrongGeminiGenCfg(m, 8192)
+                  : buildFastGeminiGenCfg(m, 6500, false),
               }),
-              signal: AbortSignal.timeout(30000),
+              signal: AbortSignal.timeout(isFixMode ? 38000 : 30000),
             }
           );
           const d = await r.json().catch(() => null);
@@ -1186,6 +1256,75 @@ async function handleDirectGithubFetchStarter(req, bodyBuffer, res) {
   res.status(200).json({ ok: true, url: starterUrl, files });
 }
 
+async function handleDirectBenchmarkGemini(bodyBuffer, res) {
+  let body = {};
+  if (bodyBuffer) {
+    try { body = JSON.parse(bodyBuffer.toString("utf-8")); } catch {}
+  }
+  const rawKey = String(body.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (!rawKey) {
+    res.status(400).json({ ok: false, error: "Chưa nhập Gemini API Key." });
+    return;
+  }
+  const base = String(body.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
+    .trim()
+    .replace(/\/+$/, "");
+  const models =
+    Array.isArray(body.models) && body.models.length > 0
+      ? body.models.map((m) => String(m || "").trim()).filter(Boolean).slice(0, 10)
+      : GEMINI_BENCHMARK_MODELS;
+
+  const results = await Promise.all(
+    models.map(async (m) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(
+          `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(rawKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: "Reply OK" }] }],
+              generationConfig: buildFastGeminiGenCfg(m, 8, false),
+            }),
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        const durationMs = Date.now() - t0;
+        const d = await r.json().catch(() => null);
+        if (!r.ok) {
+          const errMsg = d?.error?.message || `HTTP ${r.status}`;
+          if (r.status === 404 || r.status === 429 || r.status === 503) {
+            setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+          }
+          return { model: m, ok: false, status: r.status, durationMs, error: errMsg.slice(0, 120) };
+        }
+        const parts = d?.candidates?.[0]?.content?.parts || [];
+        const text = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("").trim();
+        return { model: m, ok: Boolean(text), status: r.status, durationMs, error: text ? undefined : "Trả rỗng" };
+      } catch (err) {
+        return {
+          model: m,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - t0,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+        };
+      }
+    })
+  );
+
+  const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+  const fastestModel = okSorted[0]?.model || null;
+  res.setHeader("Cache-Control", "no-store, private");
+  res.status(200).json({
+    ok: okSorted.length > 0,
+    fastestModel,
+    fastestMs: okSorted[0]?.durationMs ?? null,
+    results: [...okSorted, ...results.filter((x) => !x.ok)],
+  });
+}
+
 /**
  * Vercel Serverless Same-Origin Proxy -> Backend (Render / Railway / Fly.io)
  * Works 100% reliably on Vite + Vercel Functions via rewrite:
@@ -1227,6 +1366,12 @@ export default async function handler(req, res) {
   // Direct GitHub starter/submission code fetch on Vercel Serverless (~250ms parallel, 0 Render hop!)
   if (req.method === "POST" && normalizedSubPath === "github/fetch-starter") {
     await handleDirectGithubFetchStarter(req, bodyBuffer, res);
+    return;
+  }
+
+  // Direct parallel speed benchmark for Gemini 4 & 3.x models (~1-3s!)
+  if (req.method === "POST" && normalizedSubPath === "ai/benchmark-gemini") {
+    await handleDirectBenchmarkGemini(bodyBuffer, res);
     return;
   }
 

@@ -555,13 +555,13 @@ export function HomeworkWorkspace({
             prev.map((hs) =>
               hs.sessionId === sid
                 ? {
-                    ...hs,
-                    totalCount: list.length,
-                    submittedCount: freshSubmitted,
-                    progressPct:
-                      list.length > 0 ? Math.round((freshSubmitted / list.length) * 100) : hs.progressPct,
-                    closed: Boolean(res.sessionResult?.closedAt),
-                  }
+                  ...hs,
+                  totalCount: list.length,
+                  submittedCount: freshSubmitted,
+                  progressPct:
+                    list.length > 0 ? Math.round((freshSubmitted / list.length) * 100) : hs.progressPct,
+                  closed: Boolean(res.sessionResult?.closedAt),
+                }
                 : hs
             )
           );
@@ -897,14 +897,16 @@ export function HomeworkWorkspace({
   const hasPythonTestFile = (list: GithubFileInput[]) =>
     list.some((f) => isPythonTestPath(f.path));
 
-  const handleRunPythonTest = async (filesOverride?: GithubFileInput[]) => {
+  const handleRunPythonTest = async (
+    filesOverride?: GithubFileInput[]
+  ): Promise<PyTestResultState | null> => {
     const targetFiles = filesOverride ?? files;
-    if (targetFiles.length === 0) return;
+    if (targetFiles.length === 0) return null;
     setTestingPy(true);
     setPyTestResult(null);
     try {
       const res = await testPythonHomeworkApi({ files: targetFiles });
-      const resultObj = {
+      const resultObj: PyTestResultState = {
         ok: Boolean(res.ok),
         syntaxOk: res.syntaxOk,
         ranTestFile: res.ranTestFile ?? null,
@@ -918,7 +920,7 @@ export function HomeworkWorkspace({
       setPyTestResult(resultObj);
       if (resultObj.ok) {
         const countInfo =
-          resultObj.totalPassedItems > 0 ? ` (${resultObj.totalPassedItems} mục đạt)` : "";
+          (resultObj.totalPassedItems ?? 0) > 0 ? ` (${resultObj.totalPassedItems} mục đạt)` : "";
         onToast(
           "success",
           resultObj.ranTestFile
@@ -928,11 +930,71 @@ export function HomeworkWorkspace({
       } else {
         onToast("error", "Test Python phát hiện lỗi — xem chi tiết từng mục hoặc bấm 'Gửi lỗi cho AI tự sửa'.");
       }
+      return resultObj;
     } catch (err) {
       onToast("error", err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       setTestingPy(false);
     }
+  };
+
+  // Detect leftover unrelated code files in workspace (language-agnostic: only flags files when
+  // tests or prompt positively reference OTHER code files in the workspace)
+  const unrelatedCodePaths = useMemo(() => {
+    const editable = files
+      .filter((f) => !isPythonTestPath(f.path) && !/\.md$/i.test(f.path))
+      .map((f) => f.path);
+    if (editable.length <= 1) return [] as string[];
+
+    const testText = files
+      .filter((f) => isPythonTestPath(f.path))
+      .map((f) => f.content)
+      .join("\n");
+    const signalText = `${testText}\n${selectedHw?.description || ""}`;
+    if (!signalText.trim()) return [] as string[];
+
+    const isReferencedIn = (p: string, txt: string) => {
+      const base = p.replace(/\\/g, "/").split("/").pop() || p;
+      const stem = base.replace(/\.[^.]+$/, "");
+      const safeStem = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const safeBase = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return (
+        txt.includes(base) ||
+        new RegExp(`\\b(?:import|from)\\s+${safeStem}\\b`).test(txt) ||
+        new RegExp(`#include\\s*["<]${safeBase}[">]`).test(txt) ||
+        new RegExp(`(?:require|from)\\s*\\(?\\s*["']\\.?\\/?${safeStem}(?:\\.[a-z]+)?["']`).test(txt) ||
+        new RegExp(`(?:src|href)\\s*=\\s*["'][^"']*${safeBase}["']`, "i").test(txt)
+      );
+    };
+
+    const keep = new Set<string>();
+    for (const p of editable) {
+      if (isReferencedIn(p, signalText)) keep.add(p);
+    }
+    if (keep.size === 0) return [] as string[];
+
+    // 1-hop dependency closure from kept files
+    const keptCode = files
+      .filter((f) => keep.has(f.path))
+      .map((f) => f.content)
+      .join("\n");
+    for (const p of editable) {
+      if (!keep.has(p) && isReferencedIn(p, keptCode)) keep.add(p);
+    }
+
+    return editable.filter((p) => !keep.has(p));
+  }, [files, selectedHw?.description]);
+
+  const handleCleanUnrelatedFiles = () => {
+    if (unrelatedCodePaths.length === 0) return;
+    const removeSet = new Set(unrelatedCodePaths);
+    setFiles((prev) => prev.filter((f) => !removeSet.has(f.path)));
+    setActiveFileIdx(0);
+    onToast(
+      "success",
+      `Đã xóa ${unrelatedCodePaths.length} file không liên quan: ${unrelatedCodePaths.join(", ")}`
+    );
   };
 
   const handleLoadExistingRepoFiles = async (silent = false): Promise<GithubFileInput[]> => {
@@ -991,7 +1053,7 @@ export function HomeworkWorkspace({
   const handleAiSolveHomework = async (
     overrideExtraNote?: string,
     isFixFromTest = false,
-    options?: { isReviewFix?: boolean }
+    options?: { isReviewFix?: boolean; isAutoRetry?: boolean; filesOverride?: GithubFileInput[] }
   ) => {
     if (!selectedHw) return;
     if (!isAiReady) {
@@ -1001,6 +1063,7 @@ export function HomeworkWorkspace({
     }
 
     const targetHwId = selectedHw.id;
+    const baseEditorFiles = options?.filesOverride ?? files;
     setSolvingAi(true);
     setAiSummary(null);
     setPyTestResult(null);
@@ -1008,14 +1071,14 @@ export function HomeworkWorkspace({
       // 1. If fixing a failed test, pass the CURRENT editor files (exact broken code + read-only test file) so AI fixes the real error!
       // Otherwise, read existing files from the selected GitHub repo/folder first.
       let existingRepoFiles: GithubFileInput[] = [];
-      if (isFixFromTest && files.length > 0) {
-        existingRepoFiles = files;
+      if (isFixFromTest && baseEditorFiles.length > 0) {
+        existingRepoFiles = baseEditorFiles;
       } else if (readRepoBeforeAi && githubConfig.token.trim() && effectiveOwner && repoName.trim()) {
         existingRepoFiles = await handleLoadExistingRepoFiles(true);
       }
 
       // 2. Only auto-fetch starter files from LMS GitHub link if repo/folder had NO files yet
-      let starterForAi = existingRepoFiles.length > 0 ? [] : files;
+      let starterForAi = existingRepoFiles.length > 0 ? [] : baseEditorFiles;
       if (
         existingRepoFiles.length === 0 &&
         starterForAi.length === 0 &&
@@ -1124,7 +1187,34 @@ export function HomeworkWorkspace({
         );
         if (hasPythonTestFile(mergedList)) {
           onToast("success", `AI đã giải xong ${res.files.length} tệp! Đang chạy file test có sẵn...`);
-          void handleRunPythonTest(mergedList);
+          const testOut = await handleRunPythonTest(mergedList);
+          if (
+            isFixFromTest &&
+            !options?.isAutoRetry &&
+            testOut &&
+            !testOut.ok &&
+            selectedHwIdRef.current === targetHwId
+          ) {
+            const failedItems = (testOut.testRuns ?? [])
+              .flatMap((tr) => (tr.failedItems ?? []).map((it) => `- [${tr.file}] ${it}`))
+              .join("\n");
+            const freshLog = `${testOut.stdout || ""}\n${testOut.stderr || ""}`.trim().slice(-3200);
+            const retryPrompt = [
+              "VÒNG SỬA LỖI TỰ ĐỘNG #2 (Vòng 1 vẫn chưa PASS hết — BẮT BUỘC sửa triệt để 100%):",
+              failedItems ? `CÁC TEST CASE VẪN ĐANG FAIL:\n${failedItems}` : "",
+              `LOG CHẠY TEST MỚI NHẤT:\n${freshLog}`,
+              "HÃY ĐỌC KỸ FILE TEST CHỈ ĐỌC VÀ SỬA ĐÚNG TỪNG ASSERTION + HIỆU NĂNG O(log N) + ĐỊNH DẠNG IN RA.",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            onToast("info", "Test vẫn còn lỗi — AI đang tự động sửa vòng 2 để đạt 100% PASS...");
+            setSolvingAi(false);
+            void handleAiSolveHomework(retryPrompt, true, {
+              isAutoRetry: true,
+              filesOverride: mergedList,
+            });
+            return;
+          }
         } else {
           onToast("success", `AI đã giải xong ${res.files.length} tệp! Kiểm tra rồi bấm Push GitHub.`);
         }
@@ -1264,14 +1354,14 @@ export function HomeworkWorkspace({
       .map((f) => f.path);
     const referencedFiles = testContents
       ? editableCodeFiles.filter((p) => {
-          const base = p.replace(/\\/g, "/").split("/").pop() || p;
-          const stem = base.replace(/\.[^.]+$/, "");
-          const safeStem = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          return (
-            testContents.includes(base) ||
-            new RegExp(`\\b(?:import|from)\\s+${safeStem}\\b`).test(testContents)
-          );
-        })
+        const base = p.replace(/\\/g, "/").split("/").pop() || p;
+        const stem = base.replace(/\.[^.]+$/, "");
+        const safeStem = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return (
+          testContents.includes(base) ||
+          new RegExp(`\\b(?:import|from)\\s+${safeStem}\\b`).test(testContents)
+        );
+      })
       : [];
     const targetPaths = referencedFiles.length > 0 ? referencedFiles : editableCodeFiles;
     const fullLog = `${pyTestResult.stdout || ""}\n${pyTestResult.stderr || ""}`.trim();
@@ -1400,28 +1490,16 @@ export function HomeworkWorkspace({
             `${statusLabel || ""} ${reviewText}`
           );
 
-        const callAnalyze = () =>
-          analyzeTeacherReviewWithAiApi({
-            aiConfig,
-            title: selectedHw.title,
-            description: selectedHw.description,
-            teacherFeedback: reviewText,
-            statusLabel,
-            courseName: course?.name,
-            sessionName: selectedSessionMeta?.sessionName,
-            codeFiles: targetFiles,
-          });
-
-        let res = await callAnalyze();
-        // Auto-retry once if a FAIL homework unexpectedly returned 0 issues (e.g. model hiccup)
-        if (
-          selectedHwIdRef.current === targetHwId &&
-          res.ok &&
-          (res.issues?.length ?? 0) === 0 &&
-          isFailHint
-        ) {
-          res = await callAnalyze();
-        }
+        const res = await analyzeTeacherReviewWithAiApi({
+          aiConfig,
+          title: selectedHw.title,
+          description: selectedHw.description,
+          teacherFeedback: reviewText,
+          statusLabel,
+          courseName: course?.name,
+          sessionName: selectedSessionMeta?.sessionName,
+          codeFiles: targetFiles,
+        });
 
         if (selectedHwIdRef.current !== targetHwId) return;
 
@@ -1478,12 +1556,12 @@ export function HomeworkWorkspace({
     const hasNote = Boolean(sessionTeacherNote && sessionTeacherNote.trim());
     const latestFailedSub =
       selectedSubState.latestSub &&
-      selectedSubState.latestSub.aiDecision &&
-      selectedSubState.latestSub.aiDecision.toUpperCase() !== "PASS"
+        selectedSubState.latestSub.aiDecision &&
+        selectedSubState.latestSub.aiDecision.toUpperCase() !== "PASS"
         ? selectedSubState.latestSub
         : hwSubmissions.find(
-            (s) => s.aiDecision && s.aiDecision.toUpperCase() !== "PASS" && Boolean(s.aiSummary)
-          );
+          (s) => s.aiDecision && s.aiDecision.toUpperCase() !== "PASS" && Boolean(s.aiSummary)
+        );
     const isFailedHw = Boolean(latestFailedSub) || selectedSubState.isFailed;
     if (rel.length === 0 && !hasNote && !isFailedHw) return;
 
@@ -1814,13 +1892,12 @@ export function HomeworkWorkspace({
                   {/* Prominent Submitted Status Banner so users immediately know they already submitted */}
                   {selectedSubState.isSubmitted && (
                     <div
-                      className={`hw-submitted-banner ${
-                        selectedSubState.isPassed
+                      className={`hw-submitted-banner ${selectedSubState.isPassed
                           ? "is-pass"
                           : isMarkedIncomplete
                             ? "is-fail"
                             : "is-submitted"
-                      }`}
+                        }`}
                     >
                       <div className="hw-submitted-banner-head">
                         <div className="hw-submitted-banner-title">
@@ -2110,8 +2187,8 @@ export function HomeworkWorkspace({
                                     {rev.status && (
                                       <span
                                         className={`badge ${/fail|incomplete|reject|chưa|không/i.test(rev.status)
-                                            ? "badge-danger"
-                                            : "badge-success"
+                                          ? "badge-danger"
+                                          : "badge-success"
                                           }`}
                                       >
                                         {rev.status}
@@ -2417,9 +2494,15 @@ export function HomeworkWorkspace({
                 );
               }}
               onDeleteFile={(idx) => {
+                const removed = files[idx];
                 setFiles((prev) => prev.filter((_, i) => i !== idx));
                 setActiveFileIdx(0);
+                if (removed) {
+                  onToast("info", `Đã xóa file ${removed.path} khỏi workspace.`);
+                }
               }}
+              unrelatedPaths={unrelatedCodePaths}
+              onCleanUnrelatedFiles={handleCleanUnrelatedFiles}
               onAddFile={handleAddFileByName}
               onRunTests={() => handleRunPythonTest()}
               onAiFixFromTest={handleAiFixFromTest}
