@@ -46,7 +46,7 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
       const url = `${base}/models/${encodeURIComponent(cleanM)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const genCfg = {
         temperature: 0.12,
-        maxOutputTokens: 160,
+        maxOutputTokens: 110,
         ...(cleanM.includes("2.5") && !cleanM.includes("pro")
           ? { thinkingConfig: { thinkingBudget: 0 } }
           : {}),
@@ -109,7 +109,7 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
       body: JSON.stringify({
         model: m,
         temperature: 0.12,
-        max_tokens: 160,
+        max_tokens: 110,
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
@@ -147,9 +147,9 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
     return;
   }
 
-  const prefixTrim = String(body.prefix || "").slice(-1100);
-  const suffixTrim = String(body.suffix || "").slice(0, 280);
-  const hintTrim = String(body.homeworkHint || "").trim().slice(0, 300);
+  const prefixTrim = String(body.prefix || "").slice(-650);
+  const suffixTrim = String(body.suffix || "").slice(0, 140);
+  const hintTrim = String(body.homeworkHint || "").trim().slice(0, 220);
   const lastLine = prefixTrim.split(/\r?\n/).pop() || "";
   const isAtCommentEnd = /^\s*(?:#|\/\/|--|\/\*|\*)\s*\S+/.test(lastLine) && !prefixTrim.endsWith("\n");
 

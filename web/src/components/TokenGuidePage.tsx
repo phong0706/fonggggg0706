@@ -134,16 +134,17 @@ const GUIDE_SLIDES: GuideSlide[] = [
   {
     id: "ai-1",
     category: "ai",
-    stepBadge: "Gemini AI · 1 bước",
-    title: "Lấy Gemini API Key miễn phí từ Google AI Studio",
+    stepBadge: "Multi-AI · 1-Click",
+    title: "Lấy API Key miễn phí (Groq ~0.2s & Google Gemini) + Bật Failover Pool",
     image: "/guides/ai-step1-aistudio.svg",
     width: 1200,
     height: 640,
-    caption: "Hỗ trợ dán nhiều key cách nhau dấu phẩy (key1,key2,key3) để tự xoay vòng tránh lỗi 429.",
+    caption: "Mỗi AI có ô nhập key riêng (Gemini, Groq, ChatGPT, Grok, Ollama). Nhập từ 2 AI trở lên sẽ tự bật Failover Pool!",
     bullets: [
-      "Mũi tên (1): Mở aistudio.google.com/app/apikey → đăng nhập Google → chọn Get API key.",
-      "Mũi tên (2): Bấm nút + Create API key → chọn hoặc tạo 1 project bất kỳ → Create key.",
-      "Mũi tên (3): Bấm Copy mã AIzaSy... rồi quay lại Cài Đặt → bấm Dán & Test AI ngay.",
+      "Mũi tên (1) & (2): Lấy Google Gemini Key miễn phí tại aistudio.google.com/app/apikey (mã AIzaSy..., hỗ trợ nhiều key cách nhau dấu phẩy để xoay vòng).",
+      "Khuyên dùng thêm Groq Key miễn phí (console.groq.com/keys, mã gsk_...) để Copilot gợi ý code siêu tốc ~0.2s — hoàn toàn miễn phí!",
+      "Mũi tên (3): Vào Cài Đặt → mục 3 → dán từng key vào đúng ô riêng (Gemini / Groq / ChatGPT / xAI Grok) rồi bấm Test. Chế độ auto-fastest tự chọn model nhanh nhất và tự nâng AI mạnh khi gặp bài khó.",
+      "Tự động dự phòng: Khi nhập nhiều AI cùng lúc, nếu 1 AI hết credit/lỗi 429/chậm, web tự nhảy ngay sang AI kế tiếp mà không gián đoạn!",
     ],
   },
   {
@@ -167,7 +168,7 @@ const CATEGORIES: Array<{ id: GuideCategory; label: string; icon: typeof BookOpe
   { id: "all", label: "Tất cả (8 ảnh)", icon: BookOpen },
   { id: "lms", label: "1. Rikkei LMS", icon: KeyRound },
   { id: "github", label: "2. GitHub PAT", icon: Github },
-  { id: "ai", label: "3. Gemini AI Key", icon: Bot },
+  { id: "ai", label: "3. Multi-AI Key", icon: Bot },
   { id: "sync", label: "4. Đồng bộ ĐT", icon: Smartphone },
 ];
 
@@ -240,6 +241,15 @@ export function TokenGuidePage({ onOpenSettings }: TokenGuidePageProps) {
             style={{ textDecoration: "none" }}
           >
             <Bot size={13} /> Lấy Gemini Key
+          </a>
+          <a
+            href="https://console.groq.com/keys"
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-sm"
+            style={{ textDecoration: "none" }}
+          >
+            <Sparkles size={13} /> Lấy Groq Key (~0.2s)
           </a>
           <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>
             <Settings size={13} /> Vào Cài Đặt dán Token
@@ -325,6 +335,41 @@ export function TokenGuidePage({ onOpenSettings }: TokenGuidePageProps) {
             </ul>
           </article>
         ))}
+
+        {/* Section 5: Quick Usage Cheat-Sheet for VS Code Mini, Copilot, Runner & Privacy */}
+        <article className="guide-card">
+          <div className="guide-card-head">
+            <div className="guide-card-title-group">
+              <span className="guide-step-badge">Cẩm nang nhanh · VS Code Mini &amp; Bảo mật</span>
+              <h2 className="guide-card-title">
+                Phím tắt Copilot, Chạy code mọi ngôn ngữ &amp; Quy trình làm bài chuẩn
+              </h2>
+            </div>
+            <button type="button" className="btn btn-xs btn-primary" onClick={onOpenSettings}>
+              <Settings size={12} /> Mở Cài Đặt
+            </button>
+          </div>
+          <ul className="guide-bullets">
+            <li>
+              <b>Copilot gợi ý code thời gian thực:</b> Gõ code hoặc gõ comment tiếng Việt (vd: <code># hàm tính tổng 2 số</code>) → chữ mờ tự hiện ra → bấm <b>Tab</b> để nhận, <b>Esc</b> để bỏ, hoặc bấm nút <b>Gợi ý</b> (<code>Alt + \</code>) để gọi ngay.
+            </li>
+            <li>
+              <b>AI Sửa đoạn bôi đen (<code>Ctrl + I</code>):</b> Bôi đen 1 hàm/đoạn code → nhấn <code>Ctrl + I</code> (hoặc nút <b>AI Sửa</b>) → gõ yêu cầu ngắn (*"tối ưu O(n)"*, *"thêm xử lý lỗi"*) để AI sửa đúng đoạn đó.
+            </li>
+            <li>
+              <b>Extensions tích hợp (nút <code>Ext</code>):</b> Bật/tắt Copilot, bộ Snippets &amp; IntelliSense 0ms cho 10 ngôn ngữ, <b>Live Server Preview</b> (HTML/CSS/JS), <b>Format Code</b> (<code>Shift + Alt + F</code>), tô màu ngoặc &amp; Word Wrap.
+            </li>
+            <li>
+              <b>Chạy code trực tiếp (nút <code>▶ Run</code>):</b> Hỗ trợ <b>Python</b>, <b>Node.js</b>, <b>HTML/CSS Live Preview</b> ngay lập tức (+ <b>C, C++, TypeScript, SQL</b> trên Docker Render), có sẵn ô nhập <b>Input (stdin)</b> cho <code>input()</code> / <code>scanf()</code> / <code>cin &gt;&gt;</code> và nút <b>Test</b> chạy file test gốc (khóa chỉ đọc).
+            </li>
+            <li>
+              <b>Nhận biết bài đã nộp &amp; Nhận xét GV:</b> Mọi bài đã nộp đều hiện nhãn xanh <b>✓ Đã nộp / ✓ Đạt / ⚠ Cần sửa</b> và banner chi tiết kèm nút tải lại code đã nộp; tab <b>Nhận xét &amp; Lỗi</b> tự đối chiếu nhận xét giảng viên bằng text &amp; xem <b>Diff</b> trước/sau sửa.
+            </li>
+            <li>
+              <b>Bảo mật &amp; Ẩn IP:</b> Proxy Vercel tự cắt sạch IP thật, <code>User-Agent</code>, Cookie, <code>Referer</code>; ẩn danh SHA-256 ID người dùng; tự che token/email/SĐT trong API Log.
+            </li>
+          </ul>
+        </article>
       </div>
 
       {/* Fullscreen Lightbox Modal rendered via Portal above topbar & footer LogDrawer */}

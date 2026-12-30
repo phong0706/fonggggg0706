@@ -3078,10 +3078,10 @@ export async function completeCodeWithAi(
   fallbackNote?: string;
 }> {
   const startedAt = Date.now();
-  // Ultra-compact FIM context (~1100 prefix + ~280 suffix) cuts prompt latency dramatically
-  const prefixTrim = (params.prefix || "").slice(-1100);
-  const suffixTrim = (params.suffix || "").slice(0, 280);
-  const hintTrim = (params.homeworkHint || "").trim().slice(0, 320);
+  // Ultra-slim FIM context (~650 prefix + ~140 suffix) for lowest possible TTFT
+  const prefixTrim = (params.prefix || "").slice(-650);
+  const suffixTrim = (params.suffix || "").slice(0, 140);
+  const hintTrim = (params.homeworkHint || "").trim().slice(0, 220);
   const lastPrefixLine = prefixTrim.split(/\r?\n/).pop() || "";
   const isAtCommentEnd =
     /^\s*(?:#|\/\/|--|\/\*|\*)\s*\S+/.test(lastPrefixLine) &&
@@ -3160,7 +3160,7 @@ export async function completeCodeWithAi(
       {
         preferStrongerModel: false,
         plainTextMode: true,
-        maxOutputTokens: 160,
+        maxOutputTokens: 110,
         signal: params.signal,
       }
     );

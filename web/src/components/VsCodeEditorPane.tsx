@@ -184,7 +184,9 @@ export function VsCodeEditorPane({
   const githubTokenRef = useRef(githubToken);
   const homeworkHintRef = useRef(homeworkHint);
   const copilotEnabledRef = useRef(extPrefs.copilot);
+  const autoInsertRef = useRef(extPrefs.autoInsert);
   const copilotEngineRef = useRef<CopilotEngineMode>(extPrefs.copilotEngine);
+  const lastAutoInsertedAtRef = useRef(0);
   const activeFileRef = useRef<GithubFileInput | null>(null);
   const activeIsTestRef = useRef(false);
   const isComposingRef = useRef(false);
@@ -213,6 +215,7 @@ export function VsCodeEditorPane({
   useEffect(() => {
     snippetsEnabledRef.current = extPrefs.snippets;
     copilotEnabledRef.current = extPrefs.copilot;
+    autoInsertRef.current = extPrefs.autoInsert;
     copilotEngineRef.current = extPrefs.copilotEngine;
     saveVscExtensionPrefs(extPrefs);
   }, [extPrefs]);
@@ -410,6 +413,11 @@ export function VsCodeEditorPane({
             }
           }
 
+          // Avoid cascading loops right after an automatic insertion
+          if (!isExplicit && Date.now() - lastAutoInsertedAtRef.current < 1200) {
+            return { items: [] };
+          }
+
           // Allow triggering on newly indented lines OR Vietnamese comments (`# tính tổng`), require >= 3 chars
           if (!isExplicit && prefix.trim().length < 3) {
             return { items: [] };
@@ -418,9 +426,9 @@ export function VsCodeEditorPane({
           // Cancel any stale in-flight AI request immediately before debouncing
           copilotAbortRef.current?.abort();
 
-          // Snappy 140ms adaptive debounce (down from 350ms)
+          // Ultra-snappy 60ms debounce for near-instant responsiveness
           if (!isExplicit) {
-            await new Promise((r) => setTimeout(r, 140));
+            await new Promise((r) => setTimeout(r, 60));
             if (token.isCancellationRequested || isComposingRef.current) {
               return { items: [] };
             }
@@ -475,6 +483,32 @@ export function VsCodeEditorPane({
               completion: res.completion,
               usedModel: res.usedModel || "AI",
             };
+
+            // AUTO-INSERT MODE (no Tab required!): if cursor is still at the exact position, insert cleanly with Ctrl+Z undo stop!
+            if (autoInsertRef.current && editorRef.current) {
+              const curPos = editorRef.current.getPosition();
+              if (
+                curPos &&
+                curPos.lineNumber === position.lineNumber &&
+                curPos.column === position.column
+              ) {
+                lastAutoInsertedAtRef.current = Date.now();
+                editorRef.current.pushUndoStop();
+                editorRef.current.executeEdits("copilot-auto-insert", [
+                  {
+                    range: insertRange,
+                    text: res.completion,
+                    forceMoveMarkers: true,
+                  },
+                ]);
+                editorRef.current.pushUndoStop();
+                setCopilotStatus(
+                  `⚡ Đã tự chèn · ${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms (Ctrl+Z để hoàn tác)`
+                );
+                return { items: [] };
+              }
+            }
+
             setCopilotStatus(
               `✓ ${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms · Nhấn Tab để nhận${res.fallbackNote ? ` (${res.fallbackNote})` : ""}`
             );
@@ -699,13 +733,29 @@ export function VsCodeEditorPane({
             onClick={() => toggleExt("copilot")}
             title={
               copilotReady
-                ? "Bật/tắt AI Copilot Ghost-Text (hỗ trợ GitHub Token Models GPT-4o-mini & AI Key · bấm Tab nhận, Alt+\\ gọi ngay)"
-                : "Nhập GitHub Token hoặc AI API Key ở mục Cài Đặt để dùng Copilot Ghost-Text"
+                ? "Bật/tắt AI Copilot gợi ý code tự động"
+                : "Nhập AI API Key ở mục Cài Đặt để dùng Copilot"
             }
           >
             {copilotBusy ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
             Copilot {extPrefs.copilot ? "ON" : "OFF"}
           </button>
+
+          {/* Auto-Insert toggle (no Tab required) */}
+          {extPrefs.copilot && activeFile && !activeIsTest && (
+            <button
+              type="button"
+              className={`btn btn-xs ${extPrefs.autoInsert ? "btn-success" : ""}`}
+              onClick={() => toggleExt("autoInsert")}
+              title={
+                extPrefs.autoInsert
+                  ? "Đang BẬT Tự chèn: AI tự điền code không cần bấm Tab (Ctrl+Z để hoàn tác)"
+                  : "Đang TẮT Tự chèn: hiện chữ mờ, bấm Tab để nhận"
+              }
+            >
+              {extPrefs.autoInsert ? "Auto-chèn ON" : "Bấm Tab"}
+            </button>
+          )}
 
           {/* 1-click trigger Copilot ghost-text right now */}
           {activeFile && !activeIsTest && (

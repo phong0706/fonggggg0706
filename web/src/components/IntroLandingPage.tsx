@@ -13,7 +13,6 @@ import {
   MessageCircleHeart,
   Radio,
   Rocket,
-  Search,
   Settings,
   ShieldAlert,
   Smartphone,
@@ -66,36 +65,36 @@ const FEATURES: Array<{
   },
   {
     tab: "homework",
-    tag: "VS CODE MINI + GIT PAT",
-    title: "Bài Tập & GitHub Trọn Gói",
-    desc: "Đồng bộ 100% đề bài đầy đủ + hình ảnh minh họa thật qua token, trình soạn code Monaco có phóng to toàn màn hình, chạy test Python thật & đẩy thẳng GitHub.",
+    tag: "COPILOT 0ms · 10 NGÔN NGỮ",
+    title: "VS Code Mini + Copilot & Universal Runner",
+    desc: "Gợi ý code ghost-text thời gian thực (0ms + AI, hiểu tiếng Việt), AI Sửa (Ctrl+I), Extensions tích hợp, Live Preview HTML/CSS/JS và chạy trực tiếp Python, Node.js, C/C++, TS, SQL + stdin.",
     accent: "cyan",
     icon: FileCode2,
-    cta: "Mở Bài Tập & GitHub",
+    cta: "Mở VS Code Mini",
   },
   {
     tab: "homework",
-    tag: "AI REVIEW · DIFF",
-    title: "Phân Tích Nhận Xét GV & Đối Chiếu Code",
-    desc: "Tự so sánh code cũ với nhận xét giảng viên bằng text (không tự sửa code), chỉ đúng dòng sai. Khi bấm AI Tự sửa sẽ hiện Diff Trước / Sau song song cực rõ.",
+    tag: "ĐÃ NỘP BÀI · AI REVIEW · DIFF",
+    title: "Cảnh Báo Đã Nộp & Đối Chiếu Nhận Xét GV",
+    desc: "Banner nổi bật báo rõ bài đã nộp / đạt / cần sửa (không bao giờ nhầm lẫn). Tự phân tích nhận xét giảng viên bằng text & đối chiếu Diff code Trước / Sau song song.",
     accent: "emerald",
     icon: GitCompare,
-    cta: "Xem & Đối Chiếu",
+    cta: "Xem Bài Tập & Diff",
   },
   {
-    tab: "unlock",
-    tag: "CTRL + K · SLIDE",
-    title: "Kho Slide & Tìm Kiếm Toàn Cục",
-    desc: "Gom toàn bộ slide bài giảng & tài liệu lớp học vào ngăn kéo gọn nhẹ. Nhấn Ctrl + K ở bất kỳ đâu để nhảy thẳng tới đúng môn, buổi hoặc bài học.",
+    tab: "settings",
+    tag: "MULTI-AI POOL · AUTO 2026",
+    title: "Chạy Cùng Lúc Nhiều AI (Groq · Gemini · GPT-5 · Grok)",
+    desc: "Mỗi AI có ô nhập key riêng biệt. Tự ưu tiên model nhanh nhất (~0.2s Groq / Flash-Lite), bài khó tự nâng AI mạnh (Pro / GPT-5.2 / Grok 4.7), lỗi tự nhảy sang AI kế tiếp.",
     accent: "purple",
-    icon: Search,
-    cta: "Khám Phá Ngay",
+    icon: Bot,
+    cta: "Cấu Hình AI Pool",
   },
   {
     tab: "guide",
-    tag: "8 ẢNH · ĐỒNG BỘ RKSYNC",
-    title: "Hướng Dẫn Trực Quan & Đồng Bộ ĐT",
-    desc: "Trang hướng dẫn 8 ảnh có mũi tên chi tiết (Bookmarklet, F12, GitHub PAT, Gemini AI) kèm mã RKSYNC đồng bộ cả 3 khóa sang điện thoại trong 1 giây.",
+    tag: "8 ẢNH · ẨN IP · RKSYNC",
+    title: "Hướng Dẫn A–Z, Đồng Bộ ĐT & Bảo Mật Ẩn IP",
+    desc: "8 ảnh mũi tên trực quan + cẩm nang phím tắt VS Code Mini. Proxy cắt sạch IP thật/User-Agent, ẩn danh SHA-256 & mã RKSYNC đồng bộ sang điện thoại trong 1 giây.",
     accent: "blue",
     icon: BookOpen,
     cta: "Xem Hướng Dẫn",
@@ -148,9 +147,10 @@ export function IntroLandingPage({
 
           <p className="landing-subtitle">
             Tích hợp <b>Unlock song song nhiều khóa</b>, <b>Radar Quiz đầu/cuối giờ</b>,{" "}
-            <b>VS Code Mini + chạy test Python thật</b>, <b>AI soi nhận xét giảng viên</b>{" "}
-            và <b>đẩy bài GitHub PAT</b> — tất cả đồng bộ trực tiếp bằng token cá nhân
-            ngay trên trình duyệt, mượt trên cả máy tính lẫn điện thoại.
+            <b>VS Code Mini + Copilot thời gian thực &amp; chạy code 10 ngôn ngữ</b>,{" "}
+            <b>Multi-AI Failover Pool (Groq · Gemini · GPT-5 · Grok)</b>,{" "}
+            <b>AI soi nhận xét giảng viên + Diff</b> và <b>bảo mật ẩn IP người dùng</b>{" "}
+            — mượt trên cả máy tính lẫn điện thoại.
           </p>
 
           <div className="landing-cta-row">
@@ -215,16 +215,16 @@ export function IntroLandingPage({
           </div>
           <div className="landing-stat-chips">
             <div className="landing-stat-chip">
-              <strong className="mono">184</strong>
-              <span>API LMS tích hợp</span>
+              <strong className="mono">10+</strong>
+              <span>Ngôn ngữ &amp; Runner</span>
             </div>
             <div className="landing-stat-chip">
               <strong className="mono">0ms</strong>
-              <span>Chuyển bài có cache</span>
+              <span>Copilot &amp; Cache</span>
             </div>
             <div className="landing-stat-chip">
-              <strong className="mono">100%</strong>
-              <span>Lưu token cục bộ</span>
+              <strong className="mono">5 AI</strong>
+              <span>Failover tự động</span>
             </div>
           </div>
         </div>

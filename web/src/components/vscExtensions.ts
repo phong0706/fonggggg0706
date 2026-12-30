@@ -5,6 +5,7 @@ export type CopilotEngineMode = "auto" | "github" | "ai";
 
 export interface VscExtensionPrefs {
   copilot: boolean;
+  autoInsert: boolean;
   copilotEngine: CopilotEngineMode;
   snippets: boolean;
   livePreview: boolean;
@@ -14,6 +15,7 @@ export interface VscExtensionPrefs {
 
 export const DEFAULT_VSC_EXTENSIONS: VscExtensionPrefs = {
   copilot: true,
+  autoInsert: true,
   copilotEngine: "ai",
   snippets: true,
   livePreview: true,
@@ -31,6 +33,7 @@ export function loadVscExtensionPrefs(): VscExtensionPrefs {
     const eng = parsed.copilotEngine;
     return {
       copilot: parsed.copilot !== false,
+      autoInsert: parsed.autoInsert !== false,
       copilotEngine: eng === "github" || eng === "auto" ? eng : "ai",
       snippets: parsed.snippets !== false,
       livePreview: parsed.livePreview !== false,
