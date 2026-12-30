@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import express, { type Request, type Response } from "express";
@@ -40,7 +40,9 @@ import {
 } from "./normalizer.ts";
 import {
   analyzeTeacherReviewWithAi,
+  completeCodeWithAi,
   extractReadingPlainText,
+  inlineEditCodeWithAi,
   listAiModels,
   sanitizeHomeworkDescription,
   solveHomeworkWithAi,
@@ -3868,6 +3870,309 @@ app.post("/api/lms/homework/order", async (req: Request, res: Response) => {
     error: result.ok ? undefined : result.error,
     traces: [result.trace],
   });
+});
+
+app.post("/api/ai/code-complete", async (req: Request, res: Response) => {
+  const { aiConfig, filePath, language, prefix, suffix } = req.body ?? {};
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI." });
+    return;
+  }
+  try {
+    const result = await completeCodeWithAi(aiConfig as AiConfig, {
+      filePath: typeof filePath === "string" ? filePath : "main.py",
+      language: typeof language === "string" ? language : "plaintext",
+      prefix: typeof prefix === "string" ? prefix : "",
+      suffix: typeof suffix === "string" ? suffix : "",
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/ai/inline-edit", async (req: Request, res: Response) => {
+  const { aiConfig, filePath, language, selectedCode, instruction, surroundingContext } =
+    req.body ?? {};
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI." });
+    return;
+  }
+  if (typeof selectedCode !== "string" || typeof instruction !== "string" || !instruction.trim()) {
+    res.status(400).json({ ok: false, error: "Thiếu đoạn code hoặc yêu cầu chỉnh sửa." });
+    return;
+  }
+  try {
+    const result = await inlineEditCodeWithAi(aiConfig as AiConfig, {
+      filePath: typeof filePath === "string" ? filePath : "main.py",
+      language: typeof language === "string" ? language : "plaintext",
+      selectedCode,
+      instruction,
+      surroundingContext:
+        typeof surroundingContext === "string" ? surroundingContext : undefined,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+/** Spawn a process with piped stdin, hard timeout, and capped output for Universal Runner */
+function spawnWithStdin(
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; stdin?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv }
+): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; spawnError?: string }> {
+  return new Promise((resolve) => {
+    const MAX_OUT = 100_000;
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let finished = false;
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, args, {
+        cwd: opts.cwd,
+        env: opts.env ?? process.env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      resolve({
+        exitCode: 1,
+        stdout: "",
+        stderr: err instanceof Error ? err.message : String(err),
+        timedOut: false,
+        spawnError: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }, opts.timeoutMs ?? 8000);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < MAX_OUT) {
+        stdout += chunk.toString("utf-8").slice(0, MAX_OUT - stdout.length);
+      }
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < MAX_OUT) {
+        stderr += chunk.toString("utf-8").slice(0, MAX_OUT - stderr.length);
+      }
+    });
+
+    child.on("error", (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({
+        exitCode: 127,
+        stdout,
+        stderr: stderr || err.message,
+        timedOut: false,
+        spawnError: err.message,
+      });
+    });
+
+    child.on("close", (code) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({
+        exitCode: typeof code === "number" ? code : timedOut ? 124 : 1,
+        stdout,
+        stderr: timedOut ? `${stderr}\n[Timeout] Chương trình chạy quá ${(opts.timeoutMs ?? 8000) / 1000}s nên đã dừng tự động.`.trim() : stderr,
+        timedOut,
+      });
+    });
+
+    try {
+      if (opts.stdin !== undefined) {
+        child.stdin?.write(opts.stdin);
+      }
+      child.stdin?.end();
+    } catch {
+      // ignore EPIPE if process exited immediately
+    }
+  });
+}
+
+app.post("/api/homework/run-code", async (req: Request, res: Response) => {
+  const { files, entryFile, stdin } = req.body ?? {};
+  if (!Array.isArray(files) || files.length === 0) {
+    res.status(400).json({ ok: false, error: "Chưa có tệp code nào để chạy." });
+    return;
+  }
+
+  const startedAt = Date.now();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rk-uni-run-"));
+
+  try {
+    const writtenPaths: string[] = [];
+    for (const raw of files as Array<{ path?: string; content?: string }>) {
+      const rel = String(raw?.path ?? "")
+        .replace(/\\/g, "/")
+        .replace(/^\/+/, "");
+      if (!rel || rel.includes("..")) continue;
+      const full = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, String(raw?.content ?? ""), "utf-8");
+      writtenPaths.push(rel);
+    }
+
+    const cleanEntry = String(entryFile ?? "")
+      .replace(/\\/g, "/")
+      .replace(/^\/+/, "");
+    const target =
+      (cleanEntry && writtenPaths.includes(cleanEntry) ? cleanEntry : null) ||
+      writtenPaths[0];
+    if (!target) {
+      res.status(400).json({ ok: false, error: "Không tìm thấy tệp cần chạy." });
+      return;
+    }
+
+    const ext = path.extname(target).toLowerCase();
+    const stdinText = typeof stdin === "string" ? stdin : "";
+    const baseEnv = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
+
+    let runner = ext.replace(".", "") || "unknown";
+    let result: { exitCode: number; stdout: string; stderr: string; timedOut: boolean; spawnError?: string };
+
+    if (ext === ".py") {
+      runner = "python3";
+      result = await spawnWithStdin(PYTHON_BIN, ["-X", "utf8", target], {
+        cwd: tmpDir,
+        stdin: stdinText,
+        timeoutMs: 8000,
+        env: baseEnv,
+      });
+    } else if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
+      runner = "node";
+      result = await spawnWithStdin(process.execPath, [target], {
+        cwd: tmpDir,
+        stdin: stdinText,
+        timeoutMs: 8000,
+      });
+    } else if (ext === ".ts" || ext === ".tsx") {
+      runner = "tsx";
+      const localTsx = path.resolve(
+        SERVER_DIR,
+        "../node_modules/tsx/dist/cli.mjs"
+      );
+      if (fs.existsSync(localTsx)) {
+        result = await spawnWithStdin(process.execPath, [localTsx, target], {
+          cwd: tmpDir,
+          stdin: stdinText,
+          timeoutMs: 10000,
+        });
+      } else {
+        result = await spawnWithStdin(
+          process.platform === "win32" ? "npx.cmd" : "npx",
+          ["tsx", target],
+          { cwd: tmpDir, stdin: stdinText, timeoutMs: 10000 }
+        );
+      }
+    } else if (ext === ".c" || ext === ".cpp" || ext === ".cc" || ext === ".cxx") {
+      const isCpp = ext !== ".c";
+      const compiler = isCpp ? "g++" : "gcc";
+      runner = compiler;
+      const outBin = path.join(tmpDir, process.platform === "win32" ? "a.exe" : "a.out");
+      const compileArgs = isCpp
+        ? ["-O2", "-std=c++17", target, "-o", outBin]
+        : ["-O2", "-std=c11", target, "-o", outBin, "-lm"];
+      const compileRes = await spawnWithStdin(compiler, compileArgs, {
+        cwd: tmpDir,
+        timeoutMs: 10000,
+      });
+      if (compileRes.spawnError) {
+        res.json({
+          ok: false,
+          runner,
+          entryFile: target,
+          exitCode: 127,
+          stdout: "",
+          stderr: `Máy chủ hiện tại chưa cài ${compiler} (${compileRes.spawnError}). Trên bản deploy Docker Render đã tích hợp sẵn gcc/g++.`,
+          durationMs: Date.now() - startedAt,
+        });
+        return;
+      }
+      if (compileRes.exitCode !== 0) {
+        res.json({
+          ok: false,
+          runner,
+          entryFile: target,
+          exitCode: compileRes.exitCode,
+          stdout: compileRes.stdout,
+          stderr: `[Lỗi biên dịch ${compiler}]\n${compileRes.stderr || compileRes.stdout}`,
+          durationMs: Date.now() - startedAt,
+        });
+        return;
+      }
+      result = await spawnWithStdin(outBin, [], {
+        cwd: tmpDir,
+        stdin: stdinText,
+        timeoutMs: 6000,
+      });
+    } else if (ext === ".sql") {
+      runner = "sqlite3";
+      const sqlContent = fs.readFileSync(path.join(tmpDir, target), "utf-8");
+      result = await spawnWithStdin("sqlite3", [":memory:", "-header", "-column"], {
+        cwd: tmpDir,
+        stdin: `${sqlContent}\n`,
+        timeoutMs: 6000,
+      });
+      if (result.spawnError) {
+        result.stderr = `Máy chủ hiện tại chưa cài sqlite3 (${result.spawnError}). Trên bản deploy Docker Render đã tích hợp sẵn sqlite3.`;
+      }
+    } else if (ext === ".sh") {
+      runner = "sh";
+      result = await spawnWithStdin("sh", [target], {
+        cwd: tmpDir,
+        stdin: stdinText,
+        timeoutMs: 6000,
+      });
+    } else {
+      res.json({
+        ok: false,
+        runner: "unsupported",
+        entryFile: target,
+        exitCode: 1,
+        stdout: "",
+        stderr: `Đuôi tệp "${ext || target}" không chạy trực tiếp ở Terminal (với .html/.css hãy dùng nút Live Preview).`,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    res.json({
+      ok: result.exitCode === 0,
+      runner,
+      entryFile: target,
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      durationMs: Date.now() - startedAt,
+    });
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+  }
 });
 
 app.post("/api/ai/analyze-review", async (req: Request, res: Response) => {

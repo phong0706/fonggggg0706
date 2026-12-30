@@ -2219,12 +2219,14 @@ export function HomeworkWorkspace({
               )}
             </div>
 
-            {/* VS Code Mini Workbench (Monaco Editor + Explorer + Diff + Integrated Terminal) */}
+            {/* VS Code Mini Workbench (Monaco Editor + Copilot + Extensions + Live Preview + Universal Runner) */}
             <VsCodeEditorPane
               files={files}
               activeFileIdx={activeFileIdx}
               repoBaseline={repoBaseline}
               diffRequestKey={diffRequestKey}
+              aiConfig={aiConfig}
+              isAiReady={isAiReady}
               isTestFile={isPythonTestPath}
               hasTestFiles={hasPythonTestFile(files)}
               testingPy={testingPy}

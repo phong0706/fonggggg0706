@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import Editor, { DiffEditor } from "@monaco-editor/react";
+import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
+import type * as MonacoNS from "monaco-editor";
 import {
+  Blocks,
   Check,
+  Eye,
   FileCode2,
   FilePlus2,
   FileText,
@@ -19,10 +22,26 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
-import { runPythonHomeworkApi, type PythonTestRunDetail } from "../api";
-import type { GithubFileInput } from "../types";
+import {
+  codeCompleteWithAiApi,
+  inlineEditCodeWithAiApi,
+  runUniversalCodeApi,
+  type PythonTestRunDetail,
+} from "../api";
+import type { AiConfig, GithubFileInput } from "../types";
+import {
+  buildHtmlPreviewDocument,
+  ensureBuiltInSnippetsRegistered,
+  getRunnerLabel,
+  isTerminalRunnableFile,
+  isWebPreviewFile,
+  loadVscExtensionPrefs,
+  saveVscExtensionPrefs,
+  type VscExtensionPrefs,
+} from "./vscExtensions";
 
 export interface PyTestResultState {
   ok: boolean;
@@ -41,6 +60,8 @@ interface VsCodeEditorPaneProps {
   activeFileIdx: number;
   repoBaseline: Record<string, string>;
   diffRequestKey?: number;
+  aiConfig?: AiConfig;
+  isAiReady?: boolean;
   isTestFile: (path: string) => boolean;
   hasTestFiles: boolean;
   testingPy: boolean;
@@ -59,12 +80,14 @@ function detectMonacoLanguage(filePath: string): string {
   if (lower.endsWith(".py")) return "python";
   if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "markdown";
   if (lower.endsWith(".ts") || lower.endsWith(".tsx")) return "typescript";
-  if (lower.endsWith(".js") || lower.endsWith(".jsx") || lower.endsWith(".mjs")) return "javascript";
+  if (lower.endsWith(".js") || lower.endsWith(".jsx") || lower.endsWith(".mjs") || lower.endsWith(".cjs"))
+    return "javascript";
   if (lower.endsWith(".json")) return "json";
   if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html";
   if (lower.endsWith(".css")) return "css";
   if (lower.endsWith(".c") || lower.endsWith(".h")) return "c";
-  if (lower.endsWith(".cpp") || lower.endsWith(".hpp") || lower.endsWith(".cc")) return "cpp";
+  if (lower.endsWith(".cpp") || lower.endsWith(".hpp") || lower.endsWith(".cc") || lower.endsWith(".cxx"))
+    return "cpp";
   if (lower.endsWith(".java")) return "java";
   if (lower.endsWith(".sql")) return "sql";
   if (lower.endsWith(".sh") || lower.endsWith(".bash")) return "shell";
@@ -76,6 +99,8 @@ export function VsCodeEditorPane({
   activeFileIdx,
   repoBaseline,
   diffRequestKey = 0,
+  aiConfig,
+  isAiReady = false,
   isTestFile,
   hasTestFiles,
   testingPy,
@@ -89,7 +114,12 @@ export function VsCodeEditorPane({
   onAiFixFromTest,
 }: VsCodeEditorPaneProps) {
   const [showExplorer, setShowExplorer] = useState(true);
+  const [showExtensions, setShowExtensions] = useState(false);
+  const [extPrefs, setExtPrefs] = useState<VscExtensionPrefs>(() => loadVscExtensionPrefs());
   const [showDiff, setShowDiff] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewKey, setPreviewKey] = useState(0);
+  const [previewLogs, setPreviewLogs] = useState<Array<{ level: string; text: string }>>([]);
   const [showMinimap, setShowMinimap] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
@@ -97,17 +127,37 @@ export function VsCodeEditorPane({
   const [terminalTab, setTerminalTab] = useState<"test" | "run">("test");
   const [newFileName, setNewFileName] = useState("");
 
-  // Quick Python file runner state
+  // Copilot ghost-text + Inline AI Edit (Ctrl+I) state
+  const [copilotBusy, setCopilotBusy] = useState(false);
+  const [copilotStatus, setCopilotStatus] = useState<string>("");
+  const [showInlineEdit, setShowInlineEdit] = useState(false);
+  const [inlineInstruction, setInlineInstruction] = useState("");
+  const [inlineBusy, setInlineBusy] = useState(false);
+  const [inlineNote, setInlineNote] = useState<string | null>(null);
+
+  // Universal Code Runner state
   const [stdinText, setStdinText] = useState("");
-  const [runningPy, setRunningPy] = useState(false);
+  const [runningCode, setRunningCode] = useState(false);
   const [runOutput, setRunOutput] = useState<{
     ok: boolean;
+    runner: string;
     entryFile: string;
     exitCode: number;
     stdout: string;
     stderr: string;
     durationMs: number;
   } | null>(null);
+
+  const editorRef = useRef<MonacoNS.editor.IStandaloneCodeEditor | null>(null);
+  const monacoRef = useRef<typeof MonacoNS | null>(null);
+  const copilotDisposableRef = useRef<MonacoNS.IDisposable | null>(null);
+  const snippetsEnabledRef = useRef(extPrefs.snippets);
+  const copilotCacheRef = useRef<{ key: string; text: string }>({ key: "", text: "" });
+  const aiConfigRef = useRef(aiConfig);
+  const isAiReadyRef = useRef(isAiReady);
+  const copilotEnabledRef = useRef(extPrefs.copilot);
+  const activeFileRef = useRef<GithubFileInput | null>(null);
+  const activeIsTestRef = useRef(false);
 
   const activeFile = files[activeFileIdx] ?? null;
   const activeIsTest = activeFile ? isTestFile(activeFile.path) : false;
@@ -117,6 +167,47 @@ export function VsCodeEditorPane({
     activeFile !== null &&
     baselineContent !== undefined &&
     baselineContent !== activeFile.content;
+  const activeCanPreview = Boolean(
+    extPrefs.livePreview &&
+      (activeFile && isWebPreviewFile(activeFile.path)
+        ? true
+        : files.some((f) => isWebPreviewFile(f.path)))
+  );
+  const activeCanRun = Boolean(
+    activeFile && (isTerminalRunnableFile(activeFile.path) || isWebPreviewFile(activeFile.path))
+  );
+
+  // Keep refs fresh for Monaco providers
+  useEffect(() => {
+    snippetsEnabledRef.current = extPrefs.snippets;
+    copilotEnabledRef.current = extPrefs.copilot;
+    saveVscExtensionPrefs(extPrefs);
+  }, [extPrefs]);
+
+  useEffect(() => {
+    aiConfigRef.current = aiConfig;
+    isAiReadyRef.current = isAiReady;
+  }, [aiConfig, isAiReady]);
+
+  useEffect(() => {
+    activeFileRef.current = activeFile;
+    activeIsTestRef.current = activeIsTest;
+  }, [activeFile, activeIsTest]);
+
+  // Listen for console.log / errors from Live Preview iframe
+  useEffect(() => {
+    if (!showPreview) return;
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data && typeof ev.data === "object" && ev.data.type === "vsc-preview-console") {
+        setPreviewLogs((prev) => [
+          ...prev.slice(-30),
+          { level: String(ev.data.level || "log"), text: String(ev.data.text || "") },
+        ]);
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, [showPreview]);
 
   // Auto-open Terminal on Test tab whenever new test results arrive
   useEffect(() => {
@@ -140,15 +231,222 @@ export function VsCodeEditorPane({
     }
   }, [activeFileIdx, hasBaselineDiff, showDiff]);
 
-  // Esc key exits fullscreen cleanly
+  // Esc key exits fullscreen or inline edit cleanly
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!fullscreen && !showInlineEdit) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullscreen(false);
+      if (e.key === "Escape") {
+        if (showInlineEdit) setShowInlineEdit(false);
+        else if (fullscreen) setFullscreen(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreen]);
+  }, [fullscreen, showInlineEdit]);
+
+  // Clean up Copilot inline provider on unmount
+  useEffect(() => {
+    return () => {
+      copilotDisposableRef.current?.dispose();
+      copilotDisposableRef.current = null;
+    };
+  }, []);
+
+  const handleEditorMount: OnMount = useCallback((editor, monaco) => {
+    editorRef.current = editor;
+    monacoRef.current = monaco;
+
+    // 1. Register offline 0ms built-in Snippets Pack
+    ensureBuiltInSnippetsRegistered(monaco, snippetsEnabledRef);
+
+    // 2. Register Copilot Ghost-Text inline completions provider
+    copilotDisposableRef.current?.dispose();
+    copilotDisposableRef.current = monaco.languages.registerInlineCompletionsProvider(
+      { pattern: "**" },
+      {
+        async provideInlineCompletions(
+          model: MonacoNS.editor.ITextModel,
+          position: MonacoNS.Position,
+          context: MonacoNS.languages.InlineCompletionContext,
+          token: MonacoNS.CancellationToken
+        ) {
+          if (
+            !copilotEnabledRef.current ||
+            !isAiReadyRef.current ||
+            !aiConfigRef.current ||
+            activeIsTestRef.current
+          ) {
+            return { items: [] };
+          }
+
+          const lineText = model.getLineContent(position.lineNumber);
+          const textBeforeCursorOnLine = lineText.slice(0, position.column - 1);
+          // Skip empty lines unless explicitly triggered (Alt+\)
+          const isExplicit =
+            context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
+          if (!isExplicit && textBeforeCursorOnLine.trim().length < 2) {
+            return { items: [] };
+          }
+
+          // Debounce 520ms on automatic typing so we never spam AI quota
+          if (!isExplicit) {
+            await new Promise((r) => setTimeout(r, 520));
+            if (token.isCancellationRequested) return { items: [] };
+          }
+
+          const startLine = Math.max(1, position.lineNumber - 60);
+          const endLine = Math.min(model.getLineCount(), position.lineNumber + 25);
+          const prefix = model.getValueInRange({
+            startLineNumber: startLine,
+            startColumn: 1,
+            endLineNumber: position.lineNumber,
+            endColumn: position.column,
+          });
+          const suffix = model.getValueInRange({
+            startLineNumber: position.lineNumber,
+            startColumn: position.column,
+            endLineNumber: endLine,
+            endColumn: model.getLineMaxColumn(endLine),
+          });
+
+          const filePath = activeFileRef.current?.path || "main.py";
+          const language = model.getLanguageId();
+          const cacheKey = `${filePath}|${prefix.slice(-220)}|${suffix.slice(0, 80)}`;
+          if (copilotCacheRef.current.key === cacheKey && copilotCacheRef.current.text) {
+            return {
+              items: [
+                {
+                  insertText: copilotCacheRef.current.text,
+                  range: new monaco.Range(
+                    position.lineNumber,
+                    position.column,
+                    position.lineNumber,
+                    position.column
+                  ),
+                },
+              ],
+            };
+          }
+
+          setCopilotBusy(true);
+          try {
+            const res = await codeCompleteWithAiApi({
+              aiConfig: aiConfigRef.current,
+              filePath,
+              language,
+              prefix,
+              suffix,
+            });
+            if (token.isCancellationRequested || !res.ok || !res.completion?.trim()) {
+              return { items: [] };
+            }
+            copilotCacheRef.current = { key: cacheKey, text: res.completion };
+            setCopilotStatus(
+              `${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms (Tab để nhận)`
+            );
+            return {
+              items: [
+                {
+                  insertText: res.completion,
+                  range: new monaco.Range(
+                    position.lineNumber,
+                    position.column,
+                    position.lineNumber,
+                    position.column
+                  ),
+                },
+              ],
+            };
+          } catch {
+            return { items: [] };
+          } finally {
+            setCopilotBusy(false);
+          }
+        },
+        disposeInlineCompletions() {
+          // noop
+        },
+      }
+    );
+
+    // 3. Keyboard shortcuts: Ctrl+I -> Inline AI Edit, Alt+\ -> Trigger Copilot now
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI, () => {
+      if (!activeIsTestRef.current) {
+        setShowInlineEdit(true);
+        setInlineNote(null);
+      }
+    });
+    editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.Backslash, () => {
+      editor.trigger("copilot", "editor.action.inlineSuggest.trigger", {});
+    });
+  }, []);
+
+  const handleFormatDocument = () => {
+    const editor = editorRef.current;
+    if (!activeFile || activeIsTest) return;
+    if (activeLang === "json") {
+      try {
+        const pretty = JSON.stringify(JSON.parse(activeFile.content), null, 2);
+        onChangeFileContent(activeFileIdx, pretty);
+        return;
+      } catch {
+        // fallback to Monaco formatter
+      }
+    }
+    if (editor) {
+      void editor.getAction("editor.action.formatDocument")?.run();
+    }
+  };
+
+  const handleTriggerCopilotNow = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (!extPrefs.copilot) {
+      setExtPrefs((p) => ({ ...p, copilot: true }));
+    }
+    editor.focus();
+    editor.trigger("copilot", "editor.action.inlineSuggest.trigger", {});
+  };
+
+  const handleApplyInlineEdit = async () => {
+    if (!activeFile || activeIsTest || !aiConfig || !isAiReady || !inlineInstruction.trim()) return;
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    const sel = editor?.getSelection();
+    const hasSelection = Boolean(sel && !sel.isEmpty());
+    const selectedCode =
+      hasSelection && model && sel ? model.getValueInRange(sel) : activeFile.content;
+
+    setInlineBusy(true);
+    setInlineNote(null);
+    try {
+      const res = await inlineEditCodeWithAiApi({
+        aiConfig,
+        filePath: activeFile.path,
+        language: activeLang,
+        selectedCode,
+        instruction: inlineInstruction.trim(),
+        surroundingContext: hasSelection ? activeFile.content : undefined,
+      });
+      if (!res.ok || typeof res.replacement !== "string") {
+        setInlineNote(res.error || "Không sửa được đoạn code.");
+        return;
+      }
+      if (hasSelection && editor && sel) {
+        editor.executeEdits("ai-inline-edit", [
+          { range: sel, text: res.replacement, forceMoveMarkers: true },
+        ]);
+      } else {
+        onChangeFileContent(activeFileIdx, res.replacement);
+      }
+      setInlineNote(`✓ ${res.note || "Đã cập nhật code"} (${res.usedModel}, ${res.durationMs}ms)`);
+      setInlineInstruction("");
+    } catch (err) {
+      setInlineNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInlineBusy(false);
+    }
+  };
 
   const handleCreateFile = () => {
     const clean = newFileName.trim().replace(/^\/+/, "");
@@ -157,26 +455,42 @@ export function VsCodeEditorPane({
     setNewFileName("");
   };
 
-  const handleRunActivePy = async () => {
-    if (!activeFile || !activeFile.path.toLowerCase().endsWith(".py")) return;
-    // If the open file is a test file (e.g. test_*.py / kiem_tra.py), run it via the real Test runner (pytest/unittest/script)!
+  const handleRunActiveCode = async () => {
+    if (!activeFile) return;
+
+    // 1. HTML / CSS -> Open Live Server Preview immediately (0ms in browser)
+    if (isWebPreviewFile(activeFile.path)) {
+      setPreviewLogs([]);
+      setShowPreview(true);
+      if (!fullscreen && typeof window !== "undefined" && window.innerWidth < 1440) {
+        setShowExplorer(false);
+      }
+      setPreviewKey((k) => k + 1);
+      return;
+    }
+
+    // 2. Python test file -> Run real test suite
     if (isTestFile(activeFile.path)) {
       setShowTerminal(true);
       setTerminalTab("test");
       onRunTests();
       return;
     }
-    setRunningPy(true);
+
+    // 3. Universal Backend Runner (Python, Node.js, TypeScript, C, C++, SQL, Shell)
+    if (!isTerminalRunnableFile(activeFile.path)) return;
+    setRunningCode(true);
     setShowTerminal(true);
     setTerminalTab("run");
     try {
-      const res = await runPythonHomeworkApi({
+      const res = await runUniversalCodeApi({
         files,
         entryFile: activeFile.path,
         stdin: stdinText,
       });
       setRunOutput({
         ok: Boolean(res.ok),
+        runner: res.runner || getRunnerLabel(activeFile.path),
         entryFile: res.entryFile || activeFile.path,
         exitCode: res.exitCode ?? (res.ok ? 0 : 1),
         stdout: res.stdout || "",
@@ -186,6 +500,7 @@ export function VsCodeEditorPane({
     } catch (err) {
       setRunOutput({
         ok: false,
+        runner: getRunnerLabel(activeFile.path),
         entryFile: activeFile.path,
         exitCode: 1,
         stdout: "",
@@ -193,8 +508,17 @@ export function VsCodeEditorPane({
         durationMs: 0,
       });
     } finally {
-      setRunningPy(false);
+      setRunningCode(false);
     }
+  };
+
+  const previewSrcDoc = useMemo(() => {
+    if (!showPreview) return "";
+    return buildHtmlPreviewDocument(files, activeFile?.path ?? null);
+  }, [showPreview, files, activeFile?.path, previewKey]);
+
+  const toggleExt = (key: keyof VscExtensionPrefs) => {
+    setExtPrefs((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   const workbenchContent = (
@@ -229,6 +553,68 @@ export function VsCodeEditorPane({
         </div>
 
         <div className="vsc-topbar-right">
+          {/* Copilot Ghost-Text toggle */}
+          <button
+            type="button"
+            className={`btn btn-xs ${extPrefs.copilot && isAiReady ? "vsc-copilot-on" : ""}`}
+            onClick={() => toggleExt("copilot")}
+            title={
+              isAiReady
+                ? "Bật/tắt AI Copilot Ghost-Text (tự gợi ý khi gõ, bấm Tab nhận, Alt+\\ gọi ngay)"
+                : "Nhập AI API Key ở mục Cài Đặt để dùng Copilot Ghost-Text"
+            }
+          >
+            {copilotBusy ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
+            Copilot {extPrefs.copilot ? "ON" : "OFF"}
+          </button>
+
+          {/* Inline AI Edit (Ctrl+I) */}
+          {activeFile && !activeIsTest && (
+            <button
+              type="button"
+              className={`btn btn-xs ${showInlineEdit ? "btn-primary" : ""}`}
+              onClick={() => {
+                setShowInlineEdit((v) => !v);
+                setInlineNote(null);
+              }}
+              disabled={!isAiReady}
+              title="Bôi đen đoạn code (hoặc để nguyên file) rồi gõ lệnh ngắn để AI sửa (Ctrl+I)"
+            >
+              <Wand2 size={11} /> AI Sửa
+            </button>
+          )}
+
+          {/* Extensions Manager toggle */}
+          <button
+            type="button"
+            className={`btn btn-xs ${showExtensions ? "btn-primary" : ""}`}
+            onClick={() => setShowExtensions((v) => !v)}
+            title="Quản lý Extension tích hợp (Copilot, Snippets, Live Preview, Word Wrap...)"
+          >
+            <Blocks size={12} /> Ext
+          </button>
+
+          {/* Live Server Preview toggle (HTML/CSS/JS) */}
+          {activeCanPreview && (
+            <button
+              type="button"
+              className={`btn btn-xs ${showPreview ? "btn-primary" : ""}`}
+              onClick={() => {
+                setShowPreview((v) => {
+                  const next = !v;
+                  if (next && !fullscreen && typeof window !== "undefined" && window.innerWidth < 1440) {
+                    setShowExplorer(false);
+                  }
+                  return next;
+                });
+                setPreviewKey((k) => k + 1);
+              }}
+              title="Bật/tắt Live Server Preview cho HTML/CSS/JS"
+            >
+              <Eye size={12} /> Preview
+            </button>
+          )}
+
           {activeFile && (
             <button
               type="button"
@@ -249,19 +635,20 @@ export function VsCodeEditorPane({
               }
             >
               <GitCompare size={12} />
-              {hasBaselineDiff ? "Đối chiếu (Diff)" : "Diff"}
+              {hasBaselineDiff ? "Diff" : "Diff"}
             </button>
           )}
 
-          {activeFile && activeFile.path.toLowerCase().endsWith(".py") && (
+          {/* Universal Run button (Python / C / C++ / JS / TS / SQL / HTML Preview) */}
+          {activeFile && activeCanRun && (
             <button
               type="button"
               className="btn btn-xs btn-success"
-              onClick={handleRunActivePy}
-              disabled={runningPy}
-              title={`Chạy trực tiếp ${activeFile.path} trong Terminal`}
+              onClick={handleRunActiveCode}
+              disabled={runningCode}
+              title={`Chạy trực tiếp ${activeFile.path} (${getRunnerLabel(activeFile.path)})`}
             >
-              {runningPy ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
+              {runningCode ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
               Run
             </button>
           )}
@@ -312,7 +699,159 @@ export function VsCodeEditorPane({
         </div>
       </div>
 
-      {/* VS Code Main Split: Mini Explorer + Monaco Editor & Terminal */}
+      {/* Inline AI Edit bar (Ctrl+I) */}
+      {showInlineEdit && activeFile && !activeIsTest && (
+        <div className="vsc-inline-edit-bar">
+          <Sparkles size={13} style={{ color: "#fb923c", flexShrink: 0 }} />
+          <input
+            autoFocus
+            type="text"
+            className="input"
+            style={{ flex: 1, padding: "4px 8px", fontSize: 12 }}
+            placeholder="Gõ lệnh cho AI sửa đoạn đang bôi đen (hoặc cả file), vd: Tối ưu O(n), thêm xử lý ngoại lệ..."
+            value={inlineInstruction}
+            onChange={(e) => setInlineInstruction(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !inlineBusy) void handleApplyInlineEdit();
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-xs btn-primary"
+            disabled={inlineBusy || !inlineInstruction.trim()}
+            onClick={() => void handleApplyInlineEdit()}
+          >
+            {inlineBusy ? <Loader2 size={11} className="spin" /> : <Wand2 size={11} />}
+            Áp dụng
+          </button>
+          <button
+            type="button"
+            className="btn btn-xs btn-ghost"
+            onClick={() => setShowInlineEdit(false)}
+          >
+            <X size={12} />
+          </button>
+          {inlineNote && <div className="vsc-inline-note">{inlineNote}</div>}
+        </div>
+      )}
+
+      {/* Built-in Extensions Drawer */}
+      {showExtensions && (
+        <div className="vsc-ext-panel">
+          <div className="vsc-ext-head">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12 }}>
+              <Blocks size={13} style={{ color: "var(--accent)" }} />
+              Extensions tích hợp (VS Code Mini)
+            </span>
+            <div style={{ display: "flex", gap: 6 }}>
+              {activeFile && !activeIsTest && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={handleTriggerCopilotNow}
+                    disabled={!isAiReady}
+                    title="Gọi gợi ý Copilot ngay tại con trỏ (Alt+\)"
+                  >
+                    <Sparkles size={11} /> Gợi ý ngay (Alt+\)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={handleFormatDocument}
+                    title="Căn lề đẹp code hiện tại (Shift+Alt+F)"
+                  >
+                    Format Code
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => setShowExtensions(false)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+
+          <div className="vsc-ext-grid">
+            <label className="vsc-ext-item">
+              <input
+                type="checkbox"
+                checked={extPrefs.copilot}
+                onChange={() => toggleExt("copilot")}
+              />
+              <div>
+                <div className="vsc-ext-name">AI Copilot Ghost-Text</div>
+                <div className="vsc-ext-desc">
+                  Tự gợi ý mờ khi gõ, bấm <code>Tab</code> nhận · <code>Alt+\</code> gọi ngay
+                  {!isAiReady && " (cần AI Key)"}
+                </div>
+              </div>
+            </label>
+
+            <label className="vsc-ext-item">
+              <input
+                type="checkbox"
+                checked={extPrefs.snippets}
+                onChange={() => toggleExt("snippets")}
+              />
+              <div>
+                <div className="vsc-ext-name">Snippets &amp; IntelliSense Pack</div>
+                <div className="vsc-ext-desc">
+                  Gõ tắt <code>def</code>, <code>main</code>, <code>fori</code>, <code>html5</code>, <code>flexcenter</code>, <code>sel</code> (0ms offline)
+                </div>
+              </div>
+            </label>
+
+            <label className="vsc-ext-item">
+              <input
+                type="checkbox"
+                checked={extPrefs.livePreview}
+                onChange={() => toggleExt("livePreview")}
+              />
+              <div>
+                <div className="vsc-ext-name">Live Server Preview</div>
+                <div className="vsc-ext-desc">
+                  Chạy thử HTML/CSS/JS trực tiếp + bắt <code>console.log</code> tức thì
+                </div>
+              </div>
+            </label>
+
+            <label className="vsc-ext-item">
+              <input
+                type="checkbox"
+                checked={extPrefs.bracketColor}
+                onChange={() => toggleExt("bracketColor")}
+              />
+              <div>
+                <div className="vsc-ext-name">Bracket Pair Colorizer</div>
+                <div className="vsc-ext-desc">Tô màu cặp ngoặc lồng nhau giúp đọc code nhanh</div>
+              </div>
+            </label>
+
+            <label className="vsc-ext-item">
+              <input
+                type="checkbox"
+                checked={extPrefs.wordWrap}
+                onChange={() => toggleExt("wordWrap")}
+              />
+              <div>
+                <div className="vsc-ext-name">Word Wrap</div>
+                <div className="vsc-ext-desc">Tự động xuống dòng dài không cần cuộn ngang</div>
+              </div>
+            </label>
+          </div>
+          {copilotStatus && (
+            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+              Copilot gần nhất: <span className="mono">{copilotStatus}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VS Code Main Split: Mini Explorer + Monaco Editor (+ Optional Live Preview) & Terminal */}
       <div className="vsc-body">
         {showExplorer && (
           <aside className="vsc-explorer">
@@ -366,7 +905,7 @@ export function VsCodeEditorPane({
                 type="text"
                 className="input mono"
                 style={{ flex: 1, padding: "3px 6px", fontSize: 11 }}
-                placeholder="+ file.py"
+                placeholder="+ main.py / index.html"
                 value={newFileName}
                 onChange={(e) => setNewFileName(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleCreateFile()}
@@ -384,85 +923,147 @@ export function VsCodeEditorPane({
         )}
 
         <div className="vsc-main">
-          <div className="vsc-editor-host">
-            {activeFile ? (
-              showDiff && baselineContent !== undefined ? (
-                <div style={{ display: "flex", flexDirection: "column", height: "100%", width: "100%" }}>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      padding: "4px 12px",
-                      fontSize: 11,
-                      fontWeight: 700,
-                      background: "rgba(15, 23, 42, 0.96)",
-                      borderBottom: "1px solid rgba(148, 163, 184, 0.2)",
-                    }}
-                  >
-                    <span style={{ color: "#fca5a5" }}>← Code cũ (bản gốc trước khi sửa)</span>
-                    <span style={{ color: "#6ee7b7" }}>Code mới (sau khi sửa) →</span>
-                  </div>
-                  <div style={{ flex: 1, minHeight: 0 }}>
-                    <DiffEditor
-                      height="100%"
-                      theme="vs-dark"
-                      language={activeLang}
-                      original={baselineContent}
-                      modified={activeFile.content}
-                      options={{
-                        readOnly: true,
-                        renderSideBySide: true,
-                        fontFamily: "'JetBrains Mono', Consolas, monospace",
-                        fontLigatures: false,
-                        fontSize: 12.5,
-                        minimap: { enabled: false },
-                        scrollBeyondLastLine: false,
-                        automaticLayout: true,
+          <div className={`vsc-editor-split ${showPreview ? "with-preview" : ""}`}>
+            <div className="vsc-editor-host">
+              {activeFile ? (
+                showDiff && baselineContent !== undefined ? (
+                  <div style={{ display: "flex", flexDirection: "column", height: "100%", width: "100%" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: "4px 12px",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        background: "rgba(15, 23, 42, 0.96)",
+                        borderBottom: "1px solid rgba(148, 163, 184, 0.2)",
                       }}
-                    />
+                    >
+                      <span style={{ color: "#fca5a5" }}>← Code cũ (bản gốc trước khi sửa)</span>
+                      <span style={{ color: "#6ee7b7" }}>Code mới (sau khi sửa) →</span>
+                    </div>
+                    <div style={{ flex: 1, minHeight: 0 }}>
+                      <DiffEditor
+                        height="100%"
+                        theme="vs-dark"
+                        language={activeLang}
+                        original={baselineContent}
+                        modified={activeFile.content}
+                        options={{
+                          readOnly: true,
+                          renderSideBySide: true,
+                          fontFamily: "'JetBrains Mono', Consolas, monospace",
+                          fontLigatures: false,
+                          fontSize: 12.5,
+                          minimap: { enabled: false },
+                          scrollBeyondLastLine: false,
+                          automaticLayout: true,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <Editor
+                    height="100%"
+                    theme="vs-dark"
+                    path={activeFile.path}
+                    language={activeLang}
+                    value={activeFile.content}
+                    onMount={handleEditorMount}
+                    onChange={(val) => {
+                      if (activeIsTest) return;
+                      onChangeFileContent(activeFileIdx, val ?? "");
+                    }}
+                    loading={
+                      <div className="vsc-loading">
+                        <Loader2 size={16} className="spin" /> Đang nạp VS Code Editor...
+                      </div>
+                    }
+                    options={{
+                      readOnly: activeIsTest,
+                      fontFamily: "'JetBrains Mono', Consolas, monospace",
+                      fontLigatures: false,
+                      fontSize: 12.5,
+                      lineHeight: 20,
+                      tabSize: 4,
+                      insertSpaces: true,
+                      wordWrap: extPrefs.wordWrap || activeLang === "markdown" ? "on" : "off",
+                      minimap: { enabled: showMinimap },
+                      scrollBeyondLastLine: false,
+                      smoothScrolling: true,
+                      automaticLayout: true,
+                      bracketPairColorization: { enabled: extPrefs.bracketColor },
+                      inlineSuggest: { enabled: extPrefs.copilot },
+                      quickSuggestions: extPrefs.snippets,
+                      suggestOnTriggerCharacters: true,
+                      padding: { top: 8, bottom: 8 },
+                    }}
+                  />
+                )
+              ) : (
+                <div className="empty-state" style={{ height: "100%" }}>
+                  <FilePlus2 size={24} style={{ opacity: 0.45 }} />
+                  <div style={{ fontSize: 12.5 }}>
+                    Bấm <b>Đọc file repo</b>, <b>AI Giải Bài Tập</b>, hoặc tạo tệp mới (<code>.py</code>, <code>.c</code>, <code>.cpp</code>, <code>.js</code>, <code>.html</code>, <code>.sql</code>) ở góc trái dưới.
                   </div>
                 </div>
-              ) : (
-                <Editor
-                  height="100%"
-                  theme="vs-dark"
-                  path={activeFile.path}
-                  language={activeLang}
-                  value={activeFile.content}
-                  onChange={(val) => {
-                    if (activeIsTest) return;
-                    onChangeFileContent(activeFileIdx, val ?? "");
-                  }}
-                  loading={
-                    <div className="vsc-loading">
-                      <Loader2 size={16} className="spin" /> Đang nạp VS Code Editor...
-                    </div>
-                  }
-                  options={{
-                    readOnly: activeIsTest,
-                    fontFamily: "'JetBrains Mono', Consolas, monospace",
-                    fontLigatures: false,
-                    fontSize: 12.5,
-                    lineHeight: 20,
-                    tabSize: 4,
-                    insertSpaces: true,
-                    wordWrap: activeLang === "markdown" ? "on" : "off",
-                    minimap: { enabled: showMinimap },
-                    scrollBeyondLastLine: false,
-                    smoothScrolling: true,
-                    automaticLayout: true,
-                    bracketPairColorization: { enabled: true },
-                    padding: { top: 8, bottom: 8 },
-                  }}
-                />
-              )
-            ) : (
-              <div className="empty-state" style={{ height: "100%" }}>
-                <FilePlus2 size={24} style={{ opacity: 0.45 }} />
-                <div style={{ fontSize: 12.5 }}>
-                  Bấm <b>Đọc file repo</b> hoặc <b>AI Giải Bài Tập</b> để mở code trong VS Code Mini.
+              )}
+            </div>
+
+            {/* Live Server Preview Pane for HTML/CSS/JS */}
+            {showPreview && (
+              <div className="vsc-preview-pane">
+                <div className="vsc-preview-bar">
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 11.5 }}>
+                    <Eye size={12} style={{ color: "#34d399" }} /> Live Preview
+                  </span>
+                  <div style={{ display: "flex", gap: 5 }}>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => {
+                        setPreviewLogs([]);
+                        setPreviewKey((k) => k + 1);
+                      }}
+                    >
+                      <RefreshCw size={10} /> Tải lại
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-ghost"
+                      onClick={() => setShowPreview(false)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
                 </div>
+                <iframe
+                  key={previewKey}
+                  title="VS Code Mini Live Preview"
+                  className="vsc-preview-iframe"
+                  sandbox="allow-scripts"
+                  srcDoc={previewSrcDoc}
+                />
+                {previewLogs.length > 0 && (
+                  <div className="vsc-preview-console mono">
+                    {previewLogs.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          color:
+                            entry.level === "error"
+                              ? "#fca5a5"
+                              : entry.level === "warn"
+                                ? "#fcd34d"
+                                : "#cbd5e1",
+                        }}
+                      >
+                        [{entry.level}] {entry.text}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -496,7 +1097,7 @@ export function VsCodeEditorPane({
                     onClick={() => setTerminalTab("run")}
                     style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
                   >
-                    <Play size={11} /> Terminal Run
+                    <Play size={11} /> Universal Runner
                   </button>
                 </div>
 
@@ -614,29 +1215,29 @@ export function VsCodeEditorPane({
                   )
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                      <input
-                        type="text"
+                    <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
+                      <textarea
+                        rows={2}
                         className="input mono"
-                        style={{ flex: 1, padding: "4px 8px", fontSize: 11.5 }}
-                        placeholder="Nhập stdin cho input() nếu cần (dùng \n để xuống dòng, vd: 1\n0)..."
+                        style={{ flex: 1, padding: "4px 8px", fontSize: 11.5, resize: "vertical", minHeight: 34 }}
+                        placeholder="Nhập Input (stdin) cho input() / scanf() / cin >> (mỗi dòng 1 giá trị)..."
                         value={stdinText}
-                        onChange={(e) => setStdinText(e.target.value.replace(/\\n/g, "\n"))}
+                        onChange={(e) => setStdinText(e.target.value)}
                       />
                       <button
                         type="button"
                         className="btn btn-xs btn-success"
-                        onClick={handleRunActivePy}
-                        disabled={runningPy || !activeFile?.path.toLowerCase().endsWith(".py")}
+                        onClick={handleRunActiveCode}
+                        disabled={runningCode || !activeCanRun}
                       >
-                        {runningPy ? <Loader2 size={11} className="spin" /> : <Play size={11} />}
-                        Chạy {activeFile?.path ?? ""}
+                        {runningCode ? <Loader2 size={11} className="spin" /> : <Play size={11} />}
+                        Chạy {activeFile ? getRunnerLabel(activeFile.path) : ""}
                       </button>
                     </div>
                     {runOutput ? (
                       <>
                         <div style={{ fontSize: 11.5, color: runOutput.ok ? "#34d399" : "#f87171", fontWeight: 600 }}>
-                          $ python {runOutput.entryFile} → exit {runOutput.exitCode} ({runOutput.durationMs}ms)
+                          $ {runOutput.runner} {runOutput.entryFile} → exit {runOutput.exitCode} ({runOutput.durationMs}ms)
                         </div>
                         <pre className="vsc-pre mono">
                           {[runOutput.stdout.trim(), runOutput.stderr.trim()]
@@ -646,7 +1247,7 @@ export function VsCodeEditorPane({
                       </>
                     ) : (
                       <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        Chọn 1 file <code>.py</code> rồi bấm <b>▶ Run</b> để chạy thử trực tiếp.
+                        Hỗ trợ chạy trực tiếp: <code>.py</code>, <code>.c</code>, <code>.cpp</code>, <code>.js</code>, <code>.ts</code>, <code>.sql</code>, <code>.sh</code> và Live Preview cho <code>.html/.css</code>.
                       </div>
                     )}
                   </div>

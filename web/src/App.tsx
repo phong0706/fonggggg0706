@@ -1507,11 +1507,12 @@ export default function App() {
             className="btn btn-xs"
             onClick={() => setGlobalSearchOpen(true)}
             title="Tìm nhanh khóa học, buổi học, bài học (Ctrl + K)"
-            style={{ gap: 6 }}
+            style={{ gap: 5 }}
           >
             <Search size={12} />
-            <span>Tìm nhanh</span>
+            <span className="topbar-hide-lg">Tìm nhanh</span>
             <kbd
+              className="topbar-hide-xl"
               style={{
                 fontSize: 9.5,
                 padding: "1px 4px",
@@ -1531,7 +1532,7 @@ export default function App() {
             title="Hỗ trợ & báo lỗi qua Facebook — Những góp ý của bạn rất cần thiết cho sự phát triển web !"
           >
             <MessageCircleHeart size={12} />
-            <span>Hỗ trợ</span>
+            <span className="topbar-hide-md">Hỗ trợ</span>
           </a>
           <button
             type="button"
@@ -1542,19 +1543,19 @@ export default function App() {
             8D {fx8dEnabled ? "ON" : "OFF"}
           </button>
           {githubUser && (
-            <span className="badge badge-purple" title="GitHub đã kết nối">
+            <span className="badge badge-purple topbar-hide-xl" title={`GitHub đã kết nối: @${githubUser.login}`}>
               <Github size={11} />@{githubUser.login}
             </span>
           )}
           {isAiReady && (
-            <span className="badge badge-accent" title={`AI: ${aiConfig.provider}/${aiConfig.model}`}>
+            <span className="badge badge-accent topbar-hide-xl" title={`AI: ${aiConfig.provider}/${aiConfig.model}`}>
               <Bot size={11} /> AI Ready
             </span>
           )}
           {profile ? (
-            <span className="badge badge-success">
-              <UserCheck size={11} />
-              {profile.fullName}
+            <span className="badge badge-success topbar-profile-badge" title={profile.fullName}>
+              <UserCheck size={11} style={{ flexShrink: 0 }} />
+              <span className="topbar-profile-name">{profile.fullName}</span>
             </span>
           ) : (
             <button
@@ -1574,11 +1575,11 @@ export default function App() {
         <div
           style={{
             position: "fixed",
-            top: 62,
+            bottom: 46,
             right: 16,
-            zIndex: 90,
+            zIndex: 9500,
             maxWidth: 440,
-            boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+            boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
           }}
           className={`alert alert-${toast.kind}`}
         >

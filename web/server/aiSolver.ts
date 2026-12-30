@@ -2623,3 +2623,135 @@ export async function analyzeTeacherReviewWithAi(
     durationMs: Date.now() - startedAt,
   };
 }
+
+export async function completeCodeWithAi(
+  config: AiConfig,
+  params: {
+    filePath: string;
+    language: string;
+    prefix: string;
+    suffix: string;
+  }
+): Promise<{
+  completion: string;
+  usedModel: string;
+  durationMs: number;
+}> {
+  const startedAt = Date.now();
+  const prefixTrim = (params.prefix || "").slice(-3200);
+  const suffixTrim = (params.suffix || "").slice(0, 1200);
+
+  const systemPrompt = [
+    "You are an ultra-fast inline code autocomplete engine (like GitHub Copilot).",
+    "Return ONLY valid JSON: {\"completion\": \"...\"}.",
+    "Rules:",
+    "- Output ONLY the exact missing code to insert at <CURSOR>. Do NOT repeat text already in <PREFIX> or <SUFFIX>.",
+    "- Keep it concise (1 to 10 lines max), syntactically valid, matching indentation style.",
+    "- No markdown fences, no explanations.",
+    "- If no meaningful completion is needed, return {\"completion\": \"\"}.",
+  ].join("\n");
+
+  const userPrompt = [
+    `File: ${params.filePath} (${params.language})`,
+    "<PREFIX>",
+    prefixTrim,
+    "<CURSOR>",
+    suffixTrim,
+    "</SUFFIX>",
+  ].join("\n");
+
+  const callRes = await callProviderJson(
+    { ...config, fastMode: true },
+    systemPrompt,
+    userPrompt,
+    10_000,
+    { preferStrongerModel: false }
+  );
+
+  let completion = "";
+  try {
+    const parsed = JSON.parse(extractJsonText(callRes.text)) as Record<string, unknown>;
+    if (typeof parsed.completion === "string") {
+      completion = parsed.completion;
+    }
+  } catch {
+    completion = "";
+  }
+
+  // Strip accidental markdown fences if model emitted any
+  completion = completion.replace(/^```[a-zA-Z0-9_-]*\r?\n/, "").replace(/\r?\n```$/, "");
+
+  return {
+    completion,
+    usedModel: callRes.usedModel,
+    durationMs: Date.now() - startedAt,
+  };
+}
+
+export async function inlineEditCodeWithAi(
+  config: AiConfig,
+  params: {
+    filePath: string;
+    language: string;
+    selectedCode: string;
+    instruction: string;
+    surroundingContext?: string;
+  }
+): Promise<{
+  replacement: string;
+  note: string;
+  usedModel: string;
+  durationMs: number;
+}> {
+  const startedAt = Date.now();
+  const systemPrompt = [
+    "You are a precise inline code editor assistant (like VS Code Ctrl+I).",
+    "Return ONLY valid JSON: {\"replacement\": \"...\", \"note\": \"short Vietnamese summary\"}.",
+    "Rules:",
+    "- Modify ONLY the provided <SELECTION> according to <INSTRUCTION>.",
+    "- Preserve original indentation level of <SELECTION>.",
+    "- No markdown fences inside `replacement`.",
+  ].join("\n");
+
+  const userPrompt = [
+    `File: ${params.filePath} (${params.language})`,
+    `<INSTRUCTION>\n${params.instruction.trim()}\n</INSTRUCTION>`,
+    params.surroundingContext
+      ? `<CONTEXT>\n${params.surroundingContext.slice(0, 3500)}\n</CONTEXT>`
+      : "",
+    `<SELECTION>\n${params.selectedCode}\n</SELECTION>`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const callRes = await callProviderJson(
+    { ...config, fastMode: config.fastMode !== false },
+    systemPrompt,
+    userPrompt,
+    18_000,
+    { preferStrongerModel: false }
+  );
+
+  let replacement = params.selectedCode;
+  let note = "Đã cập nhật đoạn code.";
+  try {
+    const parsed = JSON.parse(extractJsonText(callRes.text)) as Record<string, unknown>;
+    if (typeof parsed.replacement === "string") {
+      replacement = parsed.replacement
+        .replace(/^```[a-zA-Z0-9_-]*\r?\n/, "")
+        .replace(/\r?\n```$/, "");
+    }
+    if (typeof parsed.note === "string" && parsed.note.trim()) {
+      note = parsed.note.trim();
+    }
+  } catch {
+    throw new Error("AI trả về định dạng không hợp lệ khi sửa đoạn code.");
+  }
+
+  return {
+    replacement,
+    note,
+    usedModel: callRes.usedModel,
+    durationMs: Date.now() - startedAt,
+  };
+}

@@ -42,7 +42,7 @@ function renderInlineMarkdown(
   const nodes: React.ReactNode[] = [];
   // Match: ![alt](url) | <img ...src="..."> | [text](url) | **bold** | `code` | *italic* | bare URL
   const tokenRe =
-    /(!\[([^\]]*)\]\(([^)\s]+)\))|(<img\s+[^>]*src=["']([^"']+)["'][^>]*>)|(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))|(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\*([^*\n]+)\*)|(https?:\/\/[^\s<)]+)/gi;
+    /(!\[([^\]]*)\]\(([^)\s]+)\))|(<img\s+[^>]*src=["']([^"']+)["'][^>]*>)|(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))|(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\*([^*\n]+)\*)|(https?:\/\/[^\s<>)]+)/gi;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -125,8 +125,11 @@ function renderInlineMarkdown(
         </em>
       );
     } else if (match[15]) {
-      // bare URL — render directly as image if it ends in image ext
-      const url = match[15];
+      // bare URL — strip any trailing punctuation like >, ., , ;
+      const rawUrl = match[15];
+      const trailingMatch = rawUrl.match(/([>.,;:]+)$/);
+      const url = trailingMatch ? rawUrl.slice(0, -trailingMatch[1].length) : rawUrl;
+      const trailingText = trailingMatch ? trailingMatch[1] : "";
       if (/\.(png|jpe?g|gif|webp|svg)(?:\?.*)?$/i.test(url)) {
         nodes.push(
           <button
@@ -155,6 +158,7 @@ function renderInlineMarkdown(
           </a>
         );
       }
+      if (trailingText) nodes.push(trailingText);
     }
 
     lastIndex = tokenRe.lastIndex;

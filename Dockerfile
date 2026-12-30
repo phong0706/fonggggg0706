@@ -3,7 +3,7 @@
 FROM node:22-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends python3 python3-pytest ca-certificates \
+  && apt-get install -y --no-install-recommends python3 python3-pytest gcc g++ sqlite3 ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

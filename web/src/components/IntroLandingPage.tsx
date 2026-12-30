@@ -370,7 +370,7 @@ export function IntroLandingPage({
         <div className="landing-disclaimer">
           <ShieldAlert size={15} style={{ color: "#fbbf24", flexShrink: 0 }} />
           <span>
-            Mục đích sử dụng để nghiên cứu học tập, mọi vi phạm về điều khoản tự chịu trách nghiệm.
+            Mục đích sử dụng để nghiên cứu học tập, mọi vi phạm về điều khoản tự chịu trách nhiệm.
           </span>
         </div>
       </section>

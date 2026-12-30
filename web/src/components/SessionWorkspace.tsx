@@ -730,7 +730,7 @@ export function SessionWorkspace({
                       CẢNH BÁO · TUYÊN BỐ MIỄN TRỪ TRÁCH NHIỆM
                     </div>
                     <p className="home-disclaimer-text">
-                      Mục đích sử dụng để nghiên cứu học tập, mọi vi phạm về điều khoản tự chịu trách nghiệm.
+                      Mục đích sử dụng để nghiên cứu học tập, mọi vi phạm về điều khoản tự chịu trách nhiệm.
                     </p>
                   </div>
                   <span className="home-disclaimer-tag mono">RESEARCH ONLY</span>

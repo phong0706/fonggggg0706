@@ -1373,3 +1373,66 @@ export async function fetchGithubFolderFilesApi(
     body: JSON.stringify({ token, ...params }),
   });
 }
+
+export async function codeCompleteWithAiApi(params: {
+  aiConfig: AiConfig;
+  filePath: string;
+  language: string;
+  prefix: string;
+  suffix: string;
+}) {
+  return fetchJson<{
+    ok: boolean;
+    completion?: string;
+    usedModel?: string;
+    durationMs?: number;
+    error?: string;
+  }>("/api/ai/code-complete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function inlineEditCodeWithAiApi(params: {
+  aiConfig: AiConfig;
+  filePath: string;
+  language: string;
+  selectedCode: string;
+  instruction: string;
+  surroundingContext?: string;
+}) {
+  return fetchJson<{
+    ok: boolean;
+    replacement?: string;
+    note?: string;
+    usedModel?: string;
+    durationMs?: number;
+    error?: string;
+  }>("/api/ai/inline-edit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function runUniversalCodeApi(params: {
+  files: GithubFileInput[];
+  entryFile: string;
+  stdin?: string;
+}) {
+  return fetchJson<{
+    ok: boolean;
+    runner?: string;
+    entryFile?: string;
+    exitCode?: number;
+    stdout?: string;
+    stderr?: string;
+    durationMs?: number;
+    error?: string;
+  }>("/api/homework/run-code", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+}
