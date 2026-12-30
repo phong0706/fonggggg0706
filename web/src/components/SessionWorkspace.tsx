@@ -14,6 +14,7 @@ import {
   Layers,
   Loader2,
   Lock,
+  MessageCircleHeart,
   Play,
   Radio,
   RefreshCw,
@@ -734,6 +735,30 @@ export function SessionWorkspace({
                   </div>
                   <span className="home-disclaimer-tag mono">RESEARCH ONLY</span>
                 </section>
+
+                {/* Support & Feedback Banner (Facebook) */}
+                <a
+                  href="https://www.facebook.com/nguyen.tan.phong.546333"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="support-feedback-banner"
+                  aria-label="Hỗ trợ lỗi và góp ý qua Facebook"
+                >
+                  <div className="support-feedback-icon" aria-hidden="true">
+                    <MessageCircleHeart size={20} />
+                  </div>
+                  <div className="support-feedback-body">
+                    <div className="support-feedback-kicker">
+                      HỖ TRỢ LỖI &amp; GÓP Ý · FACEBOOK
+                    </div>
+                    <p className="support-feedback-text">
+                      Những góp ý của bạn rất cần thiết cho sự phát triển web !
+                    </p>
+                  </div>
+                  <span className="support-feedback-cta">
+                    Liên hệ ngay <ExternalLink size={12} />
+                  </span>
+                </a>
 
                 {/* 3 Chunky Colorful 3D Clay KPI Blocks */}
                 <section className="bento-kpi-grid">

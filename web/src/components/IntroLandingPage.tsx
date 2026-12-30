@@ -10,6 +10,7 @@ import {
   GitCompare,
   Github,
   KeyRound,
+  MessageCircleHeart,
   Radio,
   Rocket,
   Search,
@@ -343,6 +344,28 @@ export function IntroLandingPage({
             </button>
           </div>
         </div>
+
+        <a
+          href="https://www.facebook.com/nguyen.tan.phong.546333"
+          target="_blank"
+          rel="noreferrer"
+          className="support-feedback-banner"
+        >
+          <div className="support-feedback-icon" aria-hidden="true">
+            <MessageCircleHeart size={20} />
+          </div>
+          <div className="support-feedback-body">
+            <div className="support-feedback-kicker">
+              HỖ TRỢ LỖI &amp; GÓP Ý · FACEBOOK
+            </div>
+            <p className="support-feedback-text">
+              Những góp ý của bạn rất cần thiết cho sự phát triển web !
+            </p>
+          </div>
+          <span className="support-feedback-cta">
+            Báo lỗi / Góp ý <ExternalLink size={12} />
+          </span>
+        </a>
 
         <div className="landing-disclaimer">
           <ShieldAlert size={15} style={{ color: "#fbbf24", flexShrink: 0 }} />

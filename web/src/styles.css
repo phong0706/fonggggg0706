@@ -4504,6 +4504,102 @@ a:focus-visible {
   border: 1px solid rgba(251, 191, 36, 0.34);
 }
 
+/* ============================================================================
+   SUPPORT & FEEDBACK BANNER (FACEBOOK)
+   ============================================================================ */
+.support-topbar-btn {
+  text-decoration: none;
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.42);
+  background: rgba(59, 130, 246, 0.12);
+  gap: 5px;
+  font-weight: 700;
+}
+
+.support-topbar-btn:hover {
+  color: #dbeafe;
+  border-color: rgba(96, 165, 250, 0.7);
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.support-feedback-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 18px;
+  border-radius: 14px;
+  text-decoration: none;
+  background: linear-gradient(125deg, rgba(59, 130, 246, 0.13) 0%, rgba(16, 22, 34, 0.94) 55%, rgba(14, 165, 233, 0.09) 100%);
+  border: 1px solid rgba(59, 130, 246, 0.38);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(147, 197, 253, 0.16);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.support-feedback-banner:hover {
+  transform: translateY(-2px);
+  border-color: rgba(96, 165, 250, 0.68);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.44), 0 0 22px rgba(59, 130, 246, 0.16);
+}
+
+.support-feedback-icon {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.42);
+}
+
+.support-feedback-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.support-feedback-kicker {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+
+.support-feedback-text {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  line-height: 1.45;
+}
+
+.support-feedback-cta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+  border: 1px solid rgba(147, 197, 253, 0.5);
+  box-shadow: 0 3px 12px rgba(37, 99, 235, 0.35);
+}
+
+@media (max-width: 720px) {
+  .support-feedback-banner {
+    flex-wrap: wrap;
+    padding: 12px 14px;
+  }
+}
+
 @keyframes disclaimer-sweep {
   0%, 62% { transform: translateX(-120%); }
   88%, 100% { transform: translateX(130%); }

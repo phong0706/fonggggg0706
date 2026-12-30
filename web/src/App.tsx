@@ -6,6 +6,7 @@ import {
   Github,
   Home,
   Loader2,
+  MessageCircleHeart,
   Radio,
   Search,
   Settings,
@@ -1522,6 +1523,16 @@ export default function App() {
               Ctrl+K
             </kbd>
           </button>
+          <a
+            href="https://www.facebook.com/nguyen.tan.phong.546333"
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-xs support-topbar-btn"
+            title="Hỗ trợ & báo lỗi qua Facebook — Những góp ý của bạn rất cần thiết cho sự phát triển web !"
+          >
+            <MessageCircleHeart size={12} />
+            <span>Hỗ trợ</span>
+          </a>
           <button
             type="button"
             className={`btn btn-xs ${fx8dEnabled ? "btn-8d-on" : ""}`}
