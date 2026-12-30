@@ -197,11 +197,45 @@ export default function App() {
       : Boolean(aiConfig.apiKey.trim() && aiConfig.model.trim());
 
   const [envStatus, setEnvStatus] = useState<ApiEnvStatus | null>(null);
-  const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [profile, setProfile] = useState<StudentProfile | null>(() => {
+    try {
+      const raw = localStorage.getItem("rikkei_unlocker_profile_cache_v1");
+      return raw ? (JSON.parse(raw) as StudentProfile) : null;
+    } catch {
+      return null;
+    }
+  });
   const [githubUser, setGithubUser] = useState<GithubUserInfo | null>(null);
   const [githubRepos, setGithubRepos] = useState<GithubRepoSummary[]>([]);
 
-  const [courses, setCourses] = useState<NormalizedCourse[]>([]);
+  const [courses, setCourses] = useState<NormalizedCourse[]>(() => {
+    try {
+      const raw = localStorage.getItem("rikkei_unlocker_courses_cache_v1");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? (parsed as NormalizedCourse[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (profile) localStorage.setItem("rikkei_unlocker_profile_cache_v1", JSON.stringify(profile));
+      else localStorage.removeItem("rikkei_unlocker_profile_cache_v1");
+    } catch {
+      // ignore
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    try {
+      if (courses.length > 0) {
+        localStorage.setItem("rikkei_unlocker_courses_cache_v1", JSON.stringify(courses));
+      }
+    } catch {
+      // ignore
+    }
+  }, [courses]);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [courseResources, setCourseResources] = useState<CourseResourceItem[]>([]);
   const [loadingResources, setLoadingResources] = useState(false);

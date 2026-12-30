@@ -615,30 +615,45 @@ app.post("/api/auth/refresh", async (req: Request, res: Response) => {
 // Courses, Sessions, Lessons & Quizzes Inspection
 // ----------------------------------------------------------------------------
 
+const coursesListCache = new Map<
+  string,
+  { expiresAt: number; courses: ReturnType<typeof normalizeCourses> }
+>();
+const COURSES_CACHE_TTL_MS = 60_000;
+
 app.get("/api/lms/courses", async (req: Request, res: Response) => {
-  const client = createLmsClient(req);
+  const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+  const client = createLmsClient(req, { delayMs: 0 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
     return;
   }
 
-  const coursesCall = await traceCall(
-    {
-      label: "List Enrolled Courses",
-      method: "GET",
-      endpoint: API_ENDPOINTS.STUDENT.COURSES,
-    },
-    () => client.getStudentCourses()
-  );
+  const cacheKey = String(req.headers["x-lms-access-token"] || "").slice(-24);
+  const cached = !forceRefresh ? coursesListCache.get(cacheKey) : null;
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ ok: true, courses: cached.courses, cached: true, traces: [] });
+    return;
+  }
 
-  const roadmapCall = await traceCall(
-    {
-      label: "Learning Path Roadmap",
-      method: "GET",
-      endpoint: API_ENDPOINTS.STUDENT.LEARNING_PATH_ROADMAP(),
-    },
-    () => client.getLearningPathRoadmap()
-  );
+  const [coursesCall, roadmapCall] = await Promise.all([
+    traceCall(
+      {
+        label: "List Enrolled Courses",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.COURSES,
+      },
+      () => client.getStudentCourses()
+    ),
+    traceCall(
+      {
+        label: "Learning Path Roadmap",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.LEARNING_PATH_ROADMAP(),
+      },
+      () => client.getLearningPathRoadmap()
+    ),
+  ]);
 
   const traces = [coursesCall.trace, roadmapCall.trace];
   if (!coursesCall.ok && !roadmapCall.ok) {
@@ -655,13 +670,14 @@ app.get("/api/lms/courses", async (req: Request, res: Response) => {
     roadmapCall.ok ? roadmapCall.data : undefined
   );
 
+  coursesListCache.set(cacheKey, {
+    expiresAt: Date.now() + COURSES_CACHE_TTL_MS,
+    courses,
+  });
+
   res.json({
     ok: true,
     courses,
-    raw: {
-      studentCourses: coursesCall.ok ? coursesCall.data : null,
-      roadmap: roadmapCall.ok ? roadmapCall.data : null,
-    },
     traces,
   });
 });
@@ -3439,7 +3455,7 @@ const HOMEWORK_SCAN_CACHE_TTL_MS = 120_000;
 app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: Response) => {
   const courseId = String(req.params.courseId);
   const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
-  const client = createLmsClient(req, { delayMs: 10, maxRequests: 500 });
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 500 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
     return;
@@ -3492,7 +3508,7 @@ app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: R
     sessionResultStatus: string | null;
   }> = [];
 
-  const BATCH = 10;
+  const BATCH = 16;
   for (let i = 0; i < candidateSessions.length; i += BATCH) {
     const slice = candidateSessions.slice(i, i + BATCH);
     const batchRes = await Promise.all(

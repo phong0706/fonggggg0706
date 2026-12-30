@@ -137,6 +137,31 @@ const HW_FILES_DRAFT_CACHE = new Map<
 >();
 const HW_CLIENT_CACHE_TTL_MS = 180_000;
 
+function readScanSessionStorage(cid: string): CourseHomeworkSessionSummary[] | null {
+  try {
+    const raw = sessionStorage.getItem(`hw_scan_v1_${cid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { expiresAt: number; sessions: CourseHomeworkSessionSummary[] };
+    if (parsed && parsed.expiresAt > Date.now() && Array.isArray(parsed.sessions)) {
+      return parsed.sessions;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeScanSessionStorage(cid: string, sessions: CourseHomeworkSessionSummary[]) {
+  try {
+    sessionStorage.setItem(
+      `hw_scan_v1_${cid}`,
+      JSON.stringify({ expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS, sessions })
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export function HomeworkWorkspace({
   config,
   course,
@@ -463,20 +488,40 @@ export function HomeworkWorkspace({
     async (forceRefresh = false) => {
       if (!courseId || !config.accessToken.trim()) return;
 
-      const cached = !forceRefresh ? HW_SCAN_CLIENT_CACHE.get(courseId) : null;
-      if (cached && cached.expiresAt > Date.now()) {
-        setHwSessions(cached.sessions);
+      const memCached = !forceRefresh ? HW_SCAN_CLIENT_CACHE.get(courseId) : null;
+      const diskCached =
+        !forceRefresh && !memCached ? readScanSessionStorage(courseId) : null;
+      const hitSessions =
+        memCached && memCached.expiresAt > Date.now() ? memCached.sessions : diskCached;
+
+      if (hitSessions) {
+        HW_SCAN_CLIENT_CACHE.set(courseId, {
+          expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
+          sessions: hitSessions,
+        });
+        setHwSessions(hitSessions);
         const preferred =
-          initialSessionId && cached.sessions.some((s) => s.sessionId === initialSessionId)
+          initialSessionId && hitSessions.some((s) => s.sessionId === initialSessionId)
             ? initialSessionId
-            : cached.sessions.find((s) => !s.closed && s.submittedCount < s.totalCount)
+            : hitSessions.find((s) => !s.closed && s.submittedCount < s.totalCount)
                 ?.sessionId ??
-              cached.sessions[0]?.sessionId ??
+              hitSessions[0]?.sessionId ??
               null;
         if (preferred) {
           await loadSessionHomework(preferred, false);
         }
         return;
+      }
+
+      // Cold start: immediately start loading the latest unlocked session in parallel with scan
+      // so the user sees an assignment right away instead of waiting for all 20+ sessions to scan!
+      const fallbackUnlocked = !initialSessionId
+        ? [...sessions]
+            .filter((s) => !s.locked)
+            .sort((a, b) => b.position - a.position)[0]?.id ?? null
+        : null;
+      if (fallbackUnlocked && !selectedSessionId) {
+        void loadSessionHomework(fallbackUnlocked, false);
       }
 
       setScanning(true);
@@ -488,6 +533,7 @@ export function HomeworkWorkspace({
             expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
             sessions: res.sessionsWithHomework,
           });
+          writeScanSessionStorage(courseId, res.sessionsWithHomework);
           setHwSessions(res.sessionsWithHomework);
           const preferred =
             initialSessionId &&
@@ -497,9 +543,9 @@ export function HomeworkWorkspace({
                   ?.sessionId ??
                 res.sessionsWithHomework[0]?.sessionId ??
                 null;
-          if (preferred && preferred !== initialSessionId) {
+          if (preferred && preferred !== initialSessionId && preferred !== fallbackUnlocked) {
             await loadSessionHomework(preferred, forceRefresh);
-          } else if (preferred && !initialSessionId) {
+          } else if (preferred && !initialSessionId && !fallbackUnlocked) {
             await loadSessionHomework(preferred, forceRefresh);
           }
         }
@@ -509,7 +555,7 @@ export function HomeworkWorkspace({
         setScanning(false);
       }
     },
-    [config, courseId, initialSessionId, loadSessionHomework, onToast, onTraces]
+    [config, courseId, initialSessionId, loadSessionHomework, onToast, onTraces, selectedSessionId, sessions]
   );
 
   useEffect(() => {
@@ -1001,9 +1047,27 @@ export function HomeworkWorkspace({
 
         <div className="hw-session-chips">
           {scanning && hwSessions.length === 0 ? (
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Đang quét các buổi có BTVN trong khóa...
-            </span>
+            <>
+              <span style={{ fontSize: 12, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <Loader2 size={12} className="spin" /> Đang quét nhanh BTVN...
+              </span>
+              {[...sessions]
+                .filter((s) => !s.locked)
+                .sort((a, b) => b.position - a.position)
+                .slice(0, 8)
+                .map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`hw-session-chip ${s.id === selectedSessionId ? "active" : ""}`}
+                    onMouseEnter={() => prefetchSessionHomework(s.id)}
+                    onClick={() => loadSessionHomework(s.id)}
+                  >
+                    <span style={{ fontWeight: 700 }}>S{s.position}</span>
+                    <span className="hw-chip-name">{s.name}</span>
+                  </button>
+                ))}
+            </>
           ) : hwSessions.length === 0 ? (
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
               Chưa thấy buổi mở nào có BTVN. Chọn buổi thủ công ở menu:
