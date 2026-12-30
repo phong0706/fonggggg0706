@@ -37,8 +37,16 @@ const RAW_API_BASE = (
   .trim()
   .replace(/\/+$/, "");
 
+// Endpoints handled directly by Vercel Serverless (`web/api/proxy.js`) at ~0.2-3s with ZERO Render hop.
+// Always route these to same-origin `/api/...` even when `VITE_API_URL` (Render) is configured!
+const SAME_ORIGIN_SERVERLESS_RE =
+  /^\/api\/(?:auth\/verify|github\/fetch-starter|ai\/(?:code-complete|inline-edit|analyze-review|solve-homework|benchmark-gemini|benchmark-grok)|lms\/courses\/[^/]+\/homeworks-scan)(?:\?|$)/;
+
 export function resolveApiUrl(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
+  if (SAME_ORIGIN_SERVERLESS_RE.test(normalized)) {
+    return normalized;
+  }
   return RAW_API_BASE ? `${RAW_API_BASE}${normalized}` : normalized;
 }
 
@@ -1486,6 +1494,30 @@ export async function benchmarkGeminiModelsApi(params: {
     }>;
     error?: string;
   }>("/api/ai/benchmark-gemini", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function benchmarkGrokModelsApi(params: {
+  apiKey: string;
+  baseUrl?: string;
+  models?: string[];
+}) {
+  return fetchJson<{
+    ok: boolean;
+    fastestModel: string | null;
+    fastestMs: number | null;
+    results: Array<{
+      model: string;
+      ok: boolean;
+      status: number;
+      durationMs: number;
+      error?: string;
+    }>;
+    error?: string;
+  }>("/api/ai/benchmark-grok", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),

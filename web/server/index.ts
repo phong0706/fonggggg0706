@@ -1176,6 +1176,77 @@ app.post("/api/ai/benchmark-gemini", async (req: Request, res: Response) => {
   });
 });
 
+app.post("/api/ai/benchmark-grok", async (req: Request, res: Response) => {
+  const rawKey = String(req.body?.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (!rawKey) {
+    res.status(400).json({ ok: false, error: "Chưa nhập Grok API Key." });
+    return;
+  }
+  const base = String(req.body?.baseUrl || "https://api.x.ai/v1").trim().replace(/\/+$/, "");
+  const models: string[] =
+    Array.isArray(req.body?.models) && req.body.models.length > 0
+      ? req.body.models.map((m: unknown) => String(m || "").trim()).filter(Boolean).slice(0, 10)
+      : [
+          "grok-4.20-0309-non-reasoning",
+          "grok-4.3",
+          "grok-4.7",
+          "grok-4.6",
+          "grok-4.5",
+          "grok-4.20-0309-reasoning",
+        ];
+
+  const results = await Promise.all(
+    models.map(async (m) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${rawKey}`,
+          },
+          body: JSON.stringify({
+            model: m,
+            temperature: 0.1,
+            max_tokens: 8,
+            messages: [{ role: "user", content: "Reply OK" }],
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const durationMs = Date.now() - t0;
+        const d = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!r.ok) {
+          const errObj = d?.error as Record<string, unknown> | undefined;
+          return {
+            model: m,
+            ok: false,
+            status: r.status,
+            durationMs,
+            error: String(errObj?.message || d?.error || `HTTP ${r.status}`).slice(0, 120),
+          };
+        }
+        return { model: m, ok: true, status: r.status, durationMs };
+      } catch (err) {
+        return {
+          model: m,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - t0,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+        };
+      }
+    })
+  );
+
+  const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+  res.json({
+    ok: okSorted.length > 0,
+    fastestModel: okSorted[0]?.model ?? null,
+    fastestMs: okSorted[0]?.durationMs ?? null,
+    results: [...okSorted, ...results.filter((x) => !x.ok)],
+  });
+});
+
 app.post("/api/ai/test", async (req: Request, res: Response) => {
   const aiConfig = req.body?.aiConfig as AiConfig | undefined;
   if (!aiConfig || !aiConfig.provider) {

@@ -60,6 +60,57 @@ const GEMINI_BENCHMARK_MODELS = [
   "gemini-4-hydrogen",
 ];
 
+const GROK_BENCHMARK_MODELS = [
+  "grok-4.20-0309-non-reasoning",
+  "grok-4.3",
+  "grok-4.7",
+  "grok-4.6",
+  "grok-4.5",
+  "grok-4.20-0309-reasoning",
+];
+
+function pickGrokFastModels(reqModel) {
+  const clean = String(reqModel || "").trim();
+  const isAuto =
+    !clean ||
+    clean === "auto-fastest" ||
+    clean === "auto" ||
+    /^gpt-|^gemini-|^llama|^qwen|^grok-code-fast/i.test(clean);
+  const baseList = [
+    "grok-4.20-0309-non-reasoning",
+    "grok-4.3",
+    "grok-4.7",
+    "grok-4.6",
+    "grok-4.5",
+    "grok-4.20-0309-reasoning",
+  ];
+  const full = isAuto ? baseList : [clean, ...baseList];
+  const unique = [...new Set(full)];
+  const ready = unique.filter((m) => !isCooling(`gk:${m}`));
+  return ready.length > 0 ? ready : unique.slice(0, 2);
+}
+
+function pickGrokStrongModels(reqModel) {
+  const clean = String(reqModel || "").trim();
+  const isAuto =
+    !clean ||
+    clean === "auto-fastest" ||
+    clean === "auto" ||
+    /non-reasoning|^gpt-|^gemini-|^llama|^qwen|^grok-code-fast/i.test(clean);
+  const baseList = [
+    "grok-4.7",
+    "grok-4.6",
+    "grok-4.20-0309-reasoning",
+    "grok-4.5",
+    "grok-4.3",
+    "grok-4.20-0309-non-reasoning",
+  ];
+  const full = isAuto ? baseList : [clean, ...baseList];
+  const unique = [...new Set(full)];
+  const ready = unique.filter((m) => !isCooling(`gk:${m}`));
+  return ready.length > 0 ? ready : unique.slice(0, 2);
+}
+
 function pickGeminiFastModels(reqModel) {
   const clean = String(reqModel || "").trim().replace(/^models\//i, "");
   const isAuto = !clean || clean === "auto-fastest" || clean === "auto";
@@ -181,9 +232,7 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
       : [reqModel, "llama-3.1-8b-instant"];
   } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
     if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-    models = isAuto || /^gpt-4|^gemini-/i.test(reqModel)
-      ? ["grok-4.3-non-reasoning", "grok-3-mini", "grok-3"]
-      : [reqModel, "grok-3-mini"];
+    models = pickGrokFastModels(reqModel).slice(0, 3);
   } else {
     if (!baseUrl) baseUrl = "https://api.openai.com/v1";
     models = isAuto ? ["gpt-5-mini", "gpt-4o-mini"] : [reqModel, "gpt-4o-mini"];
@@ -505,7 +554,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
         model = "llama-3.3-70b-versatile";
       } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
         if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-        model = "grok-4.3-non-reasoning";
+        model = pickGrokFastModels(cand.model)[0] || "grok-4.20-0309-non-reasoning";
       } else {
         if (!baseUrl) baseUrl = "https://api.openai.com/v1";
         model = "gpt-5-mini";
@@ -902,7 +951,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
           model = "llama-3.3-70b-versatile";
         } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
           if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-          model = "grok-4.3";
+          model = (isFixMode ? pickGrokStrongModels(cand.model) : pickGrokFastModels(cand.model))[0] || "grok-4.7";
         } else {
           if (!baseUrl) baseUrl = "https://api.openai.com/v1";
           model = "gpt-5-mini";
@@ -1325,6 +1374,74 @@ async function handleDirectBenchmarkGemini(bodyBuffer, res) {
   });
 }
 
+async function handleDirectBenchmarkGrok(bodyBuffer, res) {
+  let body = {};
+  if (bodyBuffer) {
+    try { body = JSON.parse(bodyBuffer.toString("utf-8")); } catch {}
+  }
+  const rawKey = String(body.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (!rawKey) {
+    res.status(400).json({ ok: false, error: "Chưa nhập Grok API Key." });
+    return;
+  }
+  const base = String(body.baseUrl || "https://api.x.ai/v1").trim().replace(/\/+$/, "");
+  const models =
+    Array.isArray(body.models) && body.models.length > 0
+      ? body.models.map((m) => String(m || "").trim()).filter(Boolean).slice(0, 10)
+      : GROK_BENCHMARK_MODELS;
+
+  const results = await Promise.all(
+    models.map(async (m) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${rawKey}`,
+          },
+          body: JSON.stringify({
+            model: m,
+            temperature: 0.1,
+            max_tokens: 8,
+            messages: [{ role: "user", content: "Reply OK" }],
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const durationMs = Date.now() - t0;
+        const d = await r.json().catch(() => null);
+        if (!r.ok) {
+          const errMsg = d?.error?.message || d?.error || `HTTP ${r.status}`;
+          if (r.status === 404 || r.status === 429 || r.status === 503) {
+            setCooldown(`gk:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+          }
+          return { model: m, ok: false, status: r.status, durationMs, error: String(errMsg).slice(0, 120) };
+        }
+        const text = String(d?.choices?.[0]?.message?.content || "").trim();
+        return { model: m, ok: Boolean(text), status: r.status, durationMs, error: text ? undefined : "Trả rỗng" };
+      } catch (err) {
+        return {
+          model: m,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - t0,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 120),
+        };
+      }
+    })
+  );
+
+  const okSorted = results.filter((x) => x.ok).sort((a, b) => a.durationMs - b.durationMs);
+  const fastestModel = okSorted[0]?.model || null;
+  res.setHeader("Cache-Control", "no-store, private");
+  res.status(200).json({
+    ok: okSorted.length > 0,
+    fastestModel,
+    fastestMs: okSorted[0]?.durationMs ?? null,
+    results: [...okSorted, ...results.filter((x) => !x.ok)],
+  });
+}
+
 /**
  * Vercel Serverless Same-Origin Proxy -> Backend (Render / Railway / Fly.io)
  * Works 100% reliably on Vite + Vercel Functions via rewrite:
@@ -1369,9 +1486,13 @@ export default async function handler(req, res) {
     return;
   }
 
-  // Direct parallel speed benchmark for Gemini 4 & 3.x models (~1-3s!)
+  // Direct parallel speed benchmark for Gemini 4 & 3.x / xAI Grok models (~1-3s!)
   if (req.method === "POST" && normalizedSubPath === "ai/benchmark-gemini") {
     await handleDirectBenchmarkGemini(bodyBuffer, res);
+    return;
+  }
+  if (req.method === "POST" && normalizedSubPath === "ai/benchmark-grok") {
+    await handleDirectBenchmarkGrok(bodyBuffer, res);
     return;
   }
 

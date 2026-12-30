@@ -276,8 +276,22 @@ function resolveOpenAiCompatibleTarget(
       baseUrl = "https://api.x.ai/v1";
     }
     const ordered = preferStrongerModel
-      ? ["grok-4.7", "grok-4.5", "grok-4.3", "grok-4.20", "grok-3", "grok-3-mini"]
-      : ["grok-4.3-non-reasoning", "grok-4.20-non-reasoning", "grok-3-mini", "grok-3-fast", "grok-4.3"];
+      ? [
+          "grok-4.7",
+          "grok-4.6",
+          "grok-4.20-0309-reasoning",
+          "grok-4.5",
+          "grok-4.3",
+          "grok-4.20-0309-non-reasoning",
+        ]
+      : [
+          "grok-4.20-0309-non-reasoning",
+          "grok-4.3",
+          "grok-4.7",
+          "grok-4.6",
+          "grok-4.5",
+          "grok-4.20-0309-reasoning",
+        ];
     const primary = isIncompatibleModel ? ordered[0] : model;
     return {
       baseUrl,
