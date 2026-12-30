@@ -2777,11 +2777,26 @@ app.post("/api/lms/class-quizzes/ai-solve-submit", async (req: Request, res: Res
 // LMS Homework Viewer, AI Solution Solver (with AI-0 / 0đ Striker) & GitHub PAT Pusher
 // ----------------------------------------------------------------------------
 
+const sessionHomeworkCache = new Map<
+  string,
+  { expiresAt: number; payload: Record<string, unknown> }
+>();
+const SESSION_HOMEWORK_CACHE_TTL_MS = 60_000;
+
 app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Response) => {
   const sessionId = String(req.params.sessionId);
-  const client = createLmsClient(req);
+  const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+  const client = createLmsClient(req, { delayMs: 0 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const rawAuthToken = String(req.headers["x-lms-access-token"] || "").slice(-24);
+  const cacheKey = `${sessionId}:${rawAuthToken}`;
+  const cached = !forceRefresh ? sessionHomeworkCache.get(cacheKey) : null;
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ ...cached.payload, cached: true, traces: [] });
     return;
   }
 
@@ -2907,7 +2922,7 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
     })
     .filter((r) => Boolean(r.comment || r.score !== undefined || r.status));
 
-  res.json({
+  const responsePayload = {
     ok: true,
     sessionId,
     items,
@@ -2918,6 +2933,15 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
     submissions,
     teacherReviews,
     orderOptions: orderData && Array.isArray(orderData.items) ? orderData.items : [],
+  };
+
+  sessionHomeworkCache.set(cacheKey, {
+    expiresAt: Date.now() + SESSION_HOMEWORK_CACHE_TTL_MS,
+    payload: responsePayload,
+  });
+
+  res.json({
+    ...responsePayload,
     traces,
   });
 });

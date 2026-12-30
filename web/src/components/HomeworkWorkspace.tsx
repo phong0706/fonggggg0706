@@ -127,6 +127,14 @@ const HW_SESSION_CLIENT_CACHE = new Map<
     defaultDueAt: string | null;
   }
 >();
+const HW_SESSION_INFLIGHT = new Map<
+  string,
+  Promise<Awaited<ReturnType<typeof fetchSessionHomeworks>>>
+>();
+const HW_FILES_DRAFT_CACHE = new Map<
+  string,
+  { files: GithubFileInput[]; repoBaseline: Record<string, string> }
+>();
 const HW_CLIENT_CACHE_TTL_MS = 180_000;
 
 export function HomeworkWorkspace({
@@ -161,6 +169,7 @@ export function HomeworkWorkspace({
 
   const [selectedHwId, setSelectedHwId] = useState<string | null>(null);
   const selectedHwIdRef = useRef<string | null>(null);
+  const sessionReqSeqRef = useRef(0);
   const [customStripInput, setCustomStripInput] = useState("");
   const [extraAiNote, setExtraAiNote] = useState("");
 
@@ -338,11 +347,56 @@ export function HomeworkWorkspace({
   const [submittingLms, setSubmittingLms] = useState(false);
   const [orderingId, setOrderingId] = useState<string | null>(null);
 
+  const fetchAndCacheSession = useCallback(
+    async (sid: string, forceRefresh = false) => {
+      if (!forceRefresh) {
+        const existingInflight = HW_SESSION_INFLIGHT.get(sid);
+        if (existingInflight) return existingInflight;
+      }
+      const p = fetchSessionHomeworks(config, sid, forceRefresh)
+        .then((res) => {
+          if (res.ok) {
+            HW_SESSION_CLIENT_CACHE.set(sid, {
+              expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
+              items: res.items ?? [],
+              submissions: res.submissions ?? [],
+              teacherReviews: res.teacherReviews ?? [],
+              sessionTeacherNote: res.sessionResult?.teacherNote ?? null,
+              orderOptions: res.orderOptions ?? [],
+              sessionClosed: Boolean(res.sessionResult?.closedAt),
+              canOrder: Boolean(res.canOrder),
+              defaultDueAt: res.defaultDueAt ?? null,
+            });
+          }
+          return res;
+        })
+        .finally(() => {
+          HW_SESSION_INFLIGHT.delete(sid);
+        });
+      HW_SESSION_INFLIGHT.set(sid, p);
+      return p;
+    },
+    [config]
+  );
+
+  const prefetchSessionHomework = useCallback(
+    (sid: string) => {
+      if (!sid || !config.accessToken.trim()) return;
+      const cached = HW_SESSION_CLIENT_CACHE.get(sid);
+      if (cached && cached.expiresAt > Date.now()) return;
+      if (HW_SESSION_INFLIGHT.has(sid)) return;
+      void fetchAndCacheSession(sid, false).catch(() => {});
+    },
+    [config.accessToken, fetchAndCacheSession]
+  );
+
   const loadSessionHomework = useCallback(
     async (sid: string, forceRefresh = false) => {
+      const seq = ++sessionReqSeqRef.current;
       setSelectedSessionId(sid);
       const cached = !forceRefresh ? HW_SESSION_CLIENT_CACHE.get(sid) : null;
       if (cached && cached.expiresAt > Date.now()) {
+        setLoadingSessionHw(false);
         setItems(cached.items);
         setSubmissions(cached.submissions);
         setTeacherReviews(cached.teacherReviews);
@@ -359,38 +413,19 @@ export function HomeworkWorkspace({
 
       setLoadingSessionHw(true);
       try {
-        const res = await fetchSessionHomeworks(config, sid);
+        const res = await fetchAndCacheSession(sid, forceRefresh);
+        if (seq !== sessionReqSeqRef.current) return;
         onTraces(res.traces);
         if (res.ok) {
           const list = res.items ?? [];
-          const subs = res.submissions ?? [];
-          const reviews = res.teacherReviews ?? [];
-          const note = res.sessionResult?.teacherNote ?? null;
-          const opts = res.orderOptions ?? [];
-          const closed = Boolean(res.sessionResult?.closedAt);
-          const orderable = Boolean(res.canOrder);
-          const due = res.defaultDueAt ?? null;
-
-          HW_SESSION_CLIENT_CACHE.set(sid, {
-            expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
-            items: list,
-            submissions: subs,
-            teacherReviews: reviews,
-            sessionTeacherNote: note,
-            orderOptions: opts,
-            sessionClosed: closed,
-            canOrder: orderable,
-            defaultDueAt: due,
-          });
-
           setItems(list);
-          setSubmissions(subs);
-          setTeacherReviews(reviews);
-          setSessionTeacherNote(note);
-          setOrderOptions(opts);
-          setSessionClosed(closed);
-          setCanOrder(orderable);
-          setDefaultDueAt(due);
+          setSubmissions(res.submissions ?? []);
+          setTeacherReviews(res.teacherReviews ?? []);
+          setSessionTeacherNote(res.sessionResult?.teacherNote ?? null);
+          setOrderOptions(res.orderOptions ?? []);
+          setSessionClosed(Boolean(res.sessionResult?.closedAt));
+          setCanOrder(Boolean(res.canOrder));
+          setDefaultDueAt(res.defaultDueAt ?? null);
           setSelectedHwId((prev) =>
             prev && list.some((i) => i.id === prev) ? prev : list[0]?.id ?? null
           );
@@ -398,13 +433,31 @@ export function HomeworkWorkspace({
           onToast("error", res.error || "Không tải được bài tập của buổi này.");
         }
       } catch (err) {
-        onToast("error", err instanceof Error ? err.message : String(err));
+        if (seq === sessionReqSeqRef.current) {
+          onToast("error", err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setLoadingSessionHw(false);
+        if (seq === sessionReqSeqRef.current) {
+          setLoadingSessionHw(false);
+        }
       }
     },
-    [config, onToast, onTraces]
+    [fetchAndCacheSession, onToast, onTraces]
   );
+
+  // Silently prefetch top 4 sessions in background so switching sessions is 0ms
+  useEffect(() => {
+    if (hwSessions.length === 0 || !config.accessToken.trim()) return;
+    const toPrefetch = hwSessions
+      .filter((s) => s.sessionId !== selectedSessionId)
+      .slice(0, 4);
+    const timer = setTimeout(() => {
+      for (const s of toPrefetch) {
+        prefetchSessionHomework(s.sessionId);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [config.accessToken, hwSessions, prefetchSessionHomework, selectedSessionId]);
 
   const handleScanCourse = useCallback(
     async (forceRefresh = false) => {
@@ -500,14 +553,27 @@ export function HomeworkWorkspace({
       : null;
   }, [canOrder, defaultDueAt, hwSessions, items.length, selectedSessionId, sessionClosed, sessions]);
 
-  // Reset code editor / suggested repo when switching homework item
+  // Persist unsaved editor files per homework ID so switching Bài 1 <-> Bài 2 is instant & lossless
+  useEffect(() => {
+    const hid = selectedHwIdRef.current;
+    if (!hid || files.length === 0) return;
+    HW_FILES_DRAFT_CACHE.set(hid, { files, repoBaseline });
+  }, [files, repoBaseline]);
+
+  // Restore cached files or reset when switching homework item
   useEffect(() => {
     if (!selectedHw) return;
     setManualSubmitUrl(selectedHw.completion?.githubUrl || "");
     setAiSummary(null);
     setPyTestResult(null);
-    setFiles([]);
-    setRepoBaseline({});
+    const savedDraft = HW_FILES_DRAFT_CACHE.get(selectedHw.id);
+    if (savedDraft) {
+      setFiles(savedDraft.files);
+      setRepoBaseline(savedDraft.repoBaseline);
+    } else {
+      setFiles([]);
+      setRepoBaseline({});
+    }
     setActiveFileIdx(0);
     if (!githubConfig.defaultRepo && !userPickedRepoRef.current) {
       const m = selectedHw.description.match(/([A-Za-z0-9_]+_IT\d+_Session\d+_TH\d+)/i);
@@ -964,6 +1030,7 @@ export function HomeworkWorkspace({
                   key={hs.sessionId}
                   type="button"
                   className={`hw-session-chip ${active ? "active" : ""}`}
+                  onMouseEnter={() => prefetchSessionHomework(hs.sessionId)}
                   onClick={() => loadSessionHomework(hs.sessionId)}
                 >
                   <span style={{ fontWeight: 700 }}>S{hs.position}</span>
@@ -979,8 +1046,8 @@ export function HomeworkWorkspace({
         </div>
       </div>
 
-      {/* Main 2-panel split: Left = Homework prompt (with AI-0 strikethrough), Right = AI Code Editor + GitHub Push + LMS Submit */}
-      {loadingSessionHw ? (
+      {/* Main 2-panel split: keep mounted when switching sessions to avoid Monaco teardown jank */}
+      {loadingSessionHw && items.length === 0 ? (
         <div className="empty-state" style={{ flex: 1 }}>
           <Loader2 size={24} className="spin" style={{ color: "var(--accent)" }} />
           <div>Đang tải đề bài tập từ Rikkei LMS...</div>
@@ -991,7 +1058,7 @@ export function HomeworkWorkspace({
           <div>Buổi này chưa có bài tập được giao.</div>
         </div>
       ) : (
-        <div className="hw-split">
+        <div className="hw-split" style={{ opacity: loadingSessionHw ? 0.65 : 1, transition: "opacity 0.12s ease" }}>
           {/* LEFT: Homework Picker + Prompt Viewer with AI-0 Striker */}
           <div className="hw-pane">
             <div className="hw-item-tabs">

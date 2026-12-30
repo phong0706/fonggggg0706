@@ -1018,7 +1018,12 @@ export async function scanCourseHomeworks(
   });
 }
 
-export async function fetchSessionHomeworks(config: ConnectionConfig, sessionId: string) {
+export async function fetchSessionHomeworks(
+  config: ConnectionConfig,
+  sessionId: string,
+  forceRefresh = false
+) {
+  const qs = forceRefresh ? "?refresh=1" : "";
   return fetchJson<{
     ok: boolean;
     sessionId?: string;
@@ -1034,9 +1039,10 @@ export async function fetchSessionHomeworks(config: ConnectionConfig, sessionId:
     submissions?: HomeworkSubmission[];
     teacherReviews?: HomeworkTeacherReview[];
     orderOptions?: HomeworkOrderOption[];
+    cached?: boolean;
     error?: string;
     traces?: ApiTraceEntry[];
-  }>(`/api/lms/sessions/${encodeURIComponent(sessionId)}/homeworks`, {
+  }>(`/api/lms/sessions/${encodeURIComponent(sessionId)}/homeworks${qs}`, {
     headers: buildAuthHeaders(config),
   });
 }
