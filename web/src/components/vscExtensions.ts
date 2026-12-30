@@ -15,7 +15,7 @@ export interface VscExtensionPrefs {
 
 export const DEFAULT_VSC_EXTENSIONS: VscExtensionPrefs = {
   copilot: true,
-  autoInsert: true,
+  autoInsert: false,
   copilotEngine: "ai",
   snippets: true,
   livePreview: true,
@@ -23,7 +23,7 @@ export const DEFAULT_VSC_EXTENSIONS: VscExtensionPrefs = {
   wordWrap: false,
 };
 
-const EXT_STORAGE_KEY = "rikkei_lms_vsc_ext_v2";
+const EXT_STORAGE_KEY = "rikkei_lms_vsc_ext_v3";
 
 export function loadVscExtensionPrefs(): VscExtensionPrefs {
   try {
@@ -33,7 +33,7 @@ export function loadVscExtensionPrefs(): VscExtensionPrefs {
     const eng = parsed.copilotEngine;
     return {
       copilot: parsed.copilot !== false,
-      autoInsert: parsed.autoInsert !== false,
+      autoInsert: Boolean(parsed.autoInsert),
       copilotEngine: eng === "github" || eng === "auto" ? eng : "ai",
       snippets: parsed.snippets !== false,
       livePreview: parsed.livePreview !== false,
@@ -733,9 +733,23 @@ export function matchPrefixSliceCache(
   if (typed.length === 0) {
     return { completion: entry.completion, usedModel: entry.usedModel };
   }
+  // Exact character-by-character match while typing along
   if (typed.length < entry.completion.length && entry.completion.startsWith(typed)) {
     return {
       completion: entry.completion.slice(typed.length),
+      usedModel: entry.usedModel,
+    };
+  }
+  // Tolerant match ignoring leading spaces/newlines so ghost-text stays visible while user indents/types along!
+  const trimmedComp = entry.completion.replace(/^\s+/, "");
+  const trimmedTyped = typed.replace(/^\s+/, "");
+  if (
+    trimmedTyped.length > 0 &&
+    trimmedTyped.length < trimmedComp.length &&
+    trimmedComp.toLowerCase().startsWith(trimmedTyped.toLowerCase())
+  ) {
+    return {
+      completion: trimmedComp.slice(trimmedTyped.length),
       usedModel: entry.usedModel,
     };
   }

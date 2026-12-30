@@ -1045,18 +1045,23 @@ export async function aiSolveSubmitClassQuiz(
 export async function scanCourseHomeworks(
   config: ConnectionConfig,
   courseId: string,
-  forceRefresh = false
+  forceRefresh = false,
+  knownSessions?: Array<{ id: string; name: string; position: number }>
 ) {
   const qs = forceRefresh ? "?refresh=1" : "";
+  const usePost = Array.isArray(knownSessions) && knownSessions.length > 0;
   return fetchJson<{
     ok: boolean;
     courseId?: string;
     sessionsWithHomework?: CourseHomeworkSessionSummary[];
     cached?: boolean;
+    durationMs?: number;
     error?: string;
     traces?: ApiTraceEntry[];
   }>(`/api/lms/courses/${encodeURIComponent(courseId)}/homeworks-scan${qs}`, {
+    method: usePost ? "POST" : "GET",
     headers: buildAuthHeaders(config),
+    ...(usePost ? { body: JSON.stringify({ sessions: knownSessions, refresh: forceRefresh }) } : {}),
   });
 }
 

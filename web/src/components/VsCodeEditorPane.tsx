@@ -184,9 +184,14 @@ export function VsCodeEditorPane({
   const githubTokenRef = useRef(githubToken);
   const homeworkHintRef = useRef(homeworkHint);
   const copilotEnabledRef = useRef(extPrefs.copilot);
-  const autoInsertRef = useRef(extPrefs.autoInsert);
   const copilotEngineRef = useRef<CopilotEngineMode>(extPrefs.copilotEngine);
-  const lastAutoInsertedAtRef = useRef(0);
+  const activeGhostRef = useRef<{
+    filePath: string;
+    lineNumber: number;
+    column: number;
+    text: string;
+  } | null>(null);
+  const keydownDisposableRef = useRef<MonacoNS.IDisposable | null>(null);
   const activeFileRef = useRef<GithubFileInput | null>(null);
   const activeIsTestRef = useRef(false);
   const isComposingRef = useRef(false);
@@ -215,7 +220,6 @@ export function VsCodeEditorPane({
   useEffect(() => {
     snippetsEnabledRef.current = extPrefs.snippets;
     copilotEnabledRef.current = extPrefs.copilot;
-    autoInsertRef.current = extPrefs.autoInsert;
     copilotEngineRef.current = extPrefs.copilotEngine;
     saveVscExtensionPrefs(extPrefs);
   }, [extPrefs]);
@@ -282,20 +286,23 @@ export function VsCodeEditorPane({
     return () => window.removeEventListener("keydown", onKey);
   }, [fullscreen, showInlineEdit]);
 
-  // Clean up Copilot inline provider, abort pending requests & IME listeners on unmount
+  // Clean up Copilot inline provider, keydown handler, abort pending requests & IME listeners on unmount
   useEffect(() => {
     return () => {
       copilotAbortRef.current?.abort();
       copilotDisposableRef.current?.dispose();
       copilotDisposableRef.current = null;
+      keydownDisposableRef.current?.dispose();
+      keydownDisposableRef.current = null;
       imeCleanupRef.current?.();
       imeCleanupRef.current = null;
     };
   }, []);
 
-  // Reset transient Copilot status when switching files
+  // Reset transient Copilot status & ghost state when switching files
   useEffect(() => {
     setCopilotStatus("");
+    activeGhostRef.current = null;
   }, [activeFileIdx]);
 
   const handleEditorMount: OnMount = useCallback((editor, monaco) => {
@@ -397,10 +404,16 @@ export function VsCodeEditorPane({
             position.column
           );
 
-          // LAYER 1 (0ms): Prefix-Slice Continuation Cache — keep showing remaining ghost-text instantly as user types!
+          // LAYER 1 (0ms): Prefix-Slice Continuation Cache — keep showing remaining ghost-text continuously as user types along!
           const sliceHit = matchPrefixSliceCache(prefixSliceRef.current, filePath, prefix);
           if (sliceHit && sliceHit.completion) {
-            setCopilotStatus(`⚡ 0ms · ${sliceHit.usedModel} · Tab để nhận`);
+            activeGhostRef.current = {
+              filePath,
+              lineNumber: position.lineNumber,
+              column: position.column,
+              text: sliceHit.completion,
+            };
+            setCopilotStatus(`⚡ 0ms · ${sliceHit.usedModel} · Bấm Enter hoặc Tab để chèn`);
             return { items: [{ insertText: sliceHit.completion, range: insertRange }] };
           }
 
@@ -408,18 +421,26 @@ export function VsCodeEditorPane({
           if (!isExplicit) {
             const instantText = matchInstantLocalGhostText(language, prefix);
             if (instantText) {
-              setCopilotStatus(`⚡ 0ms (local) · Tab để nhận`);
+              prefixSliceRef.current = {
+                filePath,
+                basePrefix: prefix,
+                completion: instantText,
+                usedModel: "local",
+              };
+              activeGhostRef.current = {
+                filePath,
+                lineNumber: position.lineNumber,
+                column: position.column,
+                text: instantText,
+              };
+              setCopilotStatus(`⚡ 0ms (local) · Bấm Enter hoặc Tab để chèn`);
               return { items: [{ insertText: instantText, range: insertRange }] };
             }
           }
 
-          // Avoid cascading loops right after an automatic insertion
-          if (!isExplicit && Date.now() - lastAutoInsertedAtRef.current < 1200) {
-            return { items: [] };
-          }
-
           // Allow triggering on newly indented lines OR Vietnamese comments (`# tính tổng`), require >= 3 chars
           if (!isExplicit && prefix.trim().length < 3) {
+            activeGhostRef.current = null;
             return { items: [] };
           }
 
@@ -437,7 +458,13 @@ export function VsCodeEditorPane({
           const engine = copilotEngineRef.current;
           const cacheKey = `${engine}|${filePath}|${prefix.slice(-200)}|${suffix.slice(0, 60)}`;
           if (copilotCacheRef.current.key === cacheKey && copilotCacheRef.current.text) {
-            setCopilotStatus(`⚡ 0ms (cache) · Tab để nhận`);
+            activeGhostRef.current = {
+              filePath,
+              lineNumber: position.lineNumber,
+              column: position.column,
+              text: copilotCacheRef.current.text,
+            };
+            setCopilotStatus(`⚡ 0ms (cache) · Bấm Enter hoặc Tab để chèn`);
             return {
               items: [{ insertText: copilotCacheRef.current.text, range: insertRange }],
             };
@@ -474,6 +501,7 @@ export function VsCodeEditorPane({
               return { items: [] };
             }
             if (!res.completion || !res.completion.trim()) {
+              activeGhostRef.current = null;
               return { items: [] };
             }
             copilotCacheRef.current = { key: cacheKey, text: res.completion };
@@ -483,34 +511,15 @@ export function VsCodeEditorPane({
               completion: res.completion,
               usedModel: res.usedModel || "AI",
             };
-
-            // AUTO-INSERT MODE (no Tab required!): if cursor is still at the exact position, insert cleanly with Ctrl+Z undo stop!
-            if (autoInsertRef.current && editorRef.current) {
-              const curPos = editorRef.current.getPosition();
-              if (
-                curPos &&
-                curPos.lineNumber === position.lineNumber &&
-                curPos.column === position.column
-              ) {
-                lastAutoInsertedAtRef.current = Date.now();
-                editorRef.current.pushUndoStop();
-                editorRef.current.executeEdits("copilot-auto-insert", [
-                  {
-                    range: insertRange,
-                    text: res.completion,
-                    forceMoveMarkers: true,
-                  },
-                ]);
-                editorRef.current.pushUndoStop();
-                setCopilotStatus(
-                  `⚡ Đã tự chèn · ${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms (Ctrl+Z để hoàn tác)`
-                );
-                return { items: [] };
-              }
-            }
+            activeGhostRef.current = {
+              filePath,
+              lineNumber: position.lineNumber,
+              column: position.column,
+              text: res.completion,
+            };
 
             setCopilotStatus(
-              `✓ ${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms · Nhấn Tab để nhận${res.fallbackNote ? ` (${res.fallbackNote})` : ""}`
+              `✓ ${res.usedModel || "AI"} · ${res.durationMs ?? 0}ms · Bấm Enter hoặc Tab để chèn (Esc để bỏ)${res.fallbackNote ? ` (${res.fallbackNote})` : ""}`
             );
             return {
               items: [{ insertText: res.completion, range: insertRange }],
@@ -540,7 +549,49 @@ export function VsCodeEditorPane({
       } as MonacoNS.languages.InlineCompletionsProvider
     );
 
-    // 3. Keyboard shortcuts: Ctrl+I -> Inline AI Edit, Alt+\ -> Trigger Copilot now
+    // 3. Accept active ghost-text on Enter (only when ghost-text is visible at cursor!), dismiss on Esc
+    keydownDisposableRef.current?.dispose();
+    keydownDisposableRef.current = editor.onKeyDown((e) => {
+      if (e.keyCode === monaco.KeyCode.Escape) {
+        activeGhostRef.current = null;
+        return;
+      }
+      if (
+        e.keyCode === monaco.KeyCode.Enter &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !activeIsTestRef.current &&
+        activeGhostRef.current
+      ) {
+        const ghost = activeGhostRef.current;
+        const pos = editor.getPosition();
+        const curPath = activeFileRef.current?.path || "main.py";
+        if (
+          pos &&
+          ghost.filePath === curPath &&
+          pos.lineNumber === ghost.lineNumber &&
+          pos.column === ghost.column
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          activeGhostRef.current = null;
+          prefixSliceRef.current = null;
+          const range = new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column);
+          editor.pushUndoStop();
+          editor.executeEdits("copilot-enter-accept", [
+            { range, text: ghost.text, forceMoveMarkers: true },
+          ]);
+          editor.pushUndoStop();
+          setCopilotStatus("✓ Đã chèn gợi ý (Ctrl+Z để hoàn tác)");
+        } else {
+          activeGhostRef.current = null;
+        }
+      }
+    });
+
+    // 4. Keyboard shortcuts: Ctrl+I -> Inline AI Edit, Alt+\ -> Trigger Copilot now
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI, () => {
       if (!activeIsTestRef.current) {
         setShowInlineEdit(true);
@@ -733,29 +784,13 @@ export function VsCodeEditorPane({
             onClick={() => toggleExt("copilot")}
             title={
               copilotReady
-                ? "Bật/tắt AI Copilot gợi ý code tự động"
+                ? "Bật/tắt AI Copilot chữ mờ (gõ theo không mất · bấm Enter hoặc Tab để chèn, Esc để bỏ)"
                 : "Nhập AI API Key ở mục Cài Đặt để dùng Copilot"
             }
           >
             {copilotBusy ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
             Copilot {extPrefs.copilot ? "ON" : "OFF"}
           </button>
-
-          {/* Auto-Insert toggle (no Tab required) */}
-          {extPrefs.copilot && activeFile && !activeIsTest && (
-            <button
-              type="button"
-              className={`btn btn-xs ${extPrefs.autoInsert ? "btn-success" : ""}`}
-              onClick={() => toggleExt("autoInsert")}
-              title={
-                extPrefs.autoInsert
-                  ? "Đang BẬT Tự chèn: AI tự điền code không cần bấm Tab (Ctrl+Z để hoàn tác)"
-                  : "Đang TẮT Tự chèn: hiện chữ mờ, bấm Tab để nhận"
-              }
-            >
-              {extPrefs.autoInsert ? "Auto-chèn ON" : "Bấm Tab"}
-            </button>
-          )}
 
           {/* 1-click trigger Copilot ghost-text right now */}
           {activeFile && !activeIsTest && (

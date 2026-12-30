@@ -3674,9 +3674,13 @@ const homeworkScanCache = new Map<
 >();
 const HOMEWORK_SCAN_CACHE_TTL_MS = 120_000;
 
-app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: Response) => {
+const handleHomeworkScan = async (req: Request, res: Response) => {
+  const startedAt = Date.now();
   const courseId = String(req.params.courseId);
-  const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+  const forceRefresh =
+    req.query.refresh === "1" ||
+    req.query.refresh === "true" ||
+    Boolean((req.body as Record<string, unknown> | undefined)?.refresh);
   const client = createLmsClient(req, { delayMs: 0, maxRequests: 500 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
@@ -3687,97 +3691,102 @@ app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: R
   const cacheKey = `${courseId}:${rawAuthToken}`;
   const cached = !forceRefresh ? homeworkScanCache.get(cacheKey) : null;
   if (cached && cached.expiresAt > Date.now()) {
-    res.json({ ...cached.payload, cached: true, traces: [] });
+    res.json({ ...cached.payload, cached: true, durationMs: Date.now() - startedAt, traces: [] });
     return;
   }
 
-  const [pdCall, slCall] = await Promise.all([
-    traceCall(
-      {
-        label: "HW Scan · Progress Detail",
-        method: "GET",
-        endpoint: API_ENDPOINTS.STUDENT.PROGRESS_COURSE_DETAIL(courseId),
-      },
-      () => client.getCourseProgressDetail(courseId)
-    ),
-    traceCall(
-      {
-        label: "HW Scan · Sessions",
-        method: "GET",
-        endpoint: API_ENDPOINTS.STUDENT.SESSIONS_BY_COURSE(courseId),
-      },
-      () => client.getSessionsByCourse(courseId)
-    ),
-  ]);
+  const bodySessions = Array.isArray((req.body as Record<string, unknown> | undefined)?.sessions)
+    ? ((req.body as { sessions: Array<{ id?: string; name?: string; position?: number }> }).sessions)
+        .filter((s) => s && typeof s.id === "string" && s.id.trim())
+        .map((s) => ({
+          id: String(s.id).trim(),
+          name: String(s.name ?? ""),
+          position: Number(s.position) || 0,
+        }))
+    : [];
 
-  const sessions = normalizeCourseSessions(courseId, {
-    progressDetail: pdCall.ok ? pdCall.data : undefined,
-    sessionsList: slCall.ok ? slCall.data : undefined,
-  });
+  let candidateSessions: Array<{ id: string; name: string; position: number }> = bodySessions;
+  const traces: ApiTraceEntry[] = [];
 
-  // Scan unlocked sessions in concurrent batches of 10 for fast initial load
-  const candidateSessions = sessions.filter((s) => !s.locked);
-  const results: Array<{
-    sessionId: string;
-    sessionName: string;
-    position: number;
-    totalCount: number;
-    submittedCount: number;
-    progressPct: number;
-    canOrder: boolean;
-    defaultDueAt: string | null;
-    closed: boolean;
-    sessionResultStatus: string | null;
-  }> = [];
-
-  const BATCH = 24;
-  for (let i = 0; i < candidateSessions.length; i += BATCH) {
-    const slice = candidateSessions.slice(i, i + BATCH);
-    const batchRes = await Promise.all(
-      slice.map(async (s) => {
-        try {
-          const data = (await client.getHomeworkBySession(s.id)) as Record<string, unknown> | null;
-          if (!data || typeof data !== "object") return null;
-          const items = Array.isArray(data.items) ? data.items : [];
-          const prog =
-            data.progress && typeof data.progress === "object"
-              ? (data.progress as Record<string, unknown>)
-              : {};
-          const sr =
-            data.sessionResult && typeof data.sessionResult === "object"
-              ? (data.sessionResult as Record<string, unknown>)
-              : null;
-          const totalCount =
-            typeof prog.totalCount === "number" ? prog.totalCount : items.length;
-          if (totalCount === 0 && !data.canOrder) return null;
-          return {
-            sessionId: s.id,
-            sessionName: s.name,
-            position: s.position,
-            totalCount,
-            submittedCount: typeof prog.submittedCount === "number" ? prog.submittedCount : 0,
-            progressPct: typeof prog.progressPct === "number" ? prog.progressPct : 0,
-            canOrder: Boolean(data.canOrder),
-            defaultDueAt: typeof data.defaultDueAt === "string" ? data.defaultDueAt : null,
-            closed: Boolean(sr?.closedAt),
-            sessionResultStatus: typeof sr?.status === "string" ? sr.status : null,
-          };
-        } catch {
-          return null;
-        }
-      })
-    );
-    for (const r of batchRes) {
-      if (r) results.push(r);
-    }
+  if (candidateSessions.length === 0) {
+    const [pdCall, slCall] = await Promise.all([
+      traceCall(
+        {
+          label: "HW Scan · Progress Detail",
+          method: "GET",
+          endpoint: API_ENDPOINTS.STUDENT.PROGRESS_COURSE_DETAIL(courseId),
+        },
+        () => client.getCourseProgressDetail(courseId)
+      ),
+      traceCall(
+        {
+          label: "HW Scan · Sessions",
+          method: "GET",
+          endpoint: API_ENDPOINTS.STUDENT.SESSIONS_BY_COURSE(courseId),
+        },
+        () => client.getSessionsByCourse(courseId)
+      ),
+    ]);
+    traces.push(pdCall.trace, slCall.trace);
+    const sessions = normalizeCourseSessions(courseId, {
+      progressDetail: pdCall.ok ? pdCall.data : undefined,
+      sessionsList: slCall.ok ? slCall.data : undefined,
+    });
+    candidateSessions = sessions
+      .filter((s) => !s.locked)
+      .map((s) => ({ id: s.id, name: s.name, position: s.position }));
   }
 
-  results.sort((a, b) => b.position - a.position);
+  // Fire ALL unlocked sessions in 1 parallel wave with 4s per-session cap so 1 slow session never stalls the scan
+  const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
+    Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
+
+  const settled = await Promise.all(
+    candidateSessions.map(async (s) => {
+      try {
+        const data = (await withTimeout(client.getHomeworkBySession(s.id), 4000)) as Record<
+          string,
+          unknown
+        > | null;
+        if (!data || typeof data !== "object") return null;
+        const items = Array.isArray(data.items) ? data.items : [];
+        const prog =
+          data.progress && typeof data.progress === "object"
+            ? (data.progress as Record<string, unknown>)
+            : {};
+        const sr =
+          data.sessionResult && typeof data.sessionResult === "object"
+            ? (data.sessionResult as Record<string, unknown>)
+            : null;
+        const totalCount = typeof prog.totalCount === "number" ? prog.totalCount : items.length;
+        if (totalCount === 0 && !data.canOrder) return null;
+        return {
+          sessionId: s.id,
+          sessionName: s.name,
+          position: s.position,
+          totalCount,
+          submittedCount: typeof prog.submittedCount === "number" ? prog.submittedCount : 0,
+          progressPct: typeof prog.progressPct === "number" ? prog.progressPct : 0,
+          canOrder: Boolean(data.canOrder),
+          defaultDueAt: typeof data.defaultDueAt === "string" ? data.defaultDueAt : null,
+          closed: Boolean(sr?.closedAt),
+          sessionResultStatus: typeof sr?.status === "string" ? sr.status : null,
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const results = settled
+    .filter((r): r is NonNullable<typeof r> => Boolean(r))
+    .sort((a, b) => b.position - a.position);
 
   const responsePayload = {
     ok: true as const,
     courseId,
     sessionsWithHomework: results,
+    durationMs: Date.now() - startedAt,
   };
   homeworkScanCache.set(cacheKey, {
     expiresAt: Date.now() + HOMEWORK_SCAN_CACHE_TTL_MS,
@@ -3786,9 +3795,12 @@ app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: R
 
   res.json({
     ...responsePayload,
-    traces: [pdCall.trace, slCall.trace],
+    traces,
   });
-});
+};
+
+app.get("/api/lms/courses/:courseId/homeworks-scan", handleHomeworkScan);
+app.post("/api/lms/courses/:courseId/homeworks-scan", handleHomeworkScan);
 
 app.post("/api/lms/homework/submit", async (req: Request, res: Response) => {
   const { sessionId, homeworkId, githubUrl, branch = "main" } = req.body ?? {};

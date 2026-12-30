@@ -144,29 +144,45 @@ const HW_FILES_DRAFT_CACHE = new Map<
   { files: GithubFileInput[]; repoBaseline: Record<string, string> }
 >();
 const HW_CLIENT_CACHE_TTL_MS = 180_000;
+const HW_SWR_MAX_AGE_MS = 30 * 60_000;
 
-function readScanSessionStorage(cid: string): CourseHomeworkSessionSummary[] | null {
+function readScanPersistentCache(
+  cid: string
+): { sessions: CourseHomeworkSessionSummary[]; fresh: boolean } | null {
   try {
-    const raw = sessionStorage.getItem(`hw_scan_v1_${cid}`);
+    const raw =
+      localStorage.getItem(`hw_scan_v2_${cid}`) ||
+      sessionStorage.getItem(`hw_scan_v1_${cid}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { expiresAt: number; sessions: CourseHomeworkSessionSummary[] };
-    if (parsed && parsed.expiresAt > Date.now() && Array.isArray(parsed.sessions)) {
-      return parsed.sessions;
-    }
+    const parsed = JSON.parse(raw) as {
+      savedAt?: number;
+      expiresAt?: number;
+      sessions?: CourseHomeworkSessionSummary[];
+    };
+    if (!parsed || !Array.isArray(parsed.sessions)) return null;
+    const now = Date.now();
+    const savedAt = parsed.savedAt ?? (parsed.expiresAt ? parsed.expiresAt - HW_CLIENT_CACHE_TTL_MS : 0);
+    if (now - savedAt > HW_SWR_MAX_AGE_MS) return null;
+    const fresh = (parsed.expiresAt ?? savedAt + HW_CLIENT_CACHE_TTL_MS) > now;
+    return { sessions: parsed.sessions, fresh };
   } catch {
-    // ignore
+    return null;
   }
-  return null;
 }
 
-function writeScanSessionStorage(cid: string, sessions: CourseHomeworkSessionSummary[]) {
+function writeScanPersistentCache(cid: string, sessions: CourseHomeworkSessionSummary[]) {
   try {
-    sessionStorage.setItem(
-      `hw_scan_v1_${cid}`,
-      JSON.stringify({ expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS, sessions })
+    const now = Date.now();
+    localStorage.setItem(
+      `hw_scan_v2_${cid}`,
+      JSON.stringify({
+        savedAt: now,
+        expiresAt: now + HW_CLIENT_CACHE_TTL_MS,
+        sessions,
+      })
     );
   } catch {
-    // ignore
+    // ignore storage quota
   }
 }
 
@@ -591,10 +607,13 @@ export function HomeworkWorkspace({
           null;
 
       const memCached = !forceRefresh ? HW_SCAN_CLIENT_CACHE.get(courseId) : null;
-      const diskCached =
-        !forceRefresh && !memCached ? readScanSessionStorage(courseId) : null;
+      const diskHit = !forceRefresh && !memCached ? readScanPersistentCache(courseId) : null;
       const hitSessions =
-        memCached && memCached.expiresAt > Date.now() ? memCached.sessions : diskCached;
+        memCached && memCached.expiresAt > Date.now()
+          ? memCached.sessions
+          : diskHit?.sessions ?? null;
+      const hitIsFresh =
+        Boolean(memCached && memCached.expiresAt > Date.now()) || Boolean(diskHit?.fresh);
 
       if (hitSessions) {
         HW_SCAN_CLIENT_CACHE.set(courseId, {
@@ -608,31 +627,39 @@ export function HomeworkWorkspace({
         if (!alreadyValid) {
           const preferred = pickPreferred(hitSessions);
           if (preferred) {
-            await loadSessionHomework(preferred, false);
+            void loadSessionHomework(preferred, false);
           }
         }
-        return;
+        // If cache is still fresh, stop in 0ms; if stale (SWR), silently revalidate in background without blocking UI!
+        if (hitIsFresh) return;
       }
 
-      const fallbackUnlocked = !initialSessionId
-        ? [...sessionsRef.current]
-          .filter((s) => !s.locked)
-          .sort((a, b) => b.position - a.position)[0]?.id ?? null
+      const unlockedKnown = [...sessionsRef.current]
+        .filter((s) => !s.locked)
+        .map((s) => ({ id: s.id, name: s.name, position: s.position }));
+
+      const fallbackUnlocked = !initialSessionId && !hitSessions
+        ? [...unlockedKnown].sort((a, b) => b.position - a.position)[0]?.id ?? null
         : null;
       if (fallbackUnlocked && !selectedSessionIdRef.current) {
         void loadSessionHomework(fallbackUnlocked, false);
       }
 
-      setScanning(true);
+      if (!hitSessions) setScanning(true);
       try {
-        const res = await scanCourseHomeworks(config, courseId, forceRefresh);
+        const res = await scanCourseHomeworks(
+          config,
+          courseId,
+          forceRefresh,
+          unlockedKnown.length > 0 ? unlockedKnown : undefined
+        );
         onTraces(res.traces);
         if (res.ok && res.sessionsWithHomework) {
           HW_SCAN_CLIENT_CACHE.set(courseId, {
             expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
             sessions: res.sessionsWithHomework,
           });
-          writeScanSessionStorage(courseId, res.sessionsWithHomework);
+          writeScanPersistentCache(courseId, res.sessionsWithHomework);
           setHwSessions(res.sessionsWithHomework);
           const currentSid = selectedSessionIdRef.current;
           const keepCurrent =
@@ -648,7 +675,9 @@ export function HomeworkWorkspace({
           }
         }
       } catch (err) {
-        onToast("error", err instanceof Error ? err.message : String(err));
+        if (!hitSessions) {
+          onToast("error", err instanceof Error ? err.message : String(err));
+        }
       } finally {
         setScanning(false);
       }

@@ -336,6 +336,78 @@ function runNodeOnVercel(files, entryFile, stdinText) {
   });
 }
 
+async function handleDirectHomeworkScan(courseId, req, bodyBuffer, res) {
+  const startedAt = Date.now();
+  const rawToken = String(req.headers["x-lms-access-token"] || "").replace(/^Bearer\s+/i, "").trim();
+  if (!rawToken) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+  const lmsBase = String(req.headers["x-lms-base-url"] || "https://lms-student.rikkei.edu.vn")
+    .trim()
+    .replace(/\/+$/, "");
+
+  let body = {};
+  if (bodyBuffer) {
+    try { body = JSON.parse(bodyBuffer.toString("utf-8")); } catch {}
+  }
+  const passedSessions = Array.isArray(body.sessions) ? body.sessions : [];
+  if (passedSessions.length === 0) return false; // fall back to backend when sessions weren't provided
+
+  const lmsHeaders = {
+    Authorization: `Bearer ${rawToken}`,
+    Accept: "application/json",
+  };
+
+  // Fire ALL unlocked sessions in ONE single parallel wave directly from Vercel -> Rikkei LMS (3.5s per-session cap!)
+  const settled = await Promise.all(
+    passedSessions.map(async (s) => {
+      const sid = String(s?.id || "").trim();
+      if (!sid) return null;
+      try {
+        const r = await fetch(
+          `${lmsBase}/v1/student/homeworks/sessions/${encodeURIComponent(sid)}`,
+          { headers: lmsHeaders, signal: AbortSignal.timeout(3500) }
+        );
+        if (!r.ok) return null;
+        const json = await r.json().catch(() => null);
+        const data = json?.data && typeof json.data === "object" ? json.data : json;
+        if (!data || typeof data !== "object") return null;
+        const items = Array.isArray(data.items) ? data.items : [];
+        const prog = data.progress && typeof data.progress === "object" ? data.progress : {};
+        const sr = data.sessionResult && typeof data.sessionResult === "object" ? data.sessionResult : null;
+        const totalCount = typeof prog.totalCount === "number" ? prog.totalCount : items.length;
+        if (totalCount === 0 && !data.canOrder) return null;
+        return {
+          sessionId: sid,
+          sessionName: String(s.name || ""),
+          position: Number(s.position) || 0,
+          totalCount,
+          submittedCount: typeof prog.submittedCount === "number" ? prog.submittedCount : 0,
+          progressPct: typeof prog.progressPct === "number" ? prog.progressPct : 0,
+          canOrder: Boolean(data.canOrder),
+          defaultDueAt: typeof data.defaultDueAt === "string" ? data.defaultDueAt : null,
+          closed: Boolean(sr?.closedAt),
+          sessionResultStatus: typeof sr?.status === "string" ? sr.status : null,
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const results = settled.filter(Boolean).sort((a, b) => b.position - a.position);
+  res.setHeader("Cache-Control", "no-store, private");
+  res.status(200).json({
+    ok: true,
+    courseId,
+    sessionsWithHomework: results,
+    durationMs: Date.now() - startedAt,
+    traces: [],
+  });
+  return true;
+}
+
 /**
  * Vercel Serverless Same-Origin Proxy -> Backend (Render / Railway / Fly.io)
  * Works 100% reliably on Vite + Vercel Functions via rewrite:
@@ -359,6 +431,13 @@ export default async function handler(req, res) {
     if (chunks.length > 0) {
       bodyBuffer = Buffer.concat(chunks);
     }
+  }
+
+  // Direct parallel homework scan on Vercel Serverless (0 Render hop, ~0.4-1.2s for 30 sessions!)
+  const hwScanMatch = normalizedSubPath.match(/^lms\/courses\/([^/]+)\/homeworks-scan$/);
+  if (req.method === "POST" && hwScanMatch) {
+    const handled = await handleDirectHomeworkScan(decodeURIComponent(hwScanMatch[1]), req, bodyBuffer, res);
+    if (handled) return;
   }
 
   // Handle Copilot inline autocomplete & inline edit DIRECTLY on Vercel Serverless (0 Render hop, never 404s!)
