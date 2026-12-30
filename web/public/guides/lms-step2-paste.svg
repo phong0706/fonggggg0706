@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#131926"/>
+    </linearGradient>
+    <marker id="headO" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#f97316"/>
+    </marker>
+    <marker id="headC" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="headG" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#10b981"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="620" rx="16" fill="url(#bg)"/>
+
+  <!-- App Topbar Mockup -->
+  <rect x="28" y="24" width="1144" height="58" rx="12" fill="#0f1522" stroke="#334155" stroke-width="1.5"/>
+  <rect x="46" y="37" width="32" height="32" rx="8" fill="#ea580c"/>
+  <text x="62" y="59" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">⚡</text>
+  <text x="90" y="59" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">RIKKEI LMS</text>
+
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="12.5" fill="#94a3b8">
+    <text x="270" y="58">Trang Chủ</text>
+    <text x="366" y="58">Unlock Tiến Độ</text>
+    <text x="488" y="58">Quiz Đầu/Cuối Giờ</text>
+    <text x="630" y="58">Bài Tập &amp; GitHub</text>
+  </g>
+  <rect x="768" y="37" width="96" height="32" rx="8" fill="#2c1910" stroke="#f97316" stroke-width="2"/>
+  <text x="816" y="58" text-anchor="middle" fill="#fdba74" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Cài Đặt</text>
+
+  <!-- Success Badge (4) -->
+  <rect x="960" y="37" width="194" height="32" rx="16" fill="#0d281f" stroke="#10b981" stroke-width="2"/>
+  <text x="1057" y="58" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">✓ Nguyễn Văn A</text>
+
+  <!-- Main Card: 1. Rikkei LMS Token -->
+  <rect x="110" y="130" width="760" height="445" rx="16" fill="#121826" stroke="#334155" stroke-width="1.8"/>
+  <rect x="110" y="130" width="760" height="58" rx="16" fill="#182032"/>
+  <line x1="110" y1="188" x2="870" y2="188" stroke="#283548" stroke-width="1.5"/>
+  <text x="142" y="166" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">1. Rikkei LMS Token</text>
+  <rect x="720" y="146" width="124" height="26" rx="13" fill="#0d281f" stroke="#10b981" stroke-width="1.2"/>
+  <text x="782" y="164" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">✓ Đã xác thực</text>
+
+  <!-- Field 1: Access Token -->
+  <text x="142" y="232" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">Access Token (JWT hoặc dán JSON token)</text>
+  <rect x="142" y="246" width="696" height="48" rx="10" fill="#0b101b" stroke="#f97316" stroke-width="2.5"/>
+  <text x="162" y="276" fill="#fdba74" font-family="Consolas, monospace" font-size="13">eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOi...XXXX</text>
+  <text x="812" y="276" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="14">👁</text>
+
+  <!-- Field 2: Refresh Token -->
+  <text x="142" y="334" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="600">Refresh Token (tùy chọn — giúp tự gia hạn 401)</text>
+  <rect x="142" y="348" width="696" height="48" rx="10" fill="#0b101b" stroke="#38bdf8" stroke-width="2.2"/>
+  <text x="162" y="378" fill="#7dd3fc" font-family="Consolas, monospace" font-size="13">eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyZWZyZXNoIi...YYYY</text>
+
+  <!-- Field 3: Delay -->
+  <text x="142" y="434" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Delay giữa các request (ms)</text>
+  <rect x="142" y="446" width="200" height="38" rx="8" fill="#0b101b" stroke="#334155" stroke-width="1.2"/>
+  <text x="160" y="471" fill="#e2e8f0" font-family="Consolas, monospace" font-size="13">50</text>
+
+  <!-- Button Row -->
+  <rect x="142" y="506" width="232" height="44" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="2"/>
+  <text x="258" y="534" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Xác thực &amp; Tải khóa học</text>
+
+  <rect x="388" y="506" width="110" height="44" rx="10" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+  <text x="443" y="534" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">↻ Refresh</text>
+
+  <rect x="512" y="506" width="110" height="44" rx="10" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+  <text x="567" y="534" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Đọc .env</text>
+
+  <!-- ===== ANNOTATED CALLOUTS & ARROWS ===== -->
+  <rect x="912" y="242" width="256" height="54" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="1040" y="265" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">1. Dán lms_access_token</text>
+  <text x="1040" y="284" text-anchor="middle" fill="#ffedd5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">(Không cần thêm chữ Bearer)</text>
+  <path d="M912,270 L848,270" fill="none" stroke="#f97316" stroke-width="3.5" marker-end="url(#headO)"/>
+
+  <rect x="912" y="344" width="256" height="54" rx="10" fill="#0284c7" stroke="#bae6fd" stroke-width="1.5"/>
+  <text x="1040" y="367" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">2. Dán lms_refresh_token</text>
+  <text x="1040" y="386" text-anchor="middle" fill="#e0f2fe" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">(Để tự gia hạn khi hết hạn)</text>
+  <path d="M912,372 L848,372" fill="none" stroke="#38bdf8" stroke-width="3.5" marker-end="url(#headC)"/>
+
+  <rect x="912" y="498" width="256" height="56" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="1040" y="522" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">3. Bấm Xác thực</text>
+  <text x="1040" y="542" text-anchor="middle" fill="#ffedd5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Tự tải toàn bộ khóa học ngay!</text>
+  <path d="M912,566 Q600,602 276,558" fill="none" stroke="#f97316" stroke-width="3.5" marker-end="url(#headO)"/>
+
+  <rect x="920" y="128" width="248" height="44" rx="10" fill="#059669" stroke="#a7f3d0" stroke-width="1.5"/>
+  <text x="1044" y="155" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">4. Hiện tên bạn là XONG ✓</text>
+  <path d="M1052,128 L1056,77" fill="none" stroke="#10b981" stroke-width="3.5" marker-end="url(#headG)"/>
+</svg>

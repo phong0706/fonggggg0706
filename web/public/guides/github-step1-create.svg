@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#131926"/>
+    </linearGradient>
+    <marker id="headO" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+      <path d="M0,1 L11,6 L0,11 L2.5,6 Z" fill="#f97316"/>
+    </marker>
+    <marker id="headC" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+      <path d="M0,1 L11,6 L0,11 L2.5,6 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="headG" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto">
+      <path d="M0,1 L11,6 L0,11 L2.5,6 Z" fill="#10b981"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="660" rx="16" fill="url(#bg)"/>
+  <rect x="24" y="20" width="1152" height="620" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Browser Bar -->
+  <path d="M24,32 a12,12 0 0 1 12,-12 h1128 a12,12 0 0 1 12,12 v40 h-1152 z" fill="#161b22"/>
+  <circle cx="48" cy="40" r="6" fill="#ef4444"/>
+  <circle cx="68" cy="40" r="6" fill="#f59e0b"/>
+  <circle cx="88" cy="40" r="6" fill="#10b981"/>
+  <rect x="118" y="27" width="840" height="26" rx="13" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <text x="138" y="45" fill="#10b981" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">🔒</text>
+  <text x="160" y="45" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12.5">https://github.com/settings/tokens/new?scopes=repo&amp;description=Rikkei-LMS-Studio</text>
+
+  <!-- DevTools/GitHub Header -->
+  <text x="64" y="114" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">New personal access token (classic)</text>
+  <text x="64" y="138" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Mở thẳng trang này bằng nút "⚡ Tạo GitHub Token nhanh (1-Click)" trong mục Cài Đặt</text>
+  <line x1="64" y1="154" x2="860" y2="154" stroke="#21262d" stroke-width="1.5"/>
+
+  <!-- Field 1: Note -->
+  <text x="64" y="188" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Note *</text>
+  <rect x="64" y="198" width="520" height="40" rx="8" fill="#0d1117" stroke="#38bdf8" stroke-width="2"/>
+  <text x="80" y="223" fill="#f0f6fc" font-family="Consolas, monospace" font-size="13.5">Rikkei-LMS-Studio</text>
+  <text x="64" y="256" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Tên gợi nhớ (tự điền sẵn nếu bấm từ nút 1-Click).</text>
+
+  <!-- Field 2: Expiration -->
+  <text x="64" y="294" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Expiration</text>
+  <rect x="64" y="304" width="260" height="40" rx="8" fill="#21262d" stroke="#38bdf8" stroke-width="2"/>
+  <text x="80" y="329" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="13.5">90 days  ▾  (hoặc No expiration)</text>
+
+  <!-- Field 3: Select scopes -> repo -->
+  <text x="64" y="382" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Select scopes</text>
+  <rect x="64" y="394" width="760" height="140" rx="10" fill="#161b22" stroke="#f97316" stroke-width="2.5"/>
+
+  <!-- Checked repo checkbox -->
+  <rect x="86" y="416" width="20" height="20" rx="4" fill="#238636" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="96" y="431" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">✓</text>
+  <text x="118" y="432" fill="#f0f6fc" font-family="Consolas, monospace" font-size="14" font-weight="700">repo</text>
+  <text x="172" y="432" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="13">Full control of private repositories (tự động tích tất cả mục con bên dưới)</text>
+
+  <!-- Sub checkboxes -->
+  <g font-family="Consolas, monospace" font-size="12" fill="#c9d1d9">
+    <rect x="122" y="450" width="15" height="15" rx="3" fill="#238636"/><text x="129.5" y="462" text-anchor="middle" fill="#fff" font-size="11">✓</text><text x="146" y="462">repo:status</text>
+    <rect x="122" y="474" width="15" height="15" rx="3" fill="#238636"/><text x="129.5" y="486" text-anchor="middle" fill="#fff" font-size="11">✓</text><text x="146" y="486">repo_deployment</text>
+    <rect x="122" y="498" width="15" height="15" rx="3" fill="#238636"/><text x="129.5" y="510" text-anchor="middle" fill="#fff" font-size="11">✓</text><text x="146" y="510">public_repo</text>
+    <rect x="332" y="450" width="15" height="15" rx="3" fill="#238636"/><text x="339.5" y="462" text-anchor="middle" fill="#fff" font-size="11">✓</text><text x="356" y="462">repo:invite</text>
+    <rect x="332" y="474" width="15" height="15" rx="3" fill="#238636"/><text x="339.5" y="486" text-anchor="middle" fill="#fff" font-size="11">✓</text><text x="356" y="486">security_events</text>
+  </g>
+
+  <!-- Generate token green button -->
+  <rect x="64" y="562" width="196" height="46" rx="8" fill="#238636" stroke="#3fb950" stroke-width="2"/>
+  <text x="162" y="591" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Generate token</text>
+
+  <!-- ===== ANNOTATED CALLOUTS & ARROWS ===== -->
+  <!-- ① Note -->
+  <rect x="866" y="192" width="280" height="50" rx="10" fill="#0284c7" stroke="#bae6fd" stroke-width="1.5"/>
+  <text x="1006" y="214" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">1. Đặt tên Note dễ nhớ</text>
+  <text x="1006" y="232" text-anchor="middle" fill="#e0f2fe" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">(vd: Rikkei-LMS-Studio)</text>
+  <path d="M866,217 L592,217" fill="none" stroke="#38bdf8" stroke-width="4" marker-end="url(#headC)"/>
+
+  <!-- ② Expiration -->
+  <rect x="866" y="298" width="280" height="50" rx="10" fill="#0284c7" stroke="#bae6fd" stroke-width="1.5"/>
+  <text x="1006" y="320" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">2. Chọn hạn sử dụng</text>
+  <text x="1006" y="338" text-anchor="middle" fill="#e0f2fe" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Khuyên dùng 90 days / No expiration</text>
+  <path d="M866,323 L332,323" fill="none" stroke="#38bdf8" stroke-width="4" marker-end="url(#headC)"/>
+
+  <!-- ③ repo scope -->
+  <rect x="866" y="424" width="280" height="66" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="1006" y="451" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">3. BẮT BUỘC tick ô repo</text>
+  <text x="1006" y="472" text-anchor="middle" fill="#ffedd5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Để đọc code &amp; push bài tập lên Git</text>
+  <path d="M866,458 L830,458" fill="none" stroke="#f97316" stroke-width="4" marker-end="url(#headO)"/>
+
+  <!-- ④ Generate token -->
+  <rect x="348" y="558" width="320" height="52" rx="10" fill="#059669" stroke="#a7f3d0" stroke-width="1.5"/>
+  <text x="508" y="582" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">4. Cuộn xuống bấm Generate token</text>
+  <text x="508" y="600" text-anchor="middle" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Sau đó copy chuỗi ghp_... hiện ra ngay!</text>
+  <path d="M348,585 L268,585" fill="none" stroke="#10b981" stroke-width="4" marker-end="url(#headG)"/>
+</svg>

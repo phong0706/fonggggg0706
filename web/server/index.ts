@@ -39,6 +39,7 @@ import {
   normalizeSessionDetail,
 } from "./normalizer.ts";
 import {
+  analyzeTeacherReviewWithAi,
   extractReadingPlainText,
   listAiModels,
   sanitizeHomeworkDescription,
@@ -3129,19 +3130,55 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
   const rawItems = Array.isArray(rawData.items) ? rawData.items : [];
   const submissions = subsCall.ok && Array.isArray(subsCall.data) ? subsCall.data : [];
 
-  const items = rawItems
-    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
-    .map((item) => {
-      const description = typeof item.description === "string" ? item.description : "";
-      const sanitized = sanitizeHomeworkDescription(description);
-      const starterUrls = extractGithubStarterUrls(description);
-      return {
-        ...item,
-        id: String(item.id ?? item._id ?? ""),
-        sanitized,
-        starterUrls,
-      };
-    });
+  // Enrich every homework item with FULL details (complete description, images, attachments)
+  // via GET /v1/student/homework/:homeworkId using the user's LMS token in parallel!
+  const enrichedItems = await Promise.all(
+    rawItems
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+      .map(async (item) => {
+        const hwId = String(item.id ?? item._id ?? "");
+        let detail: Record<string, unknown> | null = null;
+        if (hwId) {
+          try {
+            const d = await client.getHomeworkById(hwId);
+            if (d && typeof d === "object") {
+              detail = d as Record<string, unknown>;
+            }
+          } catch {
+            // Keep summary item if detail fetch fails
+          }
+        }
+        const merged: Record<string, unknown> = detail ? { ...item, ...detail } : { ...item };
+        const sumDesc = typeof item.description === "string" ? item.description : "";
+        const detDesc = typeof detail?.description === "string" ? detail.description : "";
+        const detContent = typeof detail?.content === "string" ? detail.content : "";
+        const description =
+          detDesc.length >= sumDesc.length && detDesc.length >= detContent.length
+            ? detDesc
+            : detContent.length >= sumDesc.length
+              ? detContent
+              : sumDesc;
+
+        const attachments = Array.isArray(merged.attachments)
+          ? merged.attachments
+          : Array.isArray(merged.images)
+            ? merged.images
+            : [];
+        const sanitized = sanitizeHomeworkDescription(description);
+        const starterUrls = extractGithubStarterUrls(
+          `${description}\n${JSON.stringify(attachments)}`
+        );
+        return {
+          ...merged,
+          id: hwId,
+          description,
+          attachments,
+          sanitized,
+          starterUrls,
+        };
+      })
+  );
+  const items = enrichedItems;
 
   const orderData =
     orderOptCall.ok && orderOptCall.data && typeof orderOptCall.data === "object"
@@ -3709,6 +3746,46 @@ app.post("/api/lms/homework/order", async (req: Request, res: Response) => {
     error: result.ok ? undefined : result.error,
     traces: [result.trace],
   });
+});
+
+app.post("/api/ai/analyze-review", async (req: Request, res: Response) => {
+  const {
+    aiConfig,
+    title,
+    description,
+    teacherFeedback,
+    statusLabel,
+    courseName,
+    sessionName,
+    codeFiles,
+  } = req.body ?? {};
+
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI ở mục Cài Đặt." });
+    return;
+  }
+  if (!teacherFeedback || typeof teacherFeedback !== "string" || !teacherFeedback.trim()) {
+    res.status(400).json({ ok: false, error: "Thiếu nội dung nhận xét của giảng viên." });
+    return;
+  }
+
+  try {
+    const analysis = await analyzeTeacherReviewWithAi(aiConfig as AiConfig, {
+      title: typeof title === "string" ? title : "Bài tập lập trình",
+      description: typeof description === "string" ? description : undefined,
+      teacherFeedback,
+      statusLabel: typeof statusLabel === "string" ? statusLabel : undefined,
+      courseName: typeof courseName === "string" ? courseName : undefined,
+      sessionName: typeof sessionName === "string" ? sessionName : undefined,
+      codeFiles: Array.isArray(codeFiles) ? (codeFiles as GithubFileInput[]) : [],
+    });
+    res.json({ ok: true, ...analysis });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 });
 
 app.post("/api/ai/solve-homework", async (req: Request, res: Response) => {

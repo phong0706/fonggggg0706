@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
   Bot,
   FileCode2,
   Github,
@@ -44,6 +45,7 @@ import { LogDrawer } from "./components/LogDrawer";
 import { QuizModal } from "./components/QuizModal";
 import { SessionWorkspace } from "./components/SessionWorkspace";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { TokenGuidePage } from "./components/TokenGuidePage";
 import { ClassQuizWorkspace } from "./components/ClassQuizWorkspace";
 import { Mascot3D } from "./components/Mascot3D";
 import { CyberHudBackdrop } from "./components/CyberHudBackdrop";
@@ -167,7 +169,7 @@ function getDefaultParsedTemplates() {
   };
 }
 
-type AppTab = "home" | "unlock" | "classquiz" | "homework" | "settings";
+type AppTab = "home" | "unlock" | "classquiz" | "homework" | "settings" | "guide";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("home");
@@ -1298,6 +1300,14 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`top-nav-tab ${activeTab === "guide" ? "active" : ""}`}
+            onClick={() => setActiveTab("guide")}
+          >
+            <BookOpen size={14} />
+            Hướng Dẫn
+          </button>
+          <button
+            type="button"
             className={`top-nav-tab ${activeTab === "settings" ? "active" : ""}`}
             onClick={() => setActiveTab("settings")}
           >
@@ -1401,8 +1411,8 @@ export default function App() {
       )}
 
       {/* Main 2-Column Workspace */}
-      <div className={`clean-body ${activeTab === "settings" ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-        {activeTab !== "settings" && (
+      <div className={`clean-body ${activeTab === "settings" || activeTab === "guide" ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+        {activeTab !== "settings" && activeTab !== "guide" && (
           <CourseSidebar
             courses={courses}
             selectedCourseId={selectedCourseId}
@@ -1518,8 +1528,13 @@ export default function App() {
             />
           )}
 
+          {activeTab === "guide" && (
+            <TokenGuidePage onOpenSettings={() => setActiveTab("settings")} />
+          )}
+
           {activeTab === "settings" && (
             <SettingsPanel
+              onOpenGuide={() => setActiveTab("guide")}
               config={config}
               onChangeConfig={setConfig}
               profile={profile}

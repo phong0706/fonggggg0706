@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   Bookmark,
   Bot,
   Check,
@@ -60,6 +61,7 @@ interface SettingsPanelProps {
   githubUser: GithubUserInfo | null;
   githubRepos: GithubRepoSummary[];
   onGithubVerified: (user: GithubUserInfo | null, repos: GithubRepoSummary[]) => void;
+  onOpenGuide?: () => void;
 }
 
 const AI_PRESET_MODELS: Record<AiProvider, string[]> = {
@@ -104,6 +106,7 @@ export function SettingsPanel({
   githubUser,
   githubRepos,
   onGithubVerified,
+  onOpenGuide,
 }: SettingsPanelProps) {
   const [showLmsToken, setShowLmsToken] = useState(false);
   const [showAiKey, setShowAiKey] = useState(false);
@@ -381,6 +384,22 @@ export function SettingsPanel({
             <span className="clean-card-title">Đồng bộ nhanh Máy tính ↔ Điện thoại</span>
           </div>
           <div className="btn-group">
+            {onOpenGuide && (
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={onOpenGuide}
+                style={{
+                  borderColor: "rgba(56, 189, 248, 0.45)",
+                  background: "rgba(56, 189, 248, 0.12)",
+                  color: "#7dd3fc",
+                  fontWeight: 700,
+                }}
+              >
+                <BookOpen size={12} />
+                Hướng dẫn lấy Token (có ảnh)
+              </button>
+            )}
             <button type="button" className="btn btn-xs btn-primary" onClick={handleCopySyncCode}>
               {copiedSyncCode ? <Check size={12} /> : <Copy size={12} />}
               {copiedSyncCode ? "Đã copy mã RKSYNC" : "Copy Mã Đồng Bộ (LMS + Git + AI)"}

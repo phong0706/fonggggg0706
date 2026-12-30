@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#131926"/>
+    </linearGradient>
+    <marker id="headO" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#f97316"/>
+    </marker>
+    <marker id="headC" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="headG" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#10b981"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="700" rx="16" fill="url(#bg)"/>
+  <rect x="24" y="20" width="1152" height="656" rx="12" fill="#1e222a" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Chrome Tab Bar -->
+  <path d="M24,32 a12,12 0 0 1 12,-12 h1128 a12,12 0 0 1 12,12 v34 h-1152 z" fill="#141820"/>
+  <circle cx="48" cy="43" r="6" fill="#ef4444"/>
+  <circle cx="68" cy="43" r="6" fill="#f59e0b"/>
+  <circle cx="88" cy="43" r="6" fill="#10b981"/>
+  <rect x="116" y="30" width="248" height="36" rx="10" fill="#232834"/>
+  <circle cx="136" cy="48" r="6" fill="#f97316"/>
+  <text x="150" y="53" fill="#f1f5f9" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Rikkei LMS · Dashboard</text>
+  <text x="342" y="52" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13">×</text>
+
+  <!-- Chrome Address Bar -->
+  <rect x="24" y="66" width="1152" height="44" fill="#232834"/>
+  <text x="46" y="93" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="16">←  →  ↻</text>
+  <rect x="118" y="74" width="900" height="28" rx="14" fill="#141820" stroke="#334155" stroke-width="1"/>
+  <text x="138" y="93" fill="#10b981" font-family="Segoe UI, Arial, sans-serif" font-size="12">🔒</text>
+  <text x="160" y="93" fill="#cbd5e1" font-family="Consolas, monospace" font-size="13">https://lms-student.rikkei.edu.vn/dashboard</text>
+  <rect x="1032" y="74" width="128" height="28" rx="8" fill="#0f172a" stroke="#f97316" stroke-width="1.5"/>
+  <text x="1096" y="92" text-anchor="middle" fill="#fb923c" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Bấm phím F12</text>
+
+  <!-- Webpage Preview (Top) -->
+  <rect x="24" y="110" width="1152" height="120" fill="#101829"/>
+  <rect x="48" y="128" width="180" height="84" rx="10" fill="#1a243a" opacity="0.9"/>
+  <rect x="66" y="146" width="100" height="12" rx="4" fill="#334155"/>
+  <rect x="66" y="168" width="140" height="10" rx="4" fill="#1e293b"/>
+  <rect x="66" y="186" width="80" height="10" rx="4" fill="#f97316" opacity="0.6"/>
+  <rect x="248" y="128" width="374" height="84" rx="10" fill="#1a243a" opacity="0.9"/>
+  <text x="272" y="162" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Trang Rikkei LMS đã đăng nhập sẵn</text>
+  <text x="272" y="187" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Bấm F12 hoặc chuột phải → Kiểm tra (Inspect)</text>
+
+  <!-- Callout Pill 0 (F12) -->
+  <rect x="860" y="132" width="292" height="72" rx="10" fill="#2a160c" stroke="#f97316" stroke-width="2"/>
+  <text x="878" y="158" fill="#fdba74" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Mẹo mở DevTools siêu nhanh:</text>
+  <text x="878" y="179" fill="#f8fafc" font-family="Consolas, monospace" font-size="12">Windows: F12  hoặc  Ctrl+Shift+I</text>
+  <text x="878" y="196" fill="#cbd5e1" font-family="Consolas, monospace" font-size="12">MacBook: Cmd + Option + I</text>
+
+  <!-- Chrome DevTools Docked Panel -->
+  <rect x="24" y="230" width="1152" height="446" fill="#202124" stroke="#475569" stroke-width="1.5"/>
+
+  <!-- DevTools Top Tab Bar -->
+  <rect x="24" y="230" width="1152" height="38" fill="#292a2d"/>
+  <line x1="24" y1="268" x2="1176" y2="268" stroke="#3c4043" stroke-width="1.5"/>
+  <text x="48" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">Elements</text>
+  <text x="128" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">Console</text>
+  <text x="200" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">Sources</text>
+  <text x="272" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">Network</text>
+  <text x="346" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">Performance</text>
+  <!-- Highlighted Application Tab -->
+  <rect x="440" y="233" width="102" height="32" rx="6" fill="#3a2314" stroke="#f97316" stroke-width="2.5"/>
+  <text x="491" y="254" text-anchor="middle" fill="#fdba74" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Application</text>
+  <line x1="440" y1="267" x2="542" y2="267" stroke="#f97316" stroke-width="3"/>
+  <text x="568" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">Security</text>
+  <text x="640" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">Lighthouse</text>
+  <text x="728" y="254" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="13">&gt;&gt;</text>
+
+  <!-- DevTools Left Sidebar (Storage Tree) -->
+  <rect x="24" y="268" width="290" height="408" fill="#202124"/>
+  <line x1="314" y1="268" x2="314" y2="676" stroke="#3c4043" stroke-width="1.5"/>
+
+  <text x="42" y="294" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">STORAGE</text>
+  <text x="48" y="320" fill="#bdc1c6" font-family="Segoe UI, Arial, sans-serif" font-size="13">▸ Local storage</text>
+  <text x="48" y="346" fill="#bdc1c6" font-family="Segoe UI, Arial, sans-serif" font-size="13">▸ Session storage</text>
+  <text x="48" y="372" fill="#bdc1c6" font-family="Segoe UI, Arial, sans-serif" font-size="13">▸ IndexedDB</text>
+
+  <!-- Highlighted Cookies Section -->
+  <text x="48" y="402" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">▾ Cookies</text>
+  <rect x="40" y="410" width="264" height="34" rx="6" fill="#0d2a3d" stroke="#38bdf8" stroke-width="2.2"/>
+  <text x="56" y="432" fill="#e0f2fe" font-family="Consolas, monospace" font-size="11.5" font-weight="700">https://lms-student.rikkei.edu.vn</text>
+
+  <text x="48" y="472" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="12">▸ Cache storage</text>
+  <text x="48" y="498" fill="#9aa0a6" font-family="Segoe UI, Arial, sans-serif" font-size="12">▸ Shared storage</text>
+
+  <!-- Cookie Table (Middle) -->
+  <rect x="314" y="268" width="862" height="30" fill="#292a2d"/>
+  <line x1="314" y1="298" x2="1176" y2="298" stroke="#3c4043" stroke-width="1"/>
+  <text x="334" y="288" fill="#e8eaed" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Name</text>
+  <text x="540" y="288" fill="#e8eaed" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Value</text>
+  <text x="850" y="288" fill="#e8eaed" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Domain</text>
+  <text x="1080" y="288" fill="#e8eaed" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">HttpOnly</text>
+
+  <!-- Highlighted Row: lms_access_token -->
+  <rect x="316" y="302" width="858" height="36" fill="#2e1e0f" stroke="#f97316" stroke-width="2.2"/>
+  <text x="334" y="325" fill="#fdba74" font-family="Consolas, monospace" font-size="13" font-weight="700">lms_access_token</text>
+  <text x="540" y="325" fill="#f8fafc" font-family="Consolas, monospace" font-size="12">eyJhbGciOiJIUzI1NiIsInR5cCI6...XXXX</text>
+  <text x="850" y="325" fill="#cbd5e1" font-family="Consolas, monospace" font-size="12">lms-student.rikkei.edu.vn</text>
+  <text x="1102" y="325" fill="#fbbf24" font-family="Segoe UI, Arial, sans-serif" font-size="13">✓</text>
+
+  <!-- Second Row: lms_refresh_token -->
+  <rect x="316" y="342" width="858" height="32" fill="#1b2638" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="334" y="363" fill="#7dd3fc" font-family="Consolas, monospace" font-size="12.5" font-weight="600">lms_refresh_token</text>
+  <text x="540" y="363" fill="#94a3b8" font-family="Consolas, monospace" font-size="12">eyJhbGciOiJIUzI1NiIsInR5cCI6...YYYY</text>
+  <text x="850" y="363" fill="#94a3b8" font-family="Consolas, monospace" font-size="12">lms-student.rikkei.edu.vn</text>
+  <text x="1102" y="363" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13">✓</text>
+
+  <!-- Bottom Cookie Value Pane -->
+  <line x1="314" y1="452" x2="1176" y2="452" stroke="#3c4043" stroke-width="1.5"/>
+  <rect x="314" y="452" width="862" height="224" fill="#1b1c1f"/>
+  <text x="334" y="484" fill="#e8eaed" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Cookie Value</text>
+  <text x="428" y="484" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">(Click vào đây → Ctrl+A → Ctrl+C)</text>
+
+  <!-- Highlighted Value Box -->
+  <rect x="332" y="510" width="820" height="78" rx="8" fill="#0d281f" stroke="#10b981" stroke-width="2.5"/>
+  <text x="350" y="538" fill="#a7f3d0" font-family="Consolas, monospace" font-size="13">eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiI2YWRm...</text>
+  <text x="350" y="564" fill="#6ee7b7" font-family="Consolas, monospace" font-size="13">...XXXXXXXX_GIA_TRI_MAU_COPY_TOAN_BO_CHUOI_NAY_YYYYYYYY</text>
+
+  <!-- Bottom Hint Strip -->
+  <rect x="332" y="606" width="820" height="52" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+  <text x="352" y="629" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Mẹo giữ đăng nhập không bao giờ bị văng:</text>
+  <text x="352" y="648" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12">Copy luôn dòng lms_refresh_token (nếu thấy) — Web sẽ tự gia hạn token ngầm khi gặp lỗi 401!</text>
+
+  <!-- ===== ANNOTATED CALLOUTS & POINTING ARROWS (ZERO OVERLAPS) ===== -->
+
+  <!-- ① Arrow to Application tab -->
+  <rect x="640" y="148" width="198" height="44" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="739" y="175" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">1. Bấm tab Application</text>
+  <path d="M640,170 Q540,170 500,226" fill="none" stroke="#f97316" stroke-width="3.5" marker-end="url(#headO)"/>
+
+  <!-- ② Arrow to Cookies domain -->
+  <rect x="44" y="544" width="244" height="56" rx="10" fill="#0284c7" stroke="#bae6fd" stroke-width="1.5"/>
+  <text x="166" y="568" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">2. Mở Cookies → chọn</text>
+  <text x="166" y="588" text-anchor="middle" fill="#e0f2fe" font-family="Consolas, monospace" font-size="11.5">lms-student.rikkei.edu.vn</text>
+  <path d="M166,544 L166,454" fill="none" stroke="#38bdf8" stroke-width="3.5" marker-end="url(#headC)"/>
+
+  <!-- ③ Arrow cleanly below refresh_token into empty row area -->
+  <rect x="334" y="394" width="320" height="40" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="494" y="419" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">3. Click dòng lms_access_token ở trên</text>
+  <path d="M334,414 L322,414 Q318,414 318,408 L318,342" fill="none" stroke="#f97316" stroke-width="3" marker-end="url(#headO)"/>
+
+  <!-- ④ Badge & Arrow with clean gap above Cookie Value box -->
+  <rect x="852" y="464" width="298" height="30" rx="8" fill="#059669" stroke="#a7f3d0" stroke-width="1.5"/>
+  <text x="1001" y="484" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">4. Copy toàn bộ chuỗi ở khung xanh</text>
+  <path d="M980,494 L980,504" fill="none" stroke="#10b981" stroke-width="3" marker-end="url(#headG)"/>
+</svg>

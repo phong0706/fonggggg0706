@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import {
   Check,
@@ -39,6 +40,7 @@ interface VsCodeEditorPaneProps {
   files: GithubFileInput[];
   activeFileIdx: number;
   repoBaseline: Record<string, string>;
+  diffRequestKey?: number;
   isTestFile: (path: string) => boolean;
   hasTestFiles: boolean;
   testingPy: boolean;
@@ -73,6 +75,7 @@ export function VsCodeEditorPane({
   files,
   activeFileIdx,
   repoBaseline,
+  diffRequestKey = 0,
   isTestFile,
   hasTestFiles,
   testingPy,
@@ -122,6 +125,13 @@ export function VsCodeEditorPane({
       setTerminalTab("test");
     }
   }, [pyTestResult]);
+
+  // Turn on Diff view automatically whenever parent requests side-by-side comparison
+  useEffect(() => {
+    if (diffRequestKey > 0 && hasBaselineDiff) {
+      setShowDiff(true);
+    }
+  }, [diffRequestKey, hasBaselineDiff]);
 
   // Turn off Diff view if switching to a file without baseline diff
   useEffect(() => {
@@ -187,7 +197,7 @@ export function VsCodeEditorPane({
     }
   };
 
-  return (
+  const workbenchContent = (
     <div className={`vsc-workbench ${fullscreen ? "vsc-fullscreen" : ""}`}>
       {/* VS Code Top Toolbar */}
       <div className="vsc-topbar">
@@ -219,15 +229,27 @@ export function VsCodeEditorPane({
         </div>
 
         <div className="vsc-topbar-right">
-          {hasBaselineDiff && (
+          {activeFile && (
             <button
               type="button"
-              className={`btn btn-xs ${showDiff ? "btn-primary" : ""}`}
-              onClick={() => setShowDiff((v) => !v)}
-              title="So sánh code cũ trong repo (trái) với code AI vừa viết tiếp (phải)"
+              className={`btn btn-xs ${
+                showDiff ? "btn-primary" : hasBaselineDiff ? "btn-success" : ""
+              }`}
+              onClick={() => {
+                if (baselineContent === undefined) return;
+                setShowDiff((v) => !v);
+              }}
+              disabled={baselineContent === undefined}
+              title={
+                hasBaselineDiff
+                  ? "So sánh code cũ (trái) với code mới (phải)"
+                  : baselineContent !== undefined
+                    ? "Tệp này chưa thay đổi so với code cũ đã tải"
+                    : "Bấm 'Đọc file repo' hoặc 'AI Giải Bài Tập' để lưu bản code cũ đối chiếu"
+              }
             >
               <GitCompare size={12} />
-              Diff
+              {hasBaselineDiff ? "Đối chiếu (Diff)" : "Diff"}
             </button>
           )}
 
@@ -365,23 +387,42 @@ export function VsCodeEditorPane({
           <div className="vsc-editor-host">
             {activeFile ? (
               showDiff && baselineContent !== undefined ? (
-                <DiffEditor
-                  height="100%"
-                  theme="vs-dark"
-                  language={activeLang}
-                  original={baselineContent}
-                  modified={activeFile.content}
-                  options={{
-                    readOnly: true,
-                    renderSideBySide: true,
-                    fontFamily: "'JetBrains Mono', Consolas, monospace",
-                    fontLigatures: false,
-                    fontSize: 12.5,
-                    minimap: { enabled: false },
-                    scrollBeyondLastLine: false,
-                    automaticLayout: true,
-                  }}
-                />
+                <div style={{ display: "flex", flexDirection: "column", height: "100%", width: "100%" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "4px 12px",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      background: "rgba(15, 23, 42, 0.96)",
+                      borderBottom: "1px solid rgba(148, 163, 184, 0.2)",
+                    }}
+                  >
+                    <span style={{ color: "#fca5a5" }}>← Code cũ (bản gốc trước khi sửa)</span>
+                    <span style={{ color: "#6ee7b7" }}>Code mới (sau khi sửa) →</span>
+                  </div>
+                  <div style={{ flex: 1, minHeight: 0 }}>
+                    <DiffEditor
+                      height="100%"
+                      theme="vs-dark"
+                      language={activeLang}
+                      original={baselineContent}
+                      modified={activeFile.content}
+                      options={{
+                        readOnly: true,
+                        renderSideBySide: true,
+                        fontFamily: "'JetBrains Mono', Consolas, monospace",
+                        fontLigatures: false,
+                        fontSize: 12.5,
+                        minimap: { enabled: false },
+                        scrollBeyondLastLine: false,
+                        automaticLayout: true,
+                      }}
+                    />
+                  </div>
+                </div>
               ) : (
                 <Editor
                   height="100%"
@@ -617,4 +658,9 @@ export function VsCodeEditorPane({
       </div>
     </div>
   );
+
+  if (fullscreen && typeof document !== "undefined") {
+    return createPortal(workbenchContent, document.body);
+  }
+  return workbenchContent;
 }

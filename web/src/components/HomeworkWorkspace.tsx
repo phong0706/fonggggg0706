@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   Bot,
   CheckCircle2,
   Clock,
   Download,
   ExternalLink,
   FileCode2,
+  FileText,
   Folder,
   FolderOpen,
   FolderTree,
   FlaskConical,
+  GitCompare,
   Github,
+  History,
   Loader2,
   Lock,
   MessageSquareText,
@@ -22,10 +26,13 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  Wrench,
   X,
 } from "lucide-react";
+import { HomeworkDescriptionView } from "./HomeworkDescriptionView";
 import { VsCodeEditorPane, type PyTestResultState } from "./VsCodeEditorPane";
 import {
+  analyzeTeacherReviewWithAiApi,
   fetchGithubFolderFilesApi,
   fetchGithubStarterApi,
   fetchSessionHomeworks,
@@ -40,6 +47,7 @@ import {
 } from "../api";
 import type {
   AiConfig,
+  AnalyzeReviewResult,
   ApiTraceEntry,
   ConnectionConfig,
   CourseHomeworkSessionSummary,
@@ -162,6 +170,58 @@ function writeScanSessionStorage(cid: string, sessions: CourseHomeworkSessionSum
   }
 }
 
+interface FixComparisonFileSummary {
+  path: string;
+  isNew: boolean;
+  addedCount: number;
+  removedCount: number;
+  previewLines: Array<{ type: "same" | "del" | "add"; lineNo: number; text: string }>;
+}
+
+function computeFixComparison(
+  beforeFiles: GithubFileInput[],
+  afterFiles: GithubFileInput[]
+): FixComparisonFileSummary[] {
+  const beforeMap = new Map(beforeFiles.map((f) => [f.path, f.content]));
+  const result: FixComparisonFileSummary[] = [];
+
+  for (const af of afterFiles) {
+    const oldContent = beforeMap.get(af.path);
+    if (oldContent === af.content) continue;
+    const isNew = oldContent === undefined;
+    const oldLines = isNew ? [] : oldContent.replace(/\r\n/g, "\n").split("\n");
+    const newLines = af.content.replace(/\r\n/g, "\n").split("\n");
+
+    let addedCount = 0;
+    let removedCount = 0;
+    const previewLines: FixComparisonFileSummary["previewLines"] = [];
+    const maxLen = Math.max(oldLines.length, newLines.length);
+
+    for (let i = 0; i < maxLen; i += 1) {
+      const o = oldLines[i];
+      const n = newLines[i];
+      if (o === n) continue;
+      if (o !== undefined) {
+        removedCount += 1;
+        if (previewLines.length < 10) {
+          previewLines.push({ type: "del", lineNo: i + 1, text: o });
+        }
+      }
+      if (n !== undefined) {
+        addedCount += 1;
+        if (previewLines.length < 10) {
+          previewLines.push({ type: "add", lineNo: i + 1, text: n });
+        }
+      }
+    }
+
+    if (addedCount > 0 || removedCount > 0) {
+      result.push({ path: af.path, isNew, addedCount, removedCount, previewLines });
+    }
+  }
+  return result;
+}
+
 export function HomeworkWorkspace({
   config,
   course,
@@ -200,6 +260,16 @@ export function HomeworkWorkspace({
   const sessionReqSeqRef = useRef(0);
   const [customStripInput, setCustomStripInput] = useState("");
   const [extraAiNote, setExtraAiNote] = useState("");
+  const [leftTab, setLeftTab] = useState<"prompt" | "review" | "history">("prompt");
+  const [analyzingReview, setAnalyzingReview] = useState(false);
+  const [reviewAnalysisMap, setReviewAnalysisMap] = useState<
+    Record<string, AnalyzeReviewResult>
+  >({});
+  const [fixComparisonMap, setFixComparisonMap] = useState<
+    Record<string, FixComparisonFileSummary[]>
+  >({});
+  const [diffRequestKey, setDiffRequestKey] = useState(0);
+  const autoAnalyzedIdsRef = useRef<Set<string>>(new Set());
 
   // Code workspace (starter files + AI-generated files)
   const [files, setFiles] = useState<GithubFileInput[]>([]);
@@ -413,7 +483,7 @@ export function HomeworkWorkspace({
       const cached = HW_SESSION_CLIENT_CACHE.get(sid);
       if (cached && cached.expiresAt > Date.now()) return;
       if (HW_SESSION_INFLIGHT.has(sid)) return;
-      void fetchAndCacheSession(sid, false).catch(() => {});
+      void fetchAndCacheSession(sid, false).catch(() => { });
     },
     [config.accessToken, fetchAndCacheSession]
   );
@@ -496,8 +566,8 @@ export function HomeworkWorkspace({
         initialSessionId && list.some((s) => s.sessionId === initialSessionId)
           ? initialSessionId
           : list.find((s) => !s.closed && s.submittedCount < s.totalCount)?.sessionId ??
-            list[0]?.sessionId ??
-            null;
+          list[0]?.sessionId ??
+          null;
 
       const memCached = !forceRefresh ? HW_SCAN_CLIENT_CACHE.get(courseId) : null;
       const diskCached =
@@ -525,8 +595,8 @@ export function HomeworkWorkspace({
 
       const fallbackUnlocked = !initialSessionId
         ? [...sessionsRef.current]
-            .filter((s) => !s.locked)
-            .sort((a, b) => b.position - a.position)[0]?.id ?? null
+          .filter((s) => !s.locked)
+          .sort((a, b) => b.position - a.position)[0]?.id ?? null
         : null;
       if (fallbackUnlocked && !selectedSessionIdRef.current) {
         void loadSessionHomework(fallbackUnlocked, false);
@@ -608,17 +678,17 @@ export function HomeworkWorkspace({
     const fromCourse = sessions.find((s) => s.id === selectedSessionId);
     return fromCourse
       ? {
-          sessionId: fromCourse.id,
-          sessionName: fromCourse.name,
-          position: fromCourse.position,
-          totalCount: items.length,
-          submittedCount: 0,
-          progressPct: 0,
-          canOrder,
-          defaultDueAt,
-          closed: sessionClosed,
-          sessionResultStatus: null,
-        }
+        sessionId: fromCourse.id,
+        sessionName: fromCourse.name,
+        position: fromCourse.position,
+        totalCount: items.length,
+        submittedCount: 0,
+        progressPct: 0,
+        canOrder,
+        defaultDueAt,
+        closed: sessionClosed,
+        sessionResultStatus: null,
+      }
       : null;
   }, [canOrder, defaultDueAt, hwSessions, items.length, selectedSessionId, sessionClosed, sessions]);
 
@@ -688,6 +758,9 @@ export function HomeworkWorkspace({
     try {
       const res = await fetchGithubStarterApi(url, githubConfig.token || undefined);
       if (res.ok && res.files && res.files.length > 0) {
+        const baseMap: Record<string, string> = {};
+        for (const f of res.files) baseMap[f.path] = f.content;
+        setRepoBaseline(baseMap);
         setFiles(res.files);
         setActiveFileIdx(0);
         onToast("success", `Đã tải ${res.files.length} tệp khởi đầu từ GitHub.`);
@@ -800,7 +873,11 @@ export function HomeworkWorkspace({
     }
   };
 
-  const handleAiSolveHomework = async (overrideExtraNote?: string, isFixFromTest = false) => {
+  const handleAiSolveHomework = async (
+    overrideExtraNote?: string,
+    isFixFromTest = false,
+    options?: { isReviewFix?: boolean }
+  ) => {
     if (!selectedHw) return;
     if (!isAiReady) {
       onToast("error", "Chưa nhập AI API Key. Mở tab Cài Đặt để cấu hình trước.");
@@ -851,6 +928,10 @@ export function HomeworkWorkspace({
       if (selectedHwIdRef.current !== targetHwId) return;
 
       if (res.ok && res.files && res.files.length > 0) {
+        // Snapshot code BEFORE fix so we can reconcile BEFORE vs AFTER cleanly
+        const beforeSnapshot = existingRepoFiles.map((f) => ({ ...f }));
+        const hasBeforeCode = beforeSnapshot.length > 0;
+
         // Merge: existing repo files -> starter files -> AI updated files
         // NEVER let AI overwrite an existing test file (kiem_tra.py / test_*.py) so tests stay 100% genuine!
         const mergedMap = new Map<string, GithubFileInput>();
@@ -873,15 +954,33 @@ export function HomeworkWorkspace({
           }
         }
         const mergedList = Array.from(mergedMap.values());
+
+        // Preserve old code as diff baseline so user can compare BEFORE vs AFTER visually
+        if (hasBeforeCode) {
+          const baseMap: Record<string, string> = {};
+          for (const bf of beforeSnapshot) baseMap[bf.path] = bf.content;
+          setRepoBaseline(baseMap);
+          const comp = computeFixComparison(beforeSnapshot, mergedList);
+          setFixComparisonMap((prev) => ({ ...prev, [targetHwId]: comp }));
+          if (options?.isReviewFix && comp.length > 0) {
+            const firstChangedIdx = mergedList.findIndex((f) => f.path === comp[0].path);
+            setActiveFileIdx(firstChangedIdx >= 0 ? firstChangedIdx : 0);
+            setDiffRequestKey((k) => k + 1);
+            setLeftTab("review");
+          } else {
+            setActiveFileIdx(0);
+          }
+        } else {
+          setActiveFileIdx(0);
+        }
+
         setFiles(mergedList);
-        setActiveFileIdx(0);
         if (res.suggestedRepoName && !githubConfig.defaultRepo && !userPickedRepoRef.current) {
           setRepoName(res.suggestedRepoName);
         }
         if (res.commitMessage && !commitEditedRef.current) setCommitMessage(res.commitMessage);
         setAiSummary(
-          `AI (${res.usedModel}, ${((res.durationMs ?? 0) / 1000).toFixed(1)}s) đã sinh/cập nhật ${res.files.length} tệp (tổng ${mergedList.length} tệp${
-            existingRepoFiles.length > 0 ? `, đã đọc ${existingRepoFiles.length} tệp cũ trong repo` : ""
+          `AI (${res.usedModel}, ${((res.durationMs ?? 0) / 1000).toFixed(1)}s) đã sinh/cập nhật ${res.files.length} tệp (tổng ${mergedList.length} tệp${existingRepoFiles.length > 0 ? `, đã đọc ${existingRepoFiles.length} tệp cũ trong repo` : ""
           }) · Đã gạch bỏ ${res.removedPolicyLines?.length ?? 0} dòng quy định AI. ${res.summary ?? ""}`
         );
         if (hasPythonTestFile(mergedList)) {
@@ -948,7 +1047,7 @@ export function HomeworkWorkspace({
         .then((r) => {
           if (r.ok && r.repos) onUpdateGithubRepos(r.repos);
         })
-        .catch(() => {});
+        .catch(() => { });
 
       if (andSubmitToLms && selectedHw && selectedSessionId) {
         await handleSubmitUrlToLms(pushRes.submitUrl, pushRes.branch || branch || "main");
@@ -1028,15 +1127,169 @@ export function HomeworkWorkspace({
     handleAiSolveHomework(fixPrompt, true);
   };
 
-  const handleAiFixFromTeacherReview = (reviewText: string, reviewerLabel?: string) => {
+  const handleAiFixFromTeacherReview = (
+    reviewText: string,
+    reviewerLabel?: string,
+    analysis?: AnalyzeReviewResult | null
+  ) => {
     const cleanText = reviewText.trim();
-    if (!cleanText) return;
+    if (!cleanText && !analysis) return;
+    const issuesBlock =
+      analysis && analysis.issues.length > 0
+        ? "\n\nDANH SÁCH DÒNG CODE LỖI ĐÃ ĐƯỢC AI PHÂN TÍCH:\n" +
+        analysis.issues
+          .map(
+            (it, idx) =>
+              `${idx + 1}. [${it.file} · Dòng ${it.lineStart}${it.lineEnd > it.lineStart ? `–${it.lineEnd}` : ""}] (${it.severity.toUpperCase()})\n   - Tại sao sai: ${it.reason}\n   - Cách sửa: ${it.suggestedFix}`
+          )
+          .join("\n")
+        : "";
     const fixPrompt =
       `NHẬN XÉT CHẤM BÀI TỪ ${reviewerLabel ? reviewerLabel.toUpperCase() : "GIẢNG VIÊN"}:\n` +
-      `${cleanText}\n\n` +
-      `YÊU CẦU BẮT BUỘC: Hãy đọc kỹ code hiện tại, giữ nguyên các phần đã làm đúng và sửa triệt để TẤT CẢ lỗi/góp ý mà giảng viên đã nêu ở trên. Tuyệt đối KHÔNG sửa file test (nếu có).`;
+      `${cleanText}` +
+      `${issuesBlock}\n\n` +
+      `YÊU CẦU BẮT BUỘC: Hãy đọc kỹ code hiện tại, giữ nguyên toàn bộ phần đã làm đúng và sửa triệt để TẤT CẢ lỗi/góp ý nêu trên. Tuyệt đối KHÔNG sửa file test (nếu có).`;
     setExtraAiNote(fixPrompt);
-    handleAiSolveHomework(fixPrompt, files.length > 0);
+    handleAiSolveHomework(fixPrompt, files.length > 0, { isReviewFix: true });
+  };
+
+  const handleAnalyzeTeacherReview = useCallback(
+    async (
+      reviewText: string,
+      statusLabel?: string,
+      opts?: { silent?: boolean; stayOnCurrentTab?: boolean }
+    ) => {
+      if (!selectedHw) return;
+      if (!isAiReady) {
+        if (!opts?.silent) {
+          onToast("error", "Chưa nhập AI API Key. Mở tab Cài Đặt để cấu hình trước.");
+          onOpenSettings();
+        }
+        return;
+      }
+      if (!opts?.stayOnCurrentTab) setLeftTab("review");
+      setAnalyzingReview(true);
+      try {
+        // Auto-load OLD code (read-only) if editor is empty so AI compares exact lines — NEVER modifies code!
+        let targetFiles = files;
+        if (targetFiles.length === 0) {
+          const subWithUrl = hwSubmissions.find((s) => Boolean(s.githubUrl));
+          if (subWithUrl?.githubUrl) {
+            const loaded = await handleFetchStarter(subWithUrl.githubUrl);
+            if (loaded.length > 0) targetFiles = loaded;
+          } else if (githubConfig.token.trim() && effectiveOwner && repoName.trim()) {
+            const loaded = await handleLoadExistingRepoFiles(true);
+            if (loaded.length > 0) targetFiles = loaded;
+          }
+        }
+
+        const res = await analyzeTeacherReviewWithAiApi({
+          aiConfig,
+          title: selectedHw.title,
+          description: selectedHw.description,
+          teacherFeedback: reviewText,
+          statusLabel,
+          courseName: course?.name,
+          sessionName: selectedSessionMeta?.sessionName,
+          codeFiles: targetFiles,
+        });
+        if (res.ok) {
+          const result: AnalyzeReviewResult = {
+            summary: res.summary || "Đã hoàn tất đối chiếu code cũ với nhận xét.",
+            rootCause: res.rootCause || "",
+            issues: res.issues ?? [],
+            provider: res.provider || aiConfig.provider,
+            usedModel: res.usedModel || aiConfig.model,
+            durationMs: res.durationMs ?? 0,
+          };
+          setReviewAnalysisMap((prev) => ({ ...prev, [selectedHw.id]: result }));
+          if (!opts?.silent) {
+            onToast(
+              "success",
+              `Đã phân tích ${result.issues.length} gợi ý sửa (chỉ text — chưa tự sửa code).`
+            );
+          }
+        } else if (!opts?.silent) {
+          onToast("error", res.error || "Không phân tích được nhận xét giảng viên.");
+        }
+      } catch (err) {
+        if (!opts?.silent) {
+          onToast("error", err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        setAnalyzingReview(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [aiConfig, course?.name, effectiveOwner, files, githubConfig.token, hwSubmissions, isAiReady, onOpenSettings, onToast, repoName, selectedHw, selectedSessionMeta?.sessionName]
+  );
+
+  // AUTO text-only comparison when opening a homework that has teacher feedback or failed status.
+  // Strictly READ-ONLY (never generates or modifies code until user clicks "AI Tự sửa code").
+  useEffect(() => {
+    if (!selectedHw || !isAiReady || analyzingReview || solvingAi) return;
+    if (autoAnalyzedIdsRef.current.has(selectedHw.id)) return;
+    if (reviewAnalysisMap[selectedHw.id]) return;
+
+    const rel = teacherReviews.filter(
+      (r) => !r.homeworkId || r.homeworkId === selectedHw.id
+    );
+    const hasNote = Boolean(sessionTeacherNote && sessionTeacherNote.trim());
+    const failedSub = hwSubmissions.find(
+      (s) => s.aiDecision && s.aiDecision.toUpperCase() !== "PASS" && Boolean(s.aiSummary)
+    );
+    if (rel.length === 0 && !hasNote && !failedSub) return;
+
+    const feedback = [
+      ...(hasNote ? [`[Nhận xét chung buổi học]: ${sessionTeacherNote!.trim()}`] : []),
+      ...rel.map(
+        (r) =>
+          `[${r.reviewerName}${r.score !== undefined ? ` · Điểm ${r.score}` : ""}${r.status ? ` · ${r.status}` : ""}]: ${r.comment}`
+      ),
+      ...(rel.length === 0 && !hasNote && failedSub?.aiSummary
+        ? [`[Phản hồi chấm tự động · ${failedSub.aiDecision}]: ${failedSub.aiSummary}`]
+        : []),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (!feedback.trim()) return;
+
+    autoAnalyzedIdsRef.current.add(selectedHw.id);
+    void handleAnalyzeTeacherReview(feedback, failedSub ? "Chưa hoàn thành" : "Có nhận xét GV", {
+      silent: true,
+      stayOnCurrentTab: true,
+    });
+  }, [analyzingReview, handleAnalyzeTeacherReview, hwSubmissions, isAiReady, reviewAnalysisMap, selectedHw, sessionTeacherNote, solvingAi, teacherReviews]);
+
+  const handleOpenDiffForFile = (fileName: string) => {
+    const clean = fileName.trim().toLowerCase();
+    const idx = files.findIndex(
+      (f) => f.path.toLowerCase() === clean || f.path.toLowerCase().endsWith(`/${clean}`)
+    );
+    if (idx >= 0) {
+      setActiveFileIdx(idx);
+      setDiffRequestKey((k) => k + 1);
+    }
+  };
+
+  const handleJumpToFileByName = (fileName: string) => {
+    const clean = fileName.trim().toLowerCase();
+    if (!clean || files.length === 0) return;
+    const exactIdx = files.findIndex((f) => f.path.toLowerCase() === clean);
+    const fuzzyIdx =
+      exactIdx >= 0
+        ? exactIdx
+        : files.findIndex(
+          (f) =>
+            f.path.toLowerCase().endsWith(`/${clean}`) ||
+            f.path.toLowerCase().includes(clean)
+        );
+    if (fuzzyIdx >= 0) {
+      setActiveFileIdx(fuzzyIdx);
+      onToast("info", `Đã mở tệp ${files[fuzzyIdx].path} trong VS Code Mini.`);
+    } else {
+      onToast("info", `Chưa tìm thấy tệp "${fileName}" trong editor hiện tại.`);
+    }
   };
 
   if (!courseId) {
@@ -1187,250 +1440,509 @@ export function HomeworkWorkspace({
               )}
             </div>
 
-            {selectedHw && (
-              <div className="hw-prompt-scroll">
-                <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>{selectedHw.title}</h3>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
-                      {selectedHw.difficultyLevel && (
-                        <span className="badge badge-purple">{selectedHw.difficultyLevel}</span>
-                      )}
-                      <span className="badge">
-                        Lượt nộp: {selectedHw.submissionCount ?? 0}/{selectedHw.maxSubmissions ?? 2}
-                      </span>
-                      {defaultDueAt && (
-                        <span className="badge badge-warning">
-                          <Clock size={10} /> Hạn: {formatDue(defaultDueAt)}
+            {selectedHw && (() => {
+              const relevantReviews = teacherReviews.filter(
+                (r) => !r.homeworkId || r.homeworkId === selectedHw.id
+              );
+              const hasSessionNote = Boolean(sessionTeacherNote && sessionTeacherNote.trim());
+              const totalReviewCount = relevantReviews.length + (hasSessionNote ? 1 : 0);
+              const failedSub = hwSubmissions.find(
+                (s) =>
+                  s.aiDecision &&
+                  s.aiDecision.toUpperCase() !== "PASS" &&
+                  Boolean(s.aiSummary)
+              );
+              const isMarkedIncomplete =
+                selectedHw.completion?.aiDecision?.toUpperCase() === "FAIL" ||
+                relevantReviews.some((r) =>
+                  /fail|incomplete|not.?pass|reject|chưa|không đạt|sửa|lỗi/i.test(
+                    `${r.status ?? ""} ${r.comment}`
+                  )
+                ) ||
+                Boolean(failedSub);
+
+              const combinedFeedback = [
+                ...(hasSessionNote
+                  ? [`[Nhận xét chung buổi học]: ${sessionTeacherNote!.trim()}`]
+                  : []),
+                ...relevantReviews.map(
+                  (r) =>
+                    `[${r.reviewerName}${r.score !== undefined ? ` · Điểm ${r.score}` : ""}${r.status ? ` · ${r.status}` : ""}]: ${r.comment}`
+                ),
+                ...(relevantReviews.length === 0 && !hasSessionNote && failedSub?.aiSummary
+                  ? [`[Phản hồi chấm tự động · ${failedSub.aiDecision}]: ${failedSub.aiSummary}`]
+                  : []),
+              ]
+                .filter(Boolean)
+                .join("\n");
+
+              const statusBadgeText = isMarkedIncomplete
+                ? "Chưa hoàn thành / Cần sửa"
+                : totalReviewCount > 0
+                  ? "Đã có nhận xét GV"
+                  : undefined;
+              const currentAnalysis = reviewAnalysisMap[selectedHw.id] ?? null;
+
+              return (
+                <div className="hw-prompt-scroll">
+                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>{selectedHw.title}</h3>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                        {selectedHw.difficultyLevel && (
+                          <span className="badge badge-purple">{selectedHw.difficultyLevel}</span>
+                        )}
+                        <span className="badge">
+                          Lượt nộp: {selectedHw.submissionCount ?? 0}/{selectedHw.maxSubmissions ?? 2}
                         </span>
-                      )}
-                      {sessionClosed && (
-                        <span className="badge badge-danger">
-                          <Lock size={10} /> Đã khóa nộp
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {selectedHw.starterUrls && selectedHw.starterUrls.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-success"
-                      onClick={() => handleFetchStarter(selectedHw.starterUrls![0])}
-                      disabled={loadingStarter}
-                    >
-                      {loadingStarter ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
-                      Tải code mẫu GitHub
-                    </button>
-                  )}
-                </div>
-
-                {/* AI-0 / "sử dụng AI - 0đ" Striker Banner */}
-                <div className="ai-striker-bar">
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600 }}>
-                    <Scissors size={13} style={{ color: "var(--danger)" }} />
-                    <span>
-                      Bộ lọc gạch bỏ câu quy định AI / 0đ:{" "}
-                      <b style={{ color: struckCount > 0 ? "var(--success)" : "var(--text-secondary)" }}>
-                        đã gạch bỏ {struckCount} dòng
-                      </b>{" "}
-                      trước khi gửi AI
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    className="input"
-                    style={{ marginTop: 6, fontSize: 11.5, padding: "5px 8px" }}
-                    placeholder="Gạch bỏ thêm cụm từ khác (phân cách bằng dấu phẩy, vd: 0đ, tự làm, cấm AI)..."
-                    value={customStripInput}
-                    onChange={(e) => setCustomStripInput(e.target.value)}
-                  />
-                </div>
-
-                {/* Rendered Assignment Description with Visual Strikethrough */}
-                <div className="hw-description-box">
-                  {renderedLines.map((ln) =>
-                    ln.struck ? (
-                      <div key={ln.lineNumber} className="struck-ai-line" title="Đã tự động gạch bỏ khỏi prompt gửi AI">
-                        <span className="struck-tag">ĐÃ GẠCH BỎ</span>
-                        <del>{ln.original}</del>
-                      </div>
-                    ) : (
-                      <div key={ln.lineNumber} className="hw-desc-line">
-                        {ln.original || "\u00A0"}
-                      </div>
-                    )
-                  )}
-                </div>
-
-                {/* Teacher Reviews & 1-Click Send to AI Fix */}
-                {(() => {
-                  const relevantReviews = teacherReviews.filter(
-                    (r) => !r.homeworkId || !selectedHw || r.homeworkId === selectedHw.id
-                  );
-                  const hasSessionNote = Boolean(sessionTeacherNote && sessionTeacherNote.trim());
-                  if (relevantReviews.length === 0 && !hasSessionNote) return null;
-
-                  const combinedFeedback = [
-                    ...(hasSessionNote ? [`[Nhận xét chung buổi học]: ${sessionTeacherNote!.trim()}`] : []),
-                    ...relevantReviews.map(
-                      (r) =>
-                        `[${r.reviewerName}${r.score !== undefined ? ` · Điểm ${r.score}` : ""}${r.status ? ` · ${r.status}` : ""}]: ${r.comment}`
-                    ),
-                  ]
-                    .filter(Boolean)
-                    .join("\n");
-
-                  return (
-                    <div
-                      style={{
-                        marginTop: 14,
-                        padding: "12px 14px",
-                        borderRadius: 12,
-                        background:
-                          "linear-gradient(135deg, rgba(245, 158, 11, 0.1) 0%, rgba(18, 22, 32, 0.92) 70%)",
-                        border: "1px solid rgba(245, 158, 11, 0.4)",
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 8,
-                          flexWrap: "wrap",
-                          marginBottom: 8,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 6,
-                            fontWeight: 700,
-                            fontSize: 12.5,
-                            color: "#fbbf24",
-                          }}
-                        >
-                          <MessageSquareText size={14} />
-                          Nhận xét của Giảng viên ({relevantReviews.length + (hasSessionNote ? 1 : 0)})
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-primary"
-                          disabled={solvingAi}
-                          onClick={() => handleAiFixFromTeacherReview(combinedFeedback, "GIẢNG VIÊN")}
-                          title="Gửi toàn bộ nhận xét giảng viên + code hiện tại cho AI tự sửa"
-                        >
-                          {solvingAi ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
-                          Gửi nhận xét GV cho AI sửa code
-                        </button>
-                      </div>
-
-                      {hasSessionNote && (
-                        <div
-                          className="sub-history-card"
-                          style={{ borderColor: "rgba(245, 158, 11, 0.3)", marginBottom: 6 }}
-                        >
-                          <div style={{ fontSize: 11, fontWeight: 700, color: "#fde68a", marginBottom: 3 }}>
-                            Nhận xét chung buổi học
-                          </div>
-                          <div style={{ fontSize: 12, color: "var(--text-primary)", whiteSpace: "pre-wrap" }}>
-                            {sessionTeacherNote}
-                          </div>
-                        </div>
-                      )}
-
-                      {relevantReviews.map((rev) => (
-                        <div
-                          key={rev.id}
-                          className="sub-history-card"
-                          style={{ borderColor: "rgba(245, 158, 11, 0.25)", marginBottom: 6 }}
-                        >
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: 6,
-                              flexWrap: "wrap",
-                            }}
-                          >
-                            <span style={{ fontWeight: 700, fontSize: 12, color: "#fde68a" }}>
-                              {rev.reviewerName}
-                            </span>
-                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                              {rev.score !== undefined && (
-                                <span className="badge badge-warning">Điểm: {rev.score}</span>
-                              )}
-                              {rev.status && <span className="badge">{rev.status}</span>}
-                              {rev.createdAt && (
-                                <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                                  {formatDue(rev.createdAt)}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          {rev.comment && (
-                            <div
-                              style={{
-                                fontSize: 12,
-                                color: "var(--text-primary)",
-                                marginTop: 5,
-                                whiteSpace: "pre-wrap",
-                                lineHeight: 1.5,
-                              }}
-                            >
-                              {rev.comment}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  );
-                })()}
-
-                {/* Past Submissions & AI Grader Feedback */}
-                {hwSubmissions.length > 0 && (
-                  <div style={{ marginTop: 14 }}>
-                    <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 6 }}>
-                      Lịch sử nộp bài ({hwSubmissions.length})
-                    </div>
-                    {hwSubmissions.map((sub) => (
-                      <div key={sub._id} className="sub-history-card">
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-                          <span className="badge">Lần #{sub.attemptNo ?? 1}</span>
-                          {sub.aiScore !== undefined && (
-                            <span
-                              className={`badge ${
-                                sub.aiDecision === "PASS" ? "badge-success" : "badge-danger"
-                              }`}
-                            >
-                              AI chấm: {sub.aiScore}/{sub.aiMaxScore ?? 100} ({sub.aiDecision})
-                            </span>
-                          )}
-                          {sub.githubUrl && (
-                            <a
-                              href={sub.githubUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ color: "var(--accent)", fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 4 }}
-                            >
-                              Mở GitHub <ExternalLink size={11} />
-                            </a>
-                          )}
-                        </div>
-                        {sub.aiSummary && (
-                          <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 5 }}>
-                            {sub.aiSummary}
-                          </div>
+                        {defaultDueAt && (
+                          <span className="badge badge-warning">
+                            <Clock size={10} /> Hạn: {formatDue(defaultDueAt)}
+                          </span>
+                        )}
+                        {sessionClosed && (
+                          <span className="badge badge-danger">
+                            <Lock size={10} /> Đã khóa nộp
+                          </span>
+                        )}
+                        {isMarkedIncomplete && (
+                          <span className="badge badge-danger">
+                            <AlertTriangle size={10} /> Chưa hoàn thành
+                          </span>
                         )}
                       </div>
-                    ))}
+                    </div>
+
+                    {selectedHw.starterUrls && selectedHw.starterUrls.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-success"
+                        onClick={() => handleFetchStarter(selectedHw.starterUrls![0])}
+                        disabled={loadingStarter}
+                      >
+                        {loadingStarter ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
+                        Tải code mẫu GitHub
+                      </button>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+
+                  {/* Clean Segmented Sub-Tabs inside Left Pane to eliminate clutter */}
+                  <div className="hw-left-subtabs" role="tablist" aria-label="Chế độ xem bài tập">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={leftTab === "prompt"}
+                      className={`hw-left-subtab ${leftTab === "prompt" ? "active" : ""}`}
+                      onClick={() => setLeftTab("prompt")}
+                    >
+                      <FileText size={13} /> Đề bài
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={leftTab === "review"}
+                      className={`hw-left-subtab ${leftTab === "review" ? "active" : ""} ${isMarkedIncomplete ? "is-alert" : ""}`}
+                      onClick={() => setLeftTab("review")}
+                    >
+                      <MessageSquareText size={13} /> Nhận xét &amp; Lỗi
+                      {(totalReviewCount > 0 || Boolean(failedSub)) && (
+                        <span className={`hw-subtab-count ${isMarkedIncomplete ? "danger" : ""}`}>
+                          {Math.max(totalReviewCount, failedSub ? 1 : 0)}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={leftTab === "history"}
+                      className={`hw-left-subtab ${leftTab === "history" ? "active" : ""}`}
+                      onClick={() => setLeftTab("history")}
+                    >
+                      <History size={13} /> Lịch sử ({hwSubmissions.length})
+                    </button>
+                  </div>
+
+                  {/* TAB 1: ĐỀ BÀI (clean, with compact 1-line alert if review/incomplete exists) */}
+                  {leftTab === "prompt" && (
+                    <>
+                      {(totalReviewCount > 0 || Boolean(failedSub)) && (
+                        <div className={`hw-review-callout ${isMarkedIncomplete ? "is-danger" : ""}`}>
+                          <div className="hw-review-callout-text">
+                            {isMarkedIncomplete ? (
+                              <AlertTriangle size={14} style={{ color: "#f87171", flexShrink: 0 }} />
+                            ) : (
+                              <MessageSquareText size={14} style={{ color: "#fbbf24", flexShrink: 0 }} />
+                            )}
+                            <span>
+                              {isMarkedIncomplete
+                                ? "Bài chưa hoàn thành / có nhận xét cần sửa"
+                                : `Giảng viên đã để lại ${totalReviewCount} nhận xét`}
+                            </span>
+                          </div>
+                          <div className="btn-group">
+                            <button
+                              type="button"
+                              className="btn btn-xs"
+                              onClick={() => setLeftTab("review")}
+                            >
+                              Xem chi tiết
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-primary"
+                              disabled={analyzingReview}
+                              onClick={() =>
+                                handleAnalyzeTeacherReview(combinedFeedback, statusBadgeText)
+                              }
+                            >
+                              {analyzingReview ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <Bot size={11} />
+                              )}
+                              AI phân tích lỗi
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* AI-0 / "sử dụng AI - 0đ" Striker Banner */}
+                      <div className="ai-striker-bar">
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600 }}>
+                          <Scissors size={13} style={{ color: "var(--danger)" }} />
+                          <span>
+                            Bộ lọc gạch bỏ câu quy định AI / 0đ:{" "}
+                            <b style={{ color: struckCount > 0 ? "var(--success)" : "var(--text-secondary)" }}>
+                              đã gạch bỏ {struckCount} dòng
+                            </b>{" "}
+                            trước khi gửi AI
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          className="input"
+                          style={{ marginTop: 6, fontSize: 11.5, padding: "5px 8px" }}
+                          placeholder="Gạch bỏ thêm cụm từ khác (phân cách bằng dấu phẩy, vd: 0đ, tự làm, cấm AI)..."
+                          value={customStripInput}
+                          onChange={(e) => setCustomStripInput(e.target.value)}
+                        />
+                      </div>
+
+                      {/* Rendered Full Markdown Assignment Description (Images + Zoom + AI-0 Strikethrough) */}
+                      <HomeworkDescriptionView
+                        lines={renderedLines}
+                        attachments={selectedHw.attachments}
+                        starterUrls={selectedHw.starterUrls}
+                      />
+                    </>
+                  )}
+
+                  {/* TAB 2: NHẬN XÉT GV + AI PHÂN TÍCH DÒNG LỖI + TỰ SỬA CODE */}
+                  {leftTab === "review" && (
+                    <div className="hw-review-panel">
+                      {!combinedFeedback ? (
+                        <div className="hw-review-empty">
+                          <CheckCircle2 size={24} style={{ color: "var(--success)", opacity: 0.7 }} />
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>
+                            Chưa có nhận xét hay báo lỗi từ giảng viên
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                            Khi giảng viên chấm và đánh chưa hoàn thành, nhận xét sẽ tự hiện ở đây để
+                            AI phân tích từng dòng code sai và sửa giúp bạn.
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          {/* Compact Action Bar */}
+                          <div className="hw-review-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{
+                                borderColor: "rgba(56, 189, 248, 0.5)",
+                                background: "rgba(56, 189, 248, 0.12)",
+                                color: "#7dd3fc",
+                                fontWeight: 700,
+                                flex: 1,
+                              }}
+                              disabled={analyzingReview || solvingAi}
+                              onClick={() =>
+                                handleAnalyzeTeacherReview(combinedFeedback, statusBadgeText)
+                              }
+                            >
+                              {analyzingReview ? (
+                                <Loader2 size={13} className="spin" />
+                              ) : (
+                                <Bot size={13} />
+                              )}
+                              {analyzingReview
+                                ? "AI đang soi từng dòng..."
+                                : currentAnalysis
+                                  ? "Phân tích lại dòng lỗi"
+                                  : "AI Phân tích dòng code sai"}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              style={{ flex: 1, fontWeight: 700 }}
+                              disabled={solvingAi || analyzingReview}
+                              onClick={() =>
+                                handleAiFixFromTeacherReview(
+                                  combinedFeedback,
+                                  "GIẢNG VIÊN",
+                                  currentAnalysis
+                                )
+                              }
+                            >
+                              {solvingAi ? (
+                                <Loader2 size={13} className="spin" />
+                              ) : (
+                                <Wrench size={13} />
+                              )}
+                              {solvingAi ? "AI đang tự sửa..." : "AI Tự sửa code"}
+                            </button>
+                          </div>
+
+                          {/* Teacher Comments (Clean cards) */}
+                          <div className="hw-review-list">
+                            {hasSessionNote && (
+                              <div className="hw-review-card">
+                                <div className="hw-review-card-head">
+                                  <span className="hw-reviewer-name">Nhận xét chung buổi học</span>
+                                  {isMarkedIncomplete && (
+                                    <span className="badge badge-danger">Cần sửa</span>
+                                  )}
+                                </div>
+                                <div className="hw-review-comment">{sessionTeacherNote}</div>
+                              </div>
+                            )}
+
+                            {relevantReviews.map((rev) => (
+                              <div key={rev.id} className="hw-review-card">
+                                <div className="hw-review-card-head">
+                                  <span className="hw-reviewer-name">{rev.reviewerName}</span>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                    {rev.score !== undefined && (
+                                      <span className="badge badge-warning">Điểm: {rev.score}</span>
+                                    )}
+                                    {rev.status && (
+                                      <span
+                                        className={`badge ${/fail|incomplete|reject|chưa|không/i.test(rev.status)
+                                            ? "badge-danger"
+                                            : "badge-success"
+                                          }`}
+                                      >
+                                        {rev.status}
+                                      </span>
+                                    )}
+                                    {rev.createdAt && (
+                                      <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                        {formatDue(rev.createdAt)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                {rev.comment && (
+                                  <div className="hw-review-comment">{rev.comment}</div>
+                                )}
+                              </div>
+                            ))}
+
+                            {relevantReviews.length === 0 && !hasSessionNote && failedSub?.aiSummary && (
+                              <div className="hw-review-card is-danger">
+                                <div className="hw-review-card-head">
+                                  <span className="hw-reviewer-name">Chấm tự động LMS</span>
+                                  <span className="badge badge-danger">
+                                    {failedSub.aiScore ?? 0}/{failedSub.aiMaxScore ?? 100} ({failedSub.aiDecision})
+                                  </span>
+                                </div>
+                                <div className="hw-review-comment">{failedSub.aiSummary}</div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* AI Line-by-Line Analysis Result (Text-Only — NEVER edits code until button clicked) */}
+                          {currentAnalysis && (
+                            <div className="hw-ai-analysis-box">
+                              <div className="hw-ai-analysis-head">
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12.5, color: "#7dd3fc" }}>
+                                  <Sparkles size={13} />
+                                  Phân tích AI ({currentAnalysis.issues.length} gợi ý · chưa tự sửa code)
+                                </span>
+                                <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                  {currentAnalysis.usedModel} · {(currentAnalysis.durationMs / 1000).toFixed(1)}s
+                                </span>
+                              </div>
+
+                              <div className="hw-ai-summary">
+                                <div>{currentAnalysis.summary}</div>
+                                {currentAnalysis.rootCause && (
+                                  <div className="hw-ai-rootcause">
+                                    <b>Nguyên nhân chính:</b> {currentAnalysis.rootCause}
+                                  </div>
+                                )}
+                              </div>
+
+                              {currentAnalysis.issues.length > 0 && (
+                                <div className="hw-finding-list">
+                                  {currentAnalysis.issues.map((it, idx) => (
+                                    <div key={`${it.file}-${it.lineStart}-${idx}`} className={`hw-finding-card sev-${it.severity}`}>
+                                      <div className="hw-finding-head">
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                          <span className={`badge ${it.severity === "error" ? "badge-danger" : it.severity === "warning" ? "badge-warning" : "badge-accent"}`}>
+                                            {it.severity === "error" ? "Lỗi" : it.severity === "warning" ? "Cảnh báo" : "Gợi ý"}
+                                          </span>
+                                          <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: "#f8fafc" }}>
+                                            {it.file} · Dòng {it.lineStart}
+                                            {it.lineEnd > it.lineStart ? `–${it.lineEnd}` : ""}
+                                          </span>
+                                        </div>
+                                        {files.length > 0 && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-xs"
+                                            onClick={() => handleJumpToFileByName(it.file)}
+                                          >
+                                            Mở tệp
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      {it.codeSnippet && (
+                                        <pre className="hw-finding-code mono">{it.codeSnippet}</pre>
+                                      )}
+
+                                      <div className="hw-finding-text">
+                                        <span className="hw-finding-label bad">Tại sao sai:</span> {it.reason}
+                                      </div>
+                                      <div className="hw-finding-text">
+                                        <span className="hw-finding-label fix">Cách sửa:</span> {it.suggestedFix}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* BEFORE vs AFTER Reconciliation Card (shown after clicking AI Tự sửa code) */}
+                          {(() => {
+                            const fixComp = fixComparisonMap[selectedHw.id] ?? [];
+                            if (fixComp.length === 0) return null;
+                            return (
+                              <div className="hw-diff-reconcile-box">
+                                <div className="hw-ai-analysis-head">
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12.5, color: "#6ee7b7" }}>
+                                    <GitCompare size={14} />
+                                    Đối chiếu Trước / Sau khi AI sửa ({fixComp.length} tệp thay đổi)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-xs btn-success"
+                                    onClick={() => handleOpenDiffForFile(fixComp[0].path)}
+                                  >
+                                    <GitCompare size={11} /> So sánh song song trên VS Code
+                                  </button>
+                                </div>
+
+                                <div className="hw-finding-list">
+                                  {fixComp.map((fc) => (
+                                    <div key={fc.path} className="hw-diff-file-card">
+                                      <div className="hw-finding-head">
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                          <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: "#f8fafc" }}>
+                                            {fc.path}
+                                          </span>
+                                          {fc.isNew && <span className="badge badge-accent">Tệp mới</span>}
+                                          {fc.removedCount > 0 && (
+                                            <span className="badge badge-danger">-{fc.removedCount} dòng cũ</span>
+                                          )}
+                                          {fc.addedCount > 0 && (
+                                            <span className="badge badge-success">+{fc.addedCount} dòng mới</span>
+                                          )}
+                                        </div>
+                                        <button
+                                          type="button"
+                                          className="btn btn-xs"
+                                          onClick={() => handleOpenDiffForFile(fc.path)}
+                                        >
+                                          Xem Diff
+                                        </button>
+                                      </div>
+                                      {fc.previewLines.length > 0 && (
+                                        <pre className="hw-diff-preview mono">
+                                          {fc.previewLines.map((pl, idx) => (
+                                            <div
+                                              key={idx}
+                                              className={`hw-diff-ln ${pl.type === "del" ? "is-del" : "is-add"}`}
+                                            >
+                                              <span className="hw-diff-mark">
+                                                {pl.type === "del" ? "-" : "+"} L{pl.lineNo}:
+                                              </span>{" "}
+                                              {pl.text}
+                                            </div>
+                                          ))}
+                                        </pre>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* TAB 3: LỊCH SỬ NỘP BÀI */}
+                  {leftTab === "history" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {hwSubmissions.length === 0 ? (
+                        <div className="hw-review-empty">
+                          <History size={22} style={{ opacity: 0.5 }} />
+                          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                            Chưa có lần nộp nào cho bài tập này.
+                          </div>
+                        </div>
+                      ) : (
+                        hwSubmissions.map((sub) => (
+                          <div key={sub._id} className="sub-history-card">
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                              <span className="badge">Lần #{sub.attemptNo ?? 1}</span>
+                              {sub.aiScore !== undefined && (
+                                <span
+                                  className={`badge ${sub.aiDecision === "PASS" ? "badge-success" : "badge-danger"
+                                    }`}
+                                >
+                                  AI chấm: {sub.aiScore}/{sub.aiMaxScore ?? 100} ({sub.aiDecision})
+                                </span>
+                              )}
+                              {sub.githubUrl && (
+                                <a
+                                  href={sub.githubUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: "var(--accent)", fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 4 }}
+                                >
+                                  Mở GitHub <ExternalLink size={11} />
+                                </a>
+                              )}
+                            </div>
+                            {sub.aiSummary && (
+                              <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 5 }}>
+                                {sub.aiSummary}
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* RIGHT: AI Code Generator + Multi-File Editor + GitHub Push + LMS Submit */}
@@ -1503,6 +2015,7 @@ export function HomeworkWorkspace({
               files={files}
               activeFileIdx={activeFileIdx}
               repoBaseline={repoBaseline}
+              diffRequestKey={diffRequestKey}
               isTestFile={isPythonTestPath}
               hasTestFiles={hasPythonTestFile(files)}
               testingPy={testingPy}
@@ -1551,69 +2064,69 @@ export function HomeworkWorkspace({
               </div>
 
               {showAdvancedGit && (
-              <div className="hw-gh-grid">
-                <div className="field">
-                  <label className="field-label" htmlFor="hw-repo-input">
-                    Tên Repo (chọn repo có sẵn hoặc tự tạo public nếu chưa có)
-                  </label>
-                  <input
-                    id="hw-repo-input"
-                    list="gh-repos-datalist"
-                    type="text"
-                    className="input mono"
-                    placeholder="vd: KS25_IT301_Session22_TH01"
-                    value={repoName}
-                    onChange={(e) => {
-                      const nextName = e.target.value;
-                      setRepoName(nextName);
-                      userPickedRepoRef.current = nextName.trim().length > 0;
-                      setRepoOwner("");
-                      const matched = githubRepos.find(
-                        (r) =>
-                          r.name.toLowerCase() === nextName.trim().toLowerCase() ||
-                          r.fullName.toLowerCase() === nextName.trim().toLowerCase()
-                      );
-                      if (matched?.defaultBranch) {
-                        setBranch(matched.defaultBranch);
-                      }
-                    }}
-                  />
-                  <datalist id="gh-repos-datalist">
-                    {githubRepos.map((r) => (
-                      <option key={r.id} value={r.name}>
-                        {r.fullName} ({r.isPrivate ? "private" : "public"})
-                      </option>
-                    ))}
-                  </datalist>
-                </div>
+                <div className="hw-gh-grid">
+                  <div className="field">
+                    <label className="field-label" htmlFor="hw-repo-input">
+                      Tên Repo (chọn repo có sẵn hoặc tự tạo public nếu chưa có)
+                    </label>
+                    <input
+                      id="hw-repo-input"
+                      list="gh-repos-datalist"
+                      type="text"
+                      className="input mono"
+                      placeholder="vd: KS25_IT301_Session22_TH01"
+                      value={repoName}
+                      onChange={(e) => {
+                        const nextName = e.target.value;
+                        setRepoName(nextName);
+                        userPickedRepoRef.current = nextName.trim().length > 0;
+                        setRepoOwner("");
+                        const matched = githubRepos.find(
+                          (r) =>
+                            r.name.toLowerCase() === nextName.trim().toLowerCase() ||
+                            r.fullName.toLowerCase() === nextName.trim().toLowerCase()
+                        );
+                        if (matched?.defaultBranch) {
+                          setBranch(matched.defaultBranch);
+                        }
+                      }}
+                    />
+                    <datalist id="gh-repos-datalist">
+                      {githubRepos.map((r) => (
+                        <option key={r.id} value={r.name}>
+                          {r.fullName} ({r.isPrivate ? "private" : "public"})
+                        </option>
+                      ))}
+                    </datalist>
+                  </div>
 
-                <div className="field">
-                  <label className="field-label" htmlFor="hw-folder-input">
-                    Thư mục con (tùy chọn)
-                  </label>
-                  <input
-                    id="hw-folder-input"
-                    type="text"
-                    className="input mono"
-                    placeholder="vd: bai-01"
-                    value={folderPath}
-                    onChange={(e) => setFolderPath(e.target.value)}
-                  />
-                </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="hw-folder-input">
+                      Thư mục con (tùy chọn)
+                    </label>
+                    <input
+                      id="hw-folder-input"
+                      type="text"
+                      className="input mono"
+                      placeholder="vd: bai-01"
+                      value={folderPath}
+                      onChange={(e) => setFolderPath(e.target.value)}
+                    />
+                  </div>
 
-                <div className="field">
-                  <label className="field-label" htmlFor="hw-branch-input">
-                    Branch
-                  </label>
-                  <input
-                    id="hw-branch-input"
-                    type="text"
-                    className="input mono"
-                    value={branch}
-                    onChange={(e) => setBranch(e.target.value)}
-                  />
+                  <div className="field">
+                    <label className="field-label" htmlFor="hw-branch-input">
+                      Branch
+                    </label>
+                    <input
+                      id="hw-branch-input"
+                      type="text"
+                      className="input mono"
+                      value={branch}
+                      onChange={(e) => setBranch(e.target.value)}
+                    />
+                  </div>
                 </div>
-              </div>
               )}
 
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>

@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#131926"/>
+    </linearGradient>
+    <marker id="headO" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#f97316"/>
+    </marker>
+    <marker id="headC" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="headG" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#10b981"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="660" rx="16" fill="url(#bg)"/>
+  <rect x="24" y="20" width="1152" height="620" rx="12" fill="#1e222a" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Chrome Tab Bar -->
+  <path d="M24,32 a12,12 0 0 1 12,-12 h1128 a12,12 0 0 1 12,12 v34 h-1152 z" fill="#141820"/>
+  <circle cx="48" cy="43" r="6" fill="#ef4444"/>
+  <circle cx="68" cy="43" r="6" fill="#f59e0b"/>
+  <circle cx="88" cy="43" r="6" fill="#10b981"/>
+  <rect x="116" y="30" width="228" height="36" rx="10" fill="#232834"/>
+  <text x="136" y="53" fill="#f1f5f9" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">Rikkei LMS Studio · Cài Đặt</text>
+  <rect x="352" y="32" width="222" height="34" rx="10" fill="#191d26"/>
+  <text x="372" y="53" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">lms-student.rikkei.edu.vn</text>
+
+  <!-- Chrome Address Bar -->
+  <rect x="24" y="66" width="1152" height="42" fill="#232834"/>
+  <text x="46" y="92" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="15">←  →  ↻</text>
+  <rect x="118" y="73" width="760" height="28" rx="14" fill="#141820" stroke="#334155" stroke-width="1"/>
+  <text x="142" y="92" fill="#cbd5e1" font-family="Consolas, monospace" font-size="12.5">https://lms-student-sigma.vercel.app  (hoặc http://127.0.0.1:3456)</text>
+
+  <!-- Chrome Bookmarks Bar (HIGHLIGHTED!) -->
+  <rect x="24" y="108" width="1152" height="42" fill="#191c23" stroke="#38bdf8" stroke-width="2"/>
+  <text x="46" y="134" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">⭐ Gmail</text>
+  <text x="122" y="134" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">📁 GitHub</text>
+  <text x="202" y="134" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">📺 YouTube</text>
+
+  <!-- Dropped Bookmarklet Pill on Bar -->
+  <rect x="304" y="114" width="194" height="30" rx="8" fill="#ea580c" stroke="#fed7aa" stroke-width="2"/>
+  <text x="401" y="134" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">⚡ Lấy Token LMS</text>
+
+  <!-- Right Hint Pill on Bookmarks Bar -->
+  <rect x="866" y="115" width="290" height="28" rx="8" fill="#0d2a3d" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="1011" y="134" text-anchor="middle" fill="#e0f2fe" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">1. Bấm Ctrl+Shift+B để hiện thanh này</text>
+
+  <!-- BODY: Two clean steps side by side -->
+  <!-- LEFT PANEL: Step 2 - Drag button from Settings -->
+  <rect x="48" y="196" width="526" height="328" rx="14" fill="#121826" stroke="#334155" stroke-width="1.8"/>
+  <rect x="48" y="196" width="526" height="48" rx="14" fill="#182032"/>
+  <line x1="48" y1="244" x2="574" y2="244" stroke="#283548" stroke-width="1.5"/>
+  <text x="74" y="226" fill="#fdba74" font-family="Segoe UI, Arial, sans-serif" font-size="14.5" font-weight="700">Bước 2 · Trong tab Cài Đặt (chỉ kéo 1 lần)</text>
+
+  <!-- Orange dashed box from SettingsPanel -->
+  <rect x="74" y="268" width="474" height="148" rx="12" fill="#23140b" stroke="#f97316" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <text x="94" y="298" fill="#fb923c" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">⚡ Lấy Token LMS nhanh (1-Click)</text>
+  <text x="94" y="322" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12">Giữ chuột trái vào nút cam bên dưới rồi kéo thả lên</text>
+  <text x="94" y="340" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12">Thanh dấu trang (Bookmarks Bar) của Chrome ở trên:</text>
+
+  <!-- Draggable Button -->
+  <rect x="94" y="356" width="292" height="42" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="2.5"/>
+  <text x="240" y="382" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">🔖 ⚡ Lấy Token LMS (Kéo lên)</text>
+
+  <rect x="400" y="356" width="128" height="42" rx="10" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+  <text x="464" y="382" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">Copy lệnh nhanh</text>
+
+  <text x="74" y="448" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">• Cách khác: bấm "Copy lệnh nhanh" → mở F12 → Console ở</text>
+  <text x="74" y="468" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">  tab Rikkei LMS → dán lệnh rồi Enter để tự copy JSON token.</text>
+  <text x="74" y="498" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">• Chỉ cần kéo thả đúng 1 lần duy nhất là dùng mãi mãi!</text>
+
+  <!-- RIGHT PANEL: Step 3 - Click Bookmarklet on LMS tab -->
+  <rect x="614" y="196" width="538" height="328" rx="14" fill="#121826" stroke="#334155" stroke-width="1.8"/>
+  <rect x="614" y="196" width="538" height="48" rx="14" fill="#182032"/>
+  <line x1="614" y1="244" x2="1152" y2="244" stroke="#283548" stroke-width="1.5"/>
+  <text x="640" y="226" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="14.5" font-weight="700">Bước 3 · Mỗi khi cần nạp Token LMS</text>
+
+  <!-- Step Flow Cards -->
+  <rect x="640" y="268" width="486" height="62" rx="10" fill="#162235" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="662" y="294" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">3.1  Mở tab lms-student.rikkei.edu.vn đã đăng nhập</text>
+  <text x="662" y="316" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12">Đang ở /dashboard hoặc bất kỳ bài học nào đều được</text>
+
+  <rect x="640" y="352" width="486" height="62" rx="10" fill="#2b190d" stroke="#f97316" stroke-width="2"/>
+  <text x="662" y="378" fill="#fdba74" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">3.2  Bấm 1 cái vào "⚡ Lấy Token LMS" trên Bookmarks</text>
+  <text x="662" y="400" fill="#ffedd5" font-family="Segoe UI, Arial, sans-serif" font-size="12">Tự quét Cookie + LocalStorage + SessionStorage tìm JWT</text>
+
+  <rect x="640" y="436" width="486" height="66" rx="10" fill="#0d281f" stroke="#10b981" stroke-width="2"/>
+  <text x="662" y="462" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">3.3  Tự mở Web, điền Token &amp; đăng nhập luôn! ✓</text>
+  <text x="662" y="484" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Token truyền qua #hash (chỉ xử lý trên trình duyệt, tự xóa khỏi URL)</text>
+
+  <!-- Mini connecting arrows in right panel -->
+  <path d="M883,332 L883,347" fill="none" stroke="#38bdf8" stroke-width="3" marker-end="url(#headC)"/>
+  <path d="M883,416 L883,431" fill="none" stroke="#10b981" stroke-width="3" marker-end="url(#headG)"/>
+
+  <!-- Bottom Notice Strip (HttpOnly fallback) -->
+  <rect x="48" y="544" width="1104" height="72" rx="12" fill="#231c0d" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="74" y="572" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">⚠ Lưu ý nếu bấm Bookmarklet báo "Không đọc được Token (HttpOnly)":</text>
+  <text x="74" y="596" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Khi Rikkei khóa cookie lms_access_token bằng cờ HttpOnly, Chrome chặn JS đọc cookie → hãy dùng <tspan fill="#7dd3fc" font-weight="700">cách F12 → Application → Cookies (ảnh dưới)!</tspan></text>
+
+  <!-- ===== BIG CURVED DRAG-AND-DROP ARROW (2) ===== -->
+  <path d="M240,354 C240,260 401,250 401,152" fill="none" stroke="#f97316" stroke-width="4.5" stroke-dasharray="9 6" marker-end="url(#headO)"/>
+  <rect x="272" y="156" width="256" height="30" rx="15" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="400" y="176" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">2. Kéo thả nút cam lên đây ↑</text>
+</svg>

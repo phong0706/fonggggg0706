@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#131926"/>
+    </linearGradient>
+    <marker id="headO" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#f97316"/>
+    </marker>
+    <marker id="headG" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.6 L6.8,3.5 L0,6.4 L1.5,3.5 Z" fill="#10b981"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="600" rx="16" fill="url(#bg)"/>
+
+  <!-- TOP: GitHub Token Created Result -->
+  <rect x="44" y="34" width="1112" height="200" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <text x="76" y="70" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">Trên GitHub (sau khi bấm Generate token):</text>
+  <rect x="76" y="88" width="760" height="44" rx="8" fill="#102438" stroke="#1f6feb" stroke-width="1.5"/>
+  <text x="96" y="115" fill="#79c0ff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">⚠ Make sure to copy your personal access token now. You won't be able to see it again!</text>
+
+  <!-- Green Token Box -->
+  <rect x="76" y="148" width="760" height="58" rx="10" fill="#0d281f" stroke="#2ea043" stroke-width="2.5"/>
+  <text x="98" y="183" fill="#6ee7b7" font-family="Consolas, monospace" font-size="16" font-weight="700">ghp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</text>
+  <rect x="752" y="159" width="70" height="36" rx="8" fill="#238636" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="787" y="182" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Copy</text>
+
+  <!-- Callout 1 -->
+  <rect x="876" y="144" width="252" height="64" rx="10" fill="#059669" stroke="#a7f3d0" stroke-width="1.5"/>
+  <text x="1002" y="170" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">1. Bấm Copy ngay!</text>
+  <text x="1002" y="191" text-anchor="middle" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">(Rời trang là GitHub ẩn mãi mãi)</text>
+  <path d="M876,177 L830,177" fill="none" stroke="#10b981" stroke-width="3.5" marker-end="url(#headG)"/>
+
+  <!-- Flowing downward arrow -->
+  <path d="M456,238 L456,290" fill="none" stroke="#f97316" stroke-width="3.5" stroke-dasharray="6 4" marker-end="url(#headO)"/>
+  <rect x="478" y="250" width="248" height="30" rx="15" fill="#2c1910" stroke="#f97316" stroke-width="1.5"/>
+  <text x="602" y="270" text-anchor="middle" fill="#fdba74" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Quay lại tab Cài Đặt trên Web</text>
+
+  <!-- BOTTOM: Our App GitHub Card -->
+  <rect x="44" y="298" width="1112" height="266" rx="14" fill="#121826" stroke="#334155" stroke-width="1.8"/>
+  <rect x="44" y="298" width="1112" height="52" rx="14" fill="#182032"/>
+  <line x1="44" y1="350" x2="1156" y2="350" stroke="#283548" stroke-width="1.5"/>
+  <text x="76" y="331" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15.5" font-weight="700">2. GitHub Token (Nộp Bài Tập)</text>
+  <rect x="910" y="311" width="198" height="26" rx="13" fill="#0d281f" stroke="#10b981" stroke-width="1.5"/>
+  <text x="1009" y="329" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">✓ @username (24 repo)</text>
+
+  <!-- 1-Click buttons row -->
+  <rect x="76" y="374" width="272" height="40" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+  <text x="212" y="399" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">⚡ Tạo GitHub Token nhanh (1-Click)</text>
+
+  <rect x="364" y="374" width="206" height="40" rx="8" fill="#ea580c" stroke="#fed7aa" stroke-width="2"/>
+  <text x="467" y="399" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">📋 Dán &amp; Kết nối ngay</text>
+
+  <!-- Input Field -->
+  <text x="76" y="452" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">GitHub Personal Access Token (Cần quyền repo)</text>
+  <rect x="76" y="466" width="690" height="46" rx="10" fill="#0b101b" stroke="#a855f7" stroke-width="2"/>
+  <text x="96" y="495" fill="#d8b4fe" font-family="Consolas, monospace" font-size="13.5">ghp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</text>
+
+  <!-- Status alert -->
+  <rect x="76" y="524" width="460" height="28" rx="8" fill="#0d281f" stroke="#10b981" stroke-width="1"/>
+  <text x="92" y="542" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12">Đã kết nối @username (24 repo sẵn sàng nộp bài!)</text>
+
+  <!-- Callout 2 (narrowed so right margin is clean for arrow 3) -->
+  <rect x="640" y="368" width="440" height="52" rx="10" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="860" y="392" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">2. Bấm "Dán &amp; Kết nối ngay"</text>
+  <text x="860" y="410" text-anchor="middle" fill="#ffedd5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Tự điền token &amp; tải toàn bộ danh sách Repo trong 1 click!</text>
+  <path d="M640,394 L578,394" fill="none" stroke="#f97316" stroke-width="3.5" marker-end="url(#headO)"/>
+
+  <!-- Callout 3 with green arrow routed cleanly along the RIGHT margin (x=1132) -->
+  <rect x="802" y="458" width="292" height="58" rx="10" fill="#059669" stroke="#a7f3d0" stroke-width="1.5"/>
+  <text x="948" y="483" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">3. Hiện @username xanh ✓</text>
+  <text x="948" y="503" text-anchor="middle" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Chỉ cần làm đúng 1 lần duy nhất!</text>
+  <path d="M1094,487 L1128,487 Q1136,487 1136,479 L1136,332 Q1136,324 1128,324 L1116,324" fill="none" stroke="#10b981" stroke-width="3.5" marker-end="url(#headG)"/>
+</svg>

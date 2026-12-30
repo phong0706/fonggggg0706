@@ -2479,3 +2479,147 @@ export async function solveHomeworkWithAi(
     durationMs: Date.now() - startedAt,
   };
 }
+
+export interface ReviewIssueFinding {
+  file: string;
+  lineStart: number;
+  lineEnd: number;
+  severity: "error" | "warning" | "suggestion";
+  codeSnippet: string;
+  reason: string;
+  suggestedFix: string;
+}
+
+export interface AnalyzeReviewResult {
+  summary: string;
+  rootCause: string;
+  issues: ReviewIssueFinding[];
+  provider: AiProvider;
+  usedModel: string;
+  durationMs: number;
+}
+
+export async function analyzeTeacherReviewWithAi(
+  config: AiConfig,
+  params: {
+    title: string;
+    description?: string;
+    teacherFeedback: string;
+    statusLabel?: string;
+    courseName?: string;
+    sessionName?: string;
+    codeFiles: Array<{ path: string; content: string }>;
+  }
+): Promise<AnalyzeReviewResult> {
+  const startedAt = Date.now();
+  const provider = config.provider;
+
+  const numberedCodeBlock =
+    params.codeFiles.length > 0
+      ? params.codeFiles
+          .filter((f) => f.content.trim().length > 0)
+          .slice(0, 12)
+          .map((f) => {
+            const lines = f.content.replace(/\r\n/g, "\n").split("\n").slice(0, 400);
+            const numbered = lines.map((ln, idx) => `L${idx + 1}: ${ln}`).join("\n");
+            return `--- FILE: ${f.path} ---\n${numbered}\n--- END ${f.path} ---`;
+          })
+          .join("\n\n")
+      : "(Chưa có code đính kèm — hãy phân tích dựa trên nhận xét giảng viên và đề bài để chỉ ra lỗi thường gặp và hướng sửa cụ thể.)";
+
+  const sanitizedDesc = params.description
+    ? sanitizeHomeworkDescription(params.description).cleanedText.slice(0, 3500)
+    : "";
+
+  const systemPrompt = [
+    "You are a senior programming tutor analyzing a student's homework that failed or received teacher feedback.",
+    "Write ALL explanations in concise, clear Vietnamese so the student immediately understands WHAT line is wrong and WHY.",
+    "Return ONLY valid JSON matching this exact schema (no markdown fences):",
+    `{
+  "summary": "1-2 sentence summary of why the submission was marked incomplete/wrong",
+  "rootCause": "Short core root cause phrase",
+  "issues": [
+    {
+      "file": "exact filename from the provided files (or 'main.py' if no files provided)",
+      "lineStart": 12,
+      "lineEnd": 15,
+      "severity": "error",
+      "codeSnippet": "exact short snippet of the wrong line(s)",
+      "reason": "Clear Vietnamese explanation of WHY this code is wrong relative to teacher feedback & requirements",
+      "suggestedFix": "Concrete fix instruction or corrected short snippet"
+    }
+  ]
+}`,
+    "Rules:",
+    "- Use the exact line numbers from the L1:, L2:, ... prefixes.",
+    "- `severity` must be one of: \"error\", \"warning\", \"suggestion\".",
+    "- List the most critical errors first (max 8 items).",
+    "- NEVER suggest editing test files (test_*.py, *_test.py, kiem_tra*.py).",
+  ].join("\n");
+
+  const userPrompt = [
+    params.courseName ? `Khóa học: ${params.courseName}` : "",
+    params.sessionName ? `Buổi học: ${params.sessionName}` : "",
+    `Bài tập: ${params.title}`,
+    params.statusLabel ? `Trạng thái chấm: ${params.statusLabel}` : "",
+    "",
+    "## NHẬN XÉT CỦA GIẢNG VIÊN:",
+    params.teacherFeedback.trim(),
+    sanitizedDesc ? `\n## TÓM TẮT ĐỀ BÀI:\n${sanitizedDesc}` : "",
+    "",
+    "## CODE HIỆN TẠI (ĐÃ ĐÁNH SỐ DÒNG):",
+    numberedCodeBlock,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const callRes = await callProviderJson(
+    { ...config, fastMode: config.fastMode !== false },
+    systemPrompt,
+    userPrompt,
+    22_000,
+    { preferStrongerModel: false }
+  );
+
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(extractJsonText(callRes.text)) as Record<string, unknown>;
+  } catch {
+    parsed = {
+      summary: "Đã phân tích nhận xét giảng viên nhưng phản hồi không đúng cấu trúc JSON.",
+      rootCause: "Cần xem lại các điểm giảng viên nêu trong nhận xét.",
+      issues: [],
+    };
+  }
+
+  const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
+  const issues: ReviewIssueFinding[] = rawIssues
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .slice(0, 8)
+    .map((it) => {
+      const sev = String(it.severity ?? "error").toLowerCase();
+      const severity: ReviewIssueFinding["severity"] =
+        sev === "warning" ? "warning" : sev === "suggestion" ? "suggestion" : "error";
+      const lineStart = Math.max(1, Number(it.lineStart) || 1);
+      const lineEnd = Math.max(lineStart, Number(it.lineEnd) || lineStart);
+      return {
+        file: String(it.file ?? "code").trim(),
+        lineStart,
+        lineEnd,
+        severity,
+        codeSnippet: String(it.codeSnippet ?? "").trim().slice(0, 400),
+        reason: String(it.reason ?? "").trim(),
+        suggestedFix: String(it.suggestedFix ?? "").trim(),
+      };
+    })
+    .filter((it) => Boolean(it.reason || it.suggestedFix));
+
+  return {
+    summary: String(parsed.summary ?? "Đã hoàn tất phân tích nhận xét giảng viên.").trim(),
+    rootCause: String(parsed.rootCause ?? "").trim(),
+    issues,
+    provider,
+    usedModel: callRes.usedModel,
+    durationMs: Date.now() - startedAt,
+  };
+}

@@ -1,5 +1,6 @@
 import type {
   AiConfig,
+  AnalyzeReviewResult,
   ApiEnvStatus,
   ApiTraceEntry,
   ConnectionConfig,
@@ -1146,6 +1147,26 @@ export async function orderLmsHomework(
     headers: buildAuthHeaders(config),
     body: JSON.stringify(params),
   });
+}
+
+export async function analyzeTeacherReviewWithAiApi(params: {
+  aiConfig: AiConfig;
+  title: string;
+  description?: string;
+  teacherFeedback: string;
+  statusLabel?: string;
+  courseName?: string;
+  sessionName?: string;
+  codeFiles: GithubFileInput[];
+}) {
+  return fetchJson<{ ok: boolean; error?: string } & Partial<AnalyzeReviewResult>>(
+    "/api/ai/analyze-review",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    }
+  );
 }
 
 export async function solveHomeworkWithAiApi(params: {

@@ -320,6 +320,7 @@ export interface HomeworkItem {
     lines: SanitizedHomeworkLine[];
   };
   starterUrls?: string[];
+  attachments?: unknown[];
 }
 
 export interface HomeworkSubmission {
@@ -416,4 +417,23 @@ export interface LiveUserStats {
   onlineUsers: number;
   offlineUsers: number;
   updatedAt: number;
+}
+
+export interface ReviewIssueFinding {
+  file: string;
+  lineStart: number;
+  lineEnd: number;
+  severity: "error" | "warning" | "suggestion";
+  codeSnippet: string;
+  reason: string;
+  suggestedFix: string;
+}
+
+export interface AnalyzeReviewResult {
+  summary: string;
+  rootCause: string;
+  issues: ReviewIssueFinding[];
+  provider: AiProvider;
+  usedModel: string;
+  durationMs: number;
 }
