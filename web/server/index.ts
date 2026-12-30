@@ -83,7 +83,21 @@ const PORT = Number(process.env.PORT) || 3456;
 const HOST = process.env.HOST || (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 
 const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
+
+// Privacy & security headers on all responses (never leak referrer, disable browser tracking APIs, no-store on API)
+app.use((req: Request, res: Response, next) => {
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()");
+  if (req.path.startsWith("/api/") && !req.path.endsWith("/stream")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+  }
+  next();
+});
 
 // CORS middleware: supports local dev, Vercel preview/prod domains (*.vercel.app), and custom ALLOWED_ORIGINS
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "")
@@ -187,6 +201,36 @@ function isTransientNetworkError(err: unknown): boolean {
   );
 }
 
+const SENSITIVE_TRACE_KEY_RE =
+  /^(?:access_?token|refresh_?token|token|api_?key|secret|password|authorization|cookie|email|phone|phoneNumber|identityCard|cccd|cmnd|address|hometown|dateOfBirth|dob|facebookAddress|ip|ipAddress|clientIp|remoteAddress)$/i;
+
+function redactSensitiveForTrace(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return value;
+  if (depth > 5) return "[truncated]";
+  if (typeof value === "string") {
+    // Mask JWT-like strings if embedded inside arbitrary string fields
+    if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)) {
+      return `${value.slice(0, 12)}…[redacted]`;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 40).map((item) => redactSensitiveForTrace(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_TRACE_KEY_RE.test(k)) {
+        out[k] = v ? "[hidden]" : v;
+      } else {
+        out[k] = redactSensitiveForTrace(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 async function traceCall<T>(
   meta: {
     label: string;
@@ -200,6 +244,7 @@ async function traceCall<T>(
   const id = crypto.randomUUID();
   const timestamp = new Date().toISOString();
   const maxAttempts = String(meta.method).toUpperCase() === "GET" ? 3 : 1;
+  const safeReqBody = redactSensitiveForTrace(meta.requestBody);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
@@ -214,11 +259,11 @@ async function traceCall<T>(
           label: attempt > 1 ? `${meta.label} (retry #${attempt - 1})` : meta.label,
           method: meta.method,
           endpoint: meta.endpoint,
-          requestBody: meta.requestBody,
+          requestBody: safeReqBody,
           status: 200,
           ok: true,
           durationMs,
-          response: data,
+          response: redactSensitiveForTrace(data),
         },
       };
     } catch (err: unknown) {
@@ -239,11 +284,11 @@ async function traceCall<T>(
             label: meta.label,
             method: meta.method,
             endpoint: meta.endpoint,
-            requestBody: meta.requestBody,
+            requestBody: safeReqBody,
             status: err.status,
             ok: false,
             durationMs,
-            response: err.payload,
+            response: redactSensitiveForTrace(err.payload),
             error: err.message,
             messageCode: err.messageCode,
           },
@@ -270,7 +315,7 @@ async function traceCall<T>(
           label: meta.label,
           method: meta.method,
           endpoint: meta.endpoint,
-          requestBody: meta.requestBody,
+          requestBody: safeReqBody,
           status: 0,
           ok: false,
           durationMs,
@@ -316,8 +361,22 @@ const guestLastSeen = new Map<string, number>(); // ephemeral anonymous guests (
 const presenceActiveStreams = new Map<Response, { userId?: string; visitorId?: string }>();
 let presencePersistTimer: NodeJS.Timeout | null = null;
 
+const PRESENCE_HASH_PREFIX = "stu:h_";
+
 function isVerifiedUserId(id: string): boolean {
   return id.startsWith(VERIFIED_PREFIX) && id.length > VERIFIED_PREFIX.length + 3;
+}
+
+/** One-way SHA-256 hash so raw student IDs are never stored in server RAM or .presence-stats.json */
+function anonymizeVerifiedUserId(id: string): string {
+  if (!isVerifiedUserId(id)) return "";
+  if (id.startsWith(PRESENCE_HASH_PREFIX)) return id;
+  const digest = crypto
+    .createHash("sha256")
+    .update(`rk-anon-v1:${id}`)
+    .digest("hex")
+    .slice(0, 20);
+  return `${PRESENCE_HASH_PREFIX}${digest}`;
 }
 
 function loadPresenceFromDisk() {
@@ -327,18 +386,29 @@ function loadPresenceFromDisk() {
       users?: Record<string, PresenceRecord>;
     };
     if (raw?.users && typeof raw.users === "object") {
-      let droppedLegacy = false;
+      let migrated = false;
       for (const [id, rec] of Object.entries(raw.users)) {
         if (!isVerifiedUserId(id)) {
           // Purge old inflated anonymous visitorId UUIDs
-          droppedLegacy = true;
+          migrated = true;
           continue;
         }
         if (rec && typeof rec.firstSeen === "number" && typeof rec.lastSeen === "number") {
-          presenceUsers.set(id, rec);
+          const anonId = anonymizeVerifiedUserId(id);
+          if (anonId !== id) migrated = true;
+          const prev = presenceUsers.get(anonId);
+          presenceUsers.set(
+            anonId,
+            prev
+              ? {
+                  firstSeen: Math.min(prev.firstSeen, rec.firstSeen),
+                  lastSeen: Math.max(prev.lastSeen, rec.lastSeen),
+                }
+              : rec
+          );
         }
       }
-      if (droppedLegacy) schedulePresencePersist();
+      if (migrated) schedulePresencePersist();
     }
   } catch {
     // ignore corrupt/unwritable disk
@@ -431,9 +501,12 @@ function parsePresenceIds(source: Record<string, unknown> | undefined): {
 } {
   const rawUser = String(source?.userId || "").trim().slice(0, 80);
   const rawVisitor = String(source?.visitorId || "").trim().slice(0, 80);
+  const anonVisitor = rawVisitor
+    ? crypto.createHash("sha256").update(`rk-guest-v1:${rawVisitor}`).digest("hex").slice(0, 16)
+    : "";
   return {
-    userId: isVerifiedUserId(rawUser) ? rawUser : "",
-    visitorId: rawVisitor,
+    userId: isVerifiedUserId(rawUser) ? anonymizeVerifiedUserId(rawUser) : "",
+    visitorId: anonVisitor,
   };
 }
 

@@ -33,27 +33,27 @@ export default async function handler(req, res) {
   const queryString = parsed.searchParams.toString();
   const targetUrl = `${backendBase}/api/${normalizedSubPath}${queryString ? `?${queryString}` : ""}`;
 
-  // Forward safe headers only (strip hop-by-hop and client IP headers)
+  // Strict ALLOWLIST: forward ONLY minimum app headers.
+  // Drops ALL client IP headers (x-forwarded-for, x-real-ip, cf-connecting-ip, forwarded, x-vercel-*),
+  // browser fingerprint headers (user-agent, sec-ch-ua*, accept-language), cookies, referer, and origin.
+  const ALLOWED_REQUEST_HEADERS = new Set([
+    "content-type",
+    "accept",
+    "authorization",
+    "x-lms-access-token",
+    "x-lms-refresh-token",
+    "x-lms-base-url",
+    "x-lms-delay-ms",
+    "x-github-token",
+  ]);
   const forwardHeaders = {};
   for (const [key, value] of Object.entries(req.headers || {})) {
     if (value === undefined) continue;
     const lower = key.toLowerCase();
-    if (
-      lower === "host" ||
-      lower === "connection" ||
-      lower === "content-length" ||
-      lower === "accept-encoding" ||
-      lower === "x-forwarded-for" ||
-      lower === "x-real-ip" ||
-      lower === "x-client-ip" ||
-      lower === "true-client-ip" ||
-      lower === "cf-connecting-ip" ||
-      lower === "forwarded" ||
-      lower.startsWith("x-vercel-")
-    ) {
+    if (!ALLOWED_REQUEST_HEADERS.has(lower)) {
       continue;
     }
-    forwardHeaders[key] = Array.isArray(value) ? value.join(", ") : String(value);
+    forwardHeaders[lower] = Array.isArray(value) ? value.join(", ") : String(value);
   }
 
   let bodyBuffer = undefined;
@@ -76,13 +76,19 @@ export default async function handler(req, res) {
     });
 
     res.status(upstream.status);
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Content-Type-Options", "nosniff");
     upstream.headers.forEach((val, key) => {
       const lower = key.toLowerCase();
       if (
         lower === "transfer-encoding" ||
         lower === "content-encoding" ||
         lower === "content-length" ||
-        lower === "connection"
+        lower === "connection" ||
+        lower === "x-powered-by" ||
+        lower === "server" ||
+        lower === "via"
       ) {
         return;
       }
@@ -99,7 +105,7 @@ export default async function handler(req, res) {
   } catch (err) {
     res.status(502).json({
       ok: false,
-      error: `Không kết nối được Backend (${backendBase}): ${err instanceof Error ? err.message : String(err)}`,
+      error: `Không kết nối được máy chủ xử lý: ${err instanceof Error ? err.message : String(err)}`,
     });
   }
 }

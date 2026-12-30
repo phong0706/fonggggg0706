@@ -517,8 +517,9 @@ export function HomeworkWorkspace({
         onTraces(res.traces);
         if (res.ok) {
           const list = res.items ?? [];
+          const subs = res.submissions ?? [];
           setItems(list);
-          setSubmissions(res.submissions ?? []);
+          setSubmissions(subs);
           setTeacherReviews(res.teacherReviews ?? []);
           setSessionTeacherNote(res.sessionResult?.teacherNote ?? null);
           setOrderOptions(res.orderOptions ?? []);
@@ -527,6 +528,26 @@ export function HomeworkWorkspace({
           setDefaultDueAt(res.defaultDueAt ?? null);
           setSelectedHwId((prev) =>
             prev && list.some((i) => i.id === prev) ? prev : list[0]?.id ?? null
+          );
+          const freshSubmitted = list.filter(
+            (i) =>
+              (i.submissionCount ?? 0) > 0 ||
+              Boolean(i.completion?.githubUrl) ||
+              subs.some((s) => s.homeworkId === i.id)
+          ).length;
+          setHwSessions((prev) =>
+            prev.map((hs) =>
+              hs.sessionId === sid
+                ? {
+                    ...hs,
+                    totalCount: list.length,
+                    submittedCount: freshSubmitted,
+                    progressPct:
+                      list.length > 0 ? Math.round((freshSubmitted / list.length) * 100) : hs.progressPct,
+                    closed: Boolean(res.sessionResult?.closedAt),
+                  }
+                : hs
+            )
           );
         } else {
           onToast("error", res.error || "Không tải được bài tập của buổi này.");
@@ -752,6 +773,62 @@ export function HomeworkWorkspace({
         : [],
     [selectedHw, submissions]
   );
+
+  const selectedSubState = useMemo(() => {
+    if (!selectedHw) {
+      return {
+        isSubmitted: false,
+        submittedCount: 0,
+        maxSubmissions: 2,
+        remainingAttempts: 2,
+        outOfAttempts: false,
+        isPassed: false,
+        isFailed: false,
+        latestSub: null as HomeworkSubmission | null,
+        submittedUrl: "",
+        submittedAt: null as string | null,
+        aiScore: undefined as number | undefined,
+        aiMaxScore: 100,
+        aiDecision: undefined as string | undefined,
+      };
+    }
+    const sorted = [...hwSubmissions].sort(
+      (a, b) =>
+        (b.attemptNo ?? 0) - (a.attemptNo ?? 0) ||
+        (b.submittedAt || "").localeCompare(a.submittedAt || "")
+    );
+    const latestSub = sorted[0] ?? null;
+    const submittedUrl = selectedHw.completion?.githubUrl || latestSub?.githubUrl || "";
+    const submittedCount = Math.max(
+      selectedHw.submissionCount ?? 0,
+      hwSubmissions.length,
+      submittedUrl ? 1 : 0
+    );
+    const maxSubmissions = selectedHw.maxSubmissions ?? 2;
+    const remainingAttempts = Math.max(0, maxSubmissions - submittedCount);
+    const aiDecision = selectedHw.completion?.aiDecision ?? latestSub?.aiDecision;
+    const isPassed = aiDecision?.toUpperCase() === "PASS";
+    const isFailed = Boolean(aiDecision && aiDecision.toUpperCase() !== "PASS");
+    const submittedAt = selectedHw.completion?.submittedAt || latestSub?.submittedAt || null;
+    const aiScore = selectedHw.completion?.aiScore ?? latestSub?.aiScore;
+    const aiMaxScore = selectedHw.completion?.aiMaxScore ?? latestSub?.aiMaxScore ?? 100;
+
+    return {
+      isSubmitted: submittedCount > 0,
+      submittedCount,
+      maxSubmissions,
+      remainingAttempts,
+      outOfAttempts: submittedCount >= maxSubmissions,
+      isPassed,
+      isFailed,
+      latestSub,
+      submittedUrl,
+      submittedAt,
+      aiScore,
+      aiMaxScore,
+      aiDecision,
+    };
+  }, [hwSubmissions, selectedHw]);
 
   const handleFetchStarter = async (url: string): Promise<GithubFileInput[]> => {
     setLoadingStarter(true);
@@ -1404,18 +1481,42 @@ export function HomeworkWorkspace({
             <div className="hw-item-tabs">
               {items.map((item, idx) => {
                 const isSelected = selectedHw?.id === item.id;
-                const passed = item.completion?.aiDecision === "PASS";
-                const submitted = (item.submissionCount ?? 0) > 0;
+                const itemSubs = submissions.filter((s) => s.homeworkId === item.id);
+                const itemSubCount = Math.max(
+                  item.submissionCount ?? 0,
+                  itemSubs.length,
+                  item.completion?.githubUrl ? 1 : 0
+                );
+                const itemSubmitted = itemSubCount > 0;
+                const itemDecision =
+                  item.completion?.aiDecision ?? itemSubs[0]?.aiDecision;
+                const passed = itemDecision?.toUpperCase() === "PASS";
+                const failed = Boolean(itemDecision && itemDecision.toUpperCase() !== "PASS");
+                const stateCls = passed
+                  ? "hw-tab-passed"
+                  : failed
+                    ? "hw-tab-failed"
+                    : itemSubmitted
+                      ? "hw-tab-submitted"
+                      : "";
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    className={`btn btn-xs ${isSelected ? "btn-primary" : ""}`}
+                    className={`btn btn-xs hw-item-tab-btn ${isSelected ? "btn-primary" : ""} ${stateCls}`}
                     onClick={() => setSelectedHwId(item.id)}
                   >
-                    Bài {item.position ?? idx + 1}
-                    {item.difficultyLevel ? ` (${item.difficultyLevel})` : ""}
-                    {passed ? " ✓" : submitted ? " •" : ""}
+                    <span>
+                      Bài {item.position ?? idx + 1}
+                      {item.difficultyLevel ? ` (${item.difficultyLevel})` : ""}
+                    </span>
+                    {passed ? (
+                      <span className="hw-tab-pill is-pass">✓ Đạt</span>
+                    ) : failed ? (
+                      <span className="hw-tab-pill is-fail">⚠ Cần sửa</span>
+                    ) : itemSubmitted ? (
+                      <span className="hw-tab-pill is-submitted">✓ Đã nộp</span>
+                    ) : null}
                   </button>
                 );
               })}
@@ -1489,11 +1590,23 @@ export function HomeworkWorkspace({
                     <div>
                       <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>{selectedHw.title}</h3>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                        {selectedSubState.isPassed ? (
+                          <span className="badge badge-success">
+                            <CheckCircle2 size={10} /> Đã nộp · ĐẠT
+                          </span>
+                        ) : selectedSubState.isSubmitted ? (
+                          <span className={`badge ${isMarkedIncomplete ? "badge-danger" : "badge-success"}`}>
+                            <CheckCircle2 size={10} />
+                            {isMarkedIncomplete ? "Đã nộp · Cần sửa" : "Đã nộp bài"}
+                          </span>
+                        ) : (
+                          <span className="badge">Chưa nộp</span>
+                        )}
                         {selectedHw.difficultyLevel && (
                           <span className="badge badge-purple">{selectedHw.difficultyLevel}</span>
                         )}
                         <span className="badge">
-                          Lượt nộp: {selectedHw.submissionCount ?? 0}/{selectedHw.maxSubmissions ?? 2}
+                          Lượt nộp: {selectedSubState.submittedCount}/{selectedSubState.maxSubmissions}
                         </span>
                         {defaultDueAt && (
                           <span className="badge badge-warning">
@@ -1525,6 +1638,102 @@ export function HomeworkWorkspace({
                       </button>
                     )}
                   </div>
+
+                  {/* Prominent Submitted Status Banner so users immediately know they already submitted */}
+                  {selectedSubState.isSubmitted && (
+                    <div
+                      className={`hw-submitted-banner ${
+                        selectedSubState.isPassed
+                          ? "is-pass"
+                          : isMarkedIncomplete
+                            ? "is-fail"
+                            : "is-submitted"
+                      }`}
+                    >
+                      <div className="hw-submitted-banner-head">
+                        <div className="hw-submitted-banner-title">
+                          {isMarkedIncomplete && !selectedSubState.isPassed ? (
+                            <AlertTriangle size={16} />
+                          ) : (
+                            <CheckCircle2 size={16} />
+                          )}
+                          <span>
+                            {selectedSubState.isPassed
+                              ? "BẠN ĐÃ NỘP BÀI NÀY · ĐẠT"
+                              : isMarkedIncomplete
+                                ? "BẠN ĐÃ NỘP BÀI NÀY · CẦN SỬA LẠI"
+                                : "BẠN ĐÃ NỘP BÀI NÀY RỒI"}
+                          </span>
+                        </div>
+                        <span className="hw-submitted-attempt-pill">
+                          {selectedSubState.submittedCount}/{selectedSubState.maxSubmissions} lượt
+                        </span>
+                      </div>
+
+                      <div className="hw-submitted-banner-meta">
+                        <span>
+                          {selectedSubState.submittedAt
+                            ? `Nộp gần nhất: ${formatDue(selectedSubState.submittedAt)}`
+                            : "Đã ghi nhận bài nộp trên hệ thống Rikkei LMS"}
+                        </span>
+                        {selectedSubState.aiScore !== undefined && (
+                          <span>
+                            · Điểm chấm: <strong>{selectedSubState.aiScore}/{selectedSubState.aiMaxScore}</strong>
+                            {selectedSubState.aiDecision ? ` (${selectedSubState.aiDecision})` : ""}
+                          </span>
+                        )}
+                        <span>
+                          ·{" "}
+                          {selectedSubState.outOfAttempts
+                            ? "Đã hết lượt nộp lại"
+                            : `Còn ${selectedSubState.remainingAttempts} lượt nộp lại`}
+                        </span>
+                      </div>
+
+                      <div className="hw-submitted-banner-actions">
+                        {selectedSubState.submittedUrl && (
+                          <>
+                            <a
+                              href={selectedSubState.submittedUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="hw-submitted-link"
+                            >
+                              <Github size={12} />
+                              <span>Mở bài đã nộp trên GitHub</span>
+                              <ExternalLink size={11} />
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-xs"
+                              onClick={() => handleFetchStarter(selectedSubState.submittedUrl)}
+                              disabled={loadingStarter}
+                              title="Tải code bạn đã nộp từ GitHub về VS Code Mini để xem hoặc sửa tiếp"
+                            >
+                              {loadingStarter ? <Loader2 size={11} className="spin" /> : <Download size={11} />}
+                              Tải code đã nộp
+                            </button>
+                          </>
+                        )}
+                        {isMarkedIncomplete && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            onClick={() => setLeftTab("review")}
+                          >
+                            <MessageSquareText size={11} /> Xem nhận xét &amp; lỗi
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          onClick={() => setLeftTab("history")}
+                        >
+                          <History size={11} /> Lịch sử ({Math.max(hwSubmissions.length, selectedSubState.submittedCount)})
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Clean Segmented Sub-Tabs inside Left Pane to eliminate clutter */}
                   <div className="hw-left-subtabs" role="tablist" aria-label="Chế độ xem bài tập">
@@ -2039,9 +2248,16 @@ export function HomeworkWorkspace({
             {/* GitHub Push & LMS Submit Box — Progressive Disclosure (UI/UX Pro Max) */}
             <div className="hw-submit-box">
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12.5 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12.5, flexWrap: "wrap" }}>
                   <Github size={14} style={{ color: "var(--purple)" }} />
-                  Đẩy GitHub & Nộp LMS
+                  Đẩy GitHub &amp; Nộp LMS
+                  {selectedSubState.isSubmitted ? (
+                    <span className={`badge ${selectedSubState.isPassed ? "badge-success" : "badge-accent"}`}>
+                      <CheckCircle2 size={10} /> Đã nộp {selectedSubState.submittedCount}/{selectedSubState.maxSubmissions}
+                    </span>
+                  ) : (
+                    <span className="badge">Chưa nộp</span>
+                  )}
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                   <button
@@ -2687,12 +2903,30 @@ export function HomeworkWorkspace({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
+                  className={`btn btn-sm ${selectedSubState.isSubmitted ? "btn-success" : "btn-primary"}`}
                   onClick={() => handleSubmitUrlToLms()}
-                  disabled={submittingLms || !manualSubmitUrl.trim() || sessionClosed}
+                  disabled={
+                    submittingLms ||
+                    !manualSubmitUrl.trim() ||
+                    sessionClosed ||
+                    selectedSubState.outOfAttempts
+                  }
+                  title={
+                    selectedSubState.outOfAttempts
+                      ? `Bài này đã dùng hết ${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions} lượt nộp`
+                      : selectedSubState.isSubmitted
+                        ? `Bạn đã nộp ${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions} lần. Bấm để nộp lại phiên bản mới.`
+                        : "Nộp link GitHub lên Rikkei LMS"
+                  }
                 >
                   {submittingLms ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
-                  Nộp lên LMS
+                  {sessionClosed
+                    ? "Đã khóa nộp"
+                    : selectedSubState.outOfAttempts
+                      ? `Đã hết lượt (${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions})`
+                      : selectedSubState.isSubmitted
+                        ? `Nộp lại LMS (${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions})`
+                        : "Nộp lên LMS"}
                 </button>
               </div>
 
@@ -2702,17 +2936,20 @@ export function HomeworkWorkspace({
                   Buổi này đã khóa nộp bài trên LMS (lớp đã điểm danh buổi sau).
                 </div>
               )}
-              {selectedHw?.completion?.githubUrl && (
-                <div style={{ fontSize: 11.5, color: "var(--success)", display: "flex", alignItems: "center", gap: 5 }}>
+              {selectedSubState.submittedUrl && (
+                <div style={{ fontSize: 11.5, color: "var(--success)", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
                   <CheckCircle2 size={12} />
-                  Link đã nộp gần nhất:{" "}
+                  <span>
+                    Đã nộp gần nhất
+                    {selectedSubState.submittedAt ? ` (${formatDue(selectedSubState.submittedAt)})` : ""}:
+                  </span>
                   <a
-                    href={selectedHw.completion.githubUrl}
+                    href={selectedSubState.submittedUrl}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ color: "var(--accent)" }}
+                    style={{ color: "var(--accent)", wordBreak: "break-all" }}
                   >
-                    {selectedHw.completion.githubUrl}
+                    {selectedSubState.submittedUrl}
                   </a>
                 </div>
               )}
