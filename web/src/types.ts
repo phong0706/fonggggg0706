@@ -369,3 +369,44 @@ export interface MultiCourseProgressItem {
   done: boolean;
   hasWarning?: boolean;
 }
+
+export interface HomeworkTeacherReview {
+  id: string;
+  homeworkId?: string;
+  homeworkTitle?: string;
+  reviewerName: string;
+  comment: string;
+  score?: number | string;
+  status?: string;
+  createdAt?: string;
+}
+
+export interface CourseResourceItem {
+  id: string;
+  sessionId?: string;
+  sessionPosition?: number;
+  sessionName?: string;
+  title: string;
+  url: string;
+  fileType?: string;
+  source: "slide" | "resource";
+  description?: string;
+}
+
+export interface GlobalSearchSessionHit {
+  id: string;
+  name: string;
+  position?: number;
+  courseId: string;
+  courseName: string;
+}
+
+export interface GlobalSearchLessonHit {
+  id: string;
+  name: string;
+  position?: number;
+  sessionId: string;
+  sessionName: string;
+  courseId: string;
+  courseName: string;
+}

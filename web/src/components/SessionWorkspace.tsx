@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  BookOpen,
   Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  ExternalLink,
   FileCode2,
   FileText,
   HelpCircle,
@@ -16,16 +18,19 @@ import {
   Radio,
   RefreshCw,
   Rocket,
+  Search,
   ShieldAlert,
   Square,
   Trophy,
   Unlock,
   Video,
+  X,
   Zap,
 } from "lucide-react";
 import { Mascot3D } from "./Mascot3D";
 import type {
   CourseMeta,
+  CourseResourceItem,
   CourseSyncConfig,
   CourseSyncRunState,
   MultiCourseProgressItem,
@@ -48,6 +53,11 @@ interface SessionWorkspaceProps {
   courseMeta: CourseMeta | null;
   courseId: string | null;
   sessions: NormalizedSession[];
+  courseResources: CourseResourceItem[];
+  loadingResources: boolean;
+  onReloadResources: () => void;
+  focusSessionId?: string | null;
+  onClearFocusSession?: () => void;
   loadingCourse: boolean;
   loadingSessionIds: Record<string, boolean>;
   busyActionKey: string | null;
@@ -103,6 +113,11 @@ export function SessionWorkspace({
   courseMeta,
   courseId,
   sessions,
+  courseResources,
+  loadingResources,
+  onReloadResources,
+  focusSessionId,
+  onClearFocusSession,
   loadingCourse,
   loadingSessionIds,
   busyActionKey,
@@ -132,6 +147,30 @@ export function SessionWorkspace({
 }: SessionWorkspaceProps) {
   const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({});
   const [sessionFilter, setSessionFilter] = useState<"all" | "pending" | "done">("all");
+  const [showResourcesDrawer, setShowResourcesDrawer] = useState(false);
+  const [resourceSearch, setResourceSearch] = useState("");
+
+  // Reset slides drawer when switching course
+  useEffect(() => {
+    setShowResourcesDrawer(false);
+    setResourceSearch("");
+  }, [courseId]);
+
+  // Auto-expand and scroll to session when jumping from Ctrl+K Global Search
+  useEffect(() => {
+    if (!focusSessionId || forceHome) return;
+    const matched = sessions.find((s) => s.id === focusSessionId);
+    if (!matched) return;
+    setExpandedSessions((prev) => ({ ...prev, [focusSessionId]: true }));
+    if (matched.lessons.length === 0 && !loadingSessionIds[focusSessionId]) {
+      onLoadSessionDetail(focusSessionId);
+    }
+    setTimeout(() => {
+      const el = document.getElementById(`session-card-${focusSessionId}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
+    onClearFocusSession?.();
+  }, [focusSessionId, forceHome, loadingSessionIds, onClearFocusSession, onLoadSessionDetail, sessions]);
 
   const toggleExpand = (session: NormalizedSession) => {
     const nextOpen = !expandedSessions[session.id];
@@ -300,6 +339,23 @@ export function SessionWorkspace({
 
               <button
                 type="button"
+                className={`btn btn-sm ${showResourcesDrawer ? "btn-primary" : ""}`}
+                onClick={() => {
+                  const next = !showResourcesDrawer;
+                  setShowResourcesDrawer(next);
+                  if (next && courseResources.length === 0 && !loadingResources) {
+                    onReloadResources();
+                  }
+                }}
+                title="Xem/tải nhanh toàn bộ Slide bài giảng & Tài liệu lớp học"
+              >
+                {loadingResources ? <Loader2 size={13} className="spin" /> : <BookOpen size={13} />}
+                Slide & Tài liệu
+                {courseResources.length > 0 && ` (${courseResources.length})`}
+              </button>
+
+              <button
+                type="button"
                 className="btn btn-sm"
                 onClick={onReloadCourse}
                 disabled={loadingCourse}
@@ -444,6 +500,133 @@ export function SessionWorkspace({
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{unlockRun.currentLabel}</div>
             </div>
           )}
+        </section>
+      )}
+
+      {/* Collapsible Slides & Class Resources Panel */}
+      {courseId && !forceHome && showResourcesDrawer && (
+        <section
+          className="hero-card"
+          style={{
+            borderColor: "rgba(56, 189, 248, 0.42)",
+            background: "linear-gradient(135deg, rgba(14, 165, 233, 0.08) 0%, rgba(14, 18, 28, 0.94) 60%)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5 }}>
+              <BookOpen size={15} style={{ color: "#38bdf8" }} />
+              <span>Kho Slide & Tài nguyên buổi học ({courseResources.length})</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                <Search size={12} style={{ position: "absolute", left: 9, color: "var(--text-muted)" }} />
+                <input
+                  type="text"
+                  className="input"
+                  style={{ paddingLeft: 26, height: 28, fontSize: 12, width: 200 }}
+                  placeholder="Lọc slide / tài liệu..."
+                  value={resourceSearch}
+                  onChange={(e) => setResourceSearch(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={onReloadResources}
+                disabled={loadingResources}
+                title="Tải lại slide & tài liệu"
+              >
+                {loadingResources ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => setShowResourcesDrawer(false)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          {loadingResources && courseResources.length === 0 ? (
+            <div style={{ padding: "16px 0", fontSize: 12.5, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 8 }}>
+              <Loader2 size={14} className="spin" /> Đang tải kho slide & tài liệu từ LMS...
+            </div>
+          ) : (() => {
+            const q = resourceSearch.trim().toLowerCase();
+            const filtered = q
+              ? courseResources.filter(
+                  (r) =>
+                    r.title.toLowerCase().includes(q) ||
+                    (r.sessionName || "").toLowerCase().includes(q) ||
+                    (r.description || "").toLowerCase().includes(q)
+                )
+              : courseResources;
+
+            if (filtered.length === 0) {
+              return (
+                <div style={{ padding: "14px 0", fontSize: 12.5, color: "var(--text-muted)" }}>
+                  {courseResources.length === 0
+                    ? "Khóa học này chưa có slide hoặc tài nguyên đính kèm trên LMS."
+                    : `Không có tài liệu nào khớp "${resourceSearch.trim()}".`}
+                </div>
+              );
+            }
+
+            return (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+                  gap: 8,
+                  marginTop: 10,
+                  maxHeight: 260,
+                  overflowY: "auto",
+                  paddingRight: 4,
+                }}
+              >
+                {filtered.map((res) => (
+                  <a
+                    key={res.id}
+                    href={res.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 5,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      border: "1px solid var(--border)",
+                      background: "rgba(15, 23, 42, 0.72)",
+                      textDecoration: "none",
+                      color: "var(--text-primary)",
+                      transition: "border-color 0.15s ease",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                      <span
+                        className={`badge ${res.source === "slide" ? "badge-accent" : "badge-purple"}`}
+                        style={{ fontSize: 10 }}
+                      >
+                        {res.source === "slide" ? "SLIDE" : "TÀI LIỆU"}
+                        {res.sessionPosition !== undefined ? ` · B${res.sessionPosition}` : ""}
+                      </span>
+                      <ExternalLink size={12} style={{ color: "#38bdf8", flexShrink: 0 }} />
+                    </div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.35 }}>
+                      {res.title}
+                    </div>
+                    {res.sessionName && res.sessionName !== res.title && (
+                      <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {res.sessionName}
+                      </div>
+                    )}
+                  </a>
+                ))}
+              </div>
+            );
+          })()}
         </section>
       )}
 
@@ -696,8 +879,15 @@ export function SessionWorkspace({
                     ? 100
                     : 0;
 
+            const sessionSlides = courseResources.filter(
+              (r) =>
+                (r.sessionId && r.sessionId === session.id) ||
+                (r.sessionPosition !== undefined && r.sessionPosition === session.position)
+            );
+
             return (
               <div
+                id={`session-card-${session.id}`}
                 key={session.id}
                 className={`session-card ${session.locked ? "locked" : ""} ${
                   session.completed ? "completed" : ""
@@ -739,6 +929,20 @@ export function SessionWorkspace({
                       <span className="badge badge-accent">
                         <Unlock size={11} /> Đang mở
                       </span>
+                    )}
+
+                    {sessionSlides.length > 0 && (
+                      <a
+                        href={sessionSlides[0].url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-xs"
+                        style={{ textDecoration: "none", color: "#38bdf8", borderColor: "rgba(56, 189, 248, 0.35)" }}
+                        title={`Mở nhanh slide: ${sessionSlides[0].title}`}
+                      >
+                        <BookOpen size={12} />
+                        Slide{sessionSlides.length > 1 ? ` (${sessionSlides.length})` : ""}
+                      </a>
                     )}
 
                     {!session.locked && (

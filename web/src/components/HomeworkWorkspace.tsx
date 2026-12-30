@@ -14,6 +14,7 @@ import {
   Github,
   Loader2,
   Lock,
+  MessageSquareText,
   Pencil,
   RefreshCw,
   Scissors,
@@ -49,6 +50,7 @@ import type {
   HomeworkItem,
   HomeworkOrderOption,
   HomeworkSubmission,
+  HomeworkTeacherReview,
   NormalizedCourse,
   NormalizedSession,
 } from "../types";
@@ -129,6 +131,8 @@ export function HomeworkWorkspace({
   const [loadingSessionHw, setLoadingSessionHw] = useState(false);
   const [items, setItems] = useState<HomeworkItem[]>([]);
   const [submissions, setSubmissions] = useState<HomeworkSubmission[]>([]);
+  const [teacherReviews, setTeacherReviews] = useState<HomeworkTeacherReview[]>([]);
+  const [sessionTeacherNote, setSessionTeacherNote] = useState<string | null>(null);
   const [orderOptions, setOrderOptions] = useState<HomeworkOrderOption[]>([]);
   const [sessionClosed, setSessionClosed] = useState(false);
   const [canOrder, setCanOrder] = useState(false);
@@ -324,6 +328,8 @@ export function HomeworkWorkspace({
           const list = res.items ?? [];
           setItems(list);
           setSubmissions(res.submissions ?? []);
+          setTeacherReviews(res.teacherReviews ?? []);
+          setSessionTeacherNote(res.sessionResult?.teacherNote ?? null);
           setOrderOptions(res.orderOptions ?? []);
           setSessionClosed(Boolean(res.sessionResult?.closedAt));
           setCanOrder(Boolean(res.canOrder));
@@ -804,6 +810,17 @@ export function HomeworkWorkspace({
     handleAiSolveHomework(fixPrompt, true);
   };
 
+  const handleAiFixFromTeacherReview = (reviewText: string, reviewerLabel?: string) => {
+    const cleanText = reviewText.trim();
+    if (!cleanText) return;
+    const fixPrompt =
+      `NHẬN XÉT CHẤM BÀI TỪ ${reviewerLabel ? reviewerLabel.toUpperCase() : "GIẢNG VIÊN"}:\n` +
+      `${cleanText}\n\n` +
+      `YÊU CẦU BẮT BUỘC: Hãy đọc kỹ code hiện tại, giữ nguyên các phần đã làm đúng và sửa triệt để TẤT CẢ lỗi/góp ý mà giảng viên đã nêu ở trên. Tuyệt đối KHÔNG sửa file test (nếu có).`;
+    setExtraAiNote(fixPrompt);
+    handleAiSolveHomework(fixPrompt, files.length > 0);
+  };
+
   if (!courseId) {
     return (
       <div className="empty-state" style={{ height: "100%" }}>
@@ -1008,6 +1025,133 @@ export function HomeworkWorkspace({
                     )
                   )}
                 </div>
+
+                {/* Teacher Reviews & 1-Click Send to AI Fix */}
+                {(() => {
+                  const relevantReviews = teacherReviews.filter(
+                    (r) => !r.homeworkId || !selectedHw || r.homeworkId === selectedHw.id
+                  );
+                  const hasSessionNote = Boolean(sessionTeacherNote && sessionTeacherNote.trim());
+                  if (relevantReviews.length === 0 && !hasSessionNote) return null;
+
+                  const combinedFeedback = [
+                    ...(hasSessionNote ? [`[Nhận xét chung buổi học]: ${sessionTeacherNote!.trim()}`] : []),
+                    ...relevantReviews.map(
+                      (r) =>
+                        `[${r.reviewerName}${r.score !== undefined ? ` · Điểm ${r.score}` : ""}${r.status ? ` · ${r.status}` : ""}]: ${r.comment}`
+                    ),
+                  ]
+                    .filter(Boolean)
+                    .join("\n");
+
+                  return (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        padding: "12px 14px",
+                        borderRadius: 12,
+                        background:
+                          "linear-gradient(135deg, rgba(245, 158, 11, 0.1) 0%, rgba(18, 22, 32, 0.92) 70%)",
+                        border: "1px solid rgba(245, 158, 11, 0.4)",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          flexWrap: "wrap",
+                          marginBottom: 8,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            fontWeight: 700,
+                            fontSize: 12.5,
+                            color: "#fbbf24",
+                          }}
+                        >
+                          <MessageSquareText size={14} />
+                          Nhận xét của Giảng viên ({relevantReviews.length + (hasSessionNote ? 1 : 0)})
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-primary"
+                          disabled={solvingAi}
+                          onClick={() => handleAiFixFromTeacherReview(combinedFeedback, "GIẢNG VIÊN")}
+                          title="Gửi toàn bộ nhận xét giảng viên + code hiện tại cho AI tự sửa"
+                        >
+                          {solvingAi ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
+                          Gửi nhận xét GV cho AI sửa code
+                        </button>
+                      </div>
+
+                      {hasSessionNote && (
+                        <div
+                          className="sub-history-card"
+                          style={{ borderColor: "rgba(245, 158, 11, 0.3)", marginBottom: 6 }}
+                        >
+                          <div style={{ fontSize: 11, fontWeight: 700, color: "#fde68a", marginBottom: 3 }}>
+                            Nhận xét chung buổi học
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--text-primary)", whiteSpace: "pre-wrap" }}>
+                            {sessionTeacherNote}
+                          </div>
+                        </div>
+                      )}
+
+                      {relevantReviews.map((rev) => (
+                        <div
+                          key={rev.id}
+                          className="sub-history-card"
+                          style={{ borderColor: "rgba(245, 158, 11, 0.25)", marginBottom: 6 }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 6,
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <span style={{ fontWeight: 700, fontSize: 12, color: "#fde68a" }}>
+                              {rev.reviewerName}
+                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              {rev.score !== undefined && (
+                                <span className="badge badge-warning">Điểm: {rev.score}</span>
+                              )}
+                              {rev.status && <span className="badge">{rev.status}</span>}
+                              {rev.createdAt && (
+                                <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                  {formatDue(rev.createdAt)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {rev.comment && (
+                            <div
+                              style={{
+                                fontSize: 12,
+                                color: "var(--text-primary)",
+                                marginTop: 5,
+                                whiteSpace: "pre-wrap",
+                                lineHeight: 1.5,
+                              }}
+                            >
+                              {rev.comment}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {/* Past Submissions & AI Grader Feedback */}
                 {hwSubmissions.length > 0 && (

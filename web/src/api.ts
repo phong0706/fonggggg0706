@@ -5,15 +5,19 @@ import type {
   ConnectionConfig,
   CourseHomeworkSessionSummary,
   CourseMeta,
+  CourseResourceItem,
   CourseSyncConfig,
   DecodedJwtInfo,
   EndpointDescriptor,
   GithubFileInput,
   GithubRepoSummary,
   GithubUserInfo,
+  GlobalSearchLessonHit,
+  GlobalSearchSessionHit,
   HomeworkItem,
   HomeworkOrderOption,
   HomeworkSubmission,
+  HomeworkTeacherReview,
   NormalizedCourse,
   NormalizedLesson,
   NormalizedPractice,
@@ -1022,10 +1026,42 @@ export async function fetchSessionHomeworks(config: ConnectionConfig, sessionId:
     } | null;
     defaultDueAt?: string | null;
     submissions?: HomeworkSubmission[];
+    teacherReviews?: HomeworkTeacherReview[];
     orderOptions?: HomeworkOrderOption[];
     error?: string;
     traces?: ApiTraceEntry[];
   }>(`/api/lms/sessions/${encodeURIComponent(sessionId)}/homeworks`, {
+    headers: buildAuthHeaders(config),
+  });
+}
+
+export async function fetchCourseResources(config: ConnectionConfig, courseId: string) {
+  return fetchJson<{
+    ok: boolean;
+    courseId?: string;
+    classId?: string | null;
+    className?: string | null;
+    items?: CourseResourceItem[];
+    error?: string;
+    traces?: ApiTraceEntry[];
+  }>(`/api/lms/courses/${encodeURIComponent(courseId)}/resources`, {
+    headers: buildAuthHeaders(config),
+  });
+}
+
+export async function searchStudentContentApi(
+  config: ConnectionConfig,
+  query: string,
+  limit = 15
+) {
+  return fetchJson<{
+    ok: boolean;
+    query?: string;
+    sessions?: GlobalSearchSessionHit[];
+    lessons?: GlobalSearchLessonHit[];
+    error?: string;
+    traces?: ApiTraceEntry[];
+  }>(`/api/lms/search?q=${encodeURIComponent(query)}&limit=${limit}`, {
     headers: buildAuthHeaders(config),
   });
 }

@@ -2785,7 +2785,7 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
     return;
   }
 
-  const [hwCall, subsCall, orderOptCall] = await Promise.all([
+  const [hwCall, subsCall, orderOptCall, reviewsCall] = await Promise.all([
     traceCall(
       {
         label: `Homework Session ${sessionId.slice(-6)}`,
@@ -2810,9 +2810,17 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
       },
       () => client.getHomeworkOrderOptions(sessionId)
     ),
+    traceCall(
+      {
+        label: `Teacher Reviews ${sessionId.slice(-6)}`,
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.HOMEWORK_TEACHER_REVIEWS(sessionId),
+      },
+      () => client.getHomeworkTeacherReviews(sessionId)
+    ),
   ]);
 
-  const traces = [hwCall.trace, subsCall.trace, orderOptCall.trace];
+  const traces = [hwCall.trace, subsCall.trace, orderOptCall.trace, reviewsCall.trace];
   if (!hwCall.ok) {
     res.status(hwCall.status || 502).json({
       ok: false,
@@ -2848,6 +2856,57 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
       ? (orderOptCall.data as Record<string, unknown>)
       : null;
 
+  // Normalize teacher reviews from flexible API shapes
+  const rawReviewPayload = reviewsCall.ok ? reviewsCall.data : null;
+  const rawReviewList: unknown[] = Array.isArray(rawReviewPayload)
+    ? rawReviewPayload
+    : rawReviewPayload && typeof rawReviewPayload === "object"
+      ? Array.isArray((rawReviewPayload as Record<string, unknown>).items)
+        ? ((rawReviewPayload as Record<string, unknown>).items as unknown[])
+        : Array.isArray((rawReviewPayload as Record<string, unknown>).reviews)
+          ? ((rawReviewPayload as Record<string, unknown>).reviews as unknown[])
+          : Array.isArray((rawReviewPayload as Record<string, unknown>).data)
+            ? ((rawReviewPayload as Record<string, unknown>).data as unknown[])
+            : [rawReviewPayload]
+      : [];
+
+  const teacherReviews = rawReviewList
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .map((r, idx) => {
+      const teacherObj =
+        (r.teacher && typeof r.teacher === "object" ? (r.teacher as Record<string, unknown>) : null) ||
+        (r.reviewer && typeof r.reviewer === "object" ? (r.reviewer as Record<string, unknown>) : null);
+      const comment = String(
+        r.comment ?? r.teacherNote ?? r.note ?? r.feedback ?? r.review ?? r.content ?? r.message ?? ""
+      ).trim();
+      const reviewerName = String(
+        r.teacherName ??
+          r.reviewerName ??
+          teacherObj?.fullName ??
+          teacherObj?.name ??
+          "Giảng viên"
+      ).trim();
+      const rawScore = r.score ?? r.grade ?? r.point;
+      return {
+        id: String(r.id ?? r._id ?? `rev-${idx}`),
+        homeworkId: r.homeworkId ? String(r.homeworkId) : r.assignmentId ? String(r.assignmentId) : undefined,
+        homeworkTitle: typeof r.homeworkTitle === "string" ? r.homeworkTitle : typeof r.title === "string" ? r.title : undefined,
+        reviewerName,
+        comment,
+        score: typeof rawScore === "number" || typeof rawScore === "string" ? rawScore : undefined,
+        status: typeof r.status === "string" ? r.status : undefined,
+        createdAt:
+          typeof r.reviewedAt === "string"
+            ? r.reviewedAt
+            : typeof r.updatedAt === "string"
+              ? r.updatedAt
+              : typeof r.createdAt === "string"
+                ? r.createdAt
+                : undefined,
+      };
+    })
+    .filter((r) => Boolean(r.comment || r.score !== undefined || r.status));
+
   res.json({
     ok: true,
     sessionId,
@@ -2857,8 +2916,292 @@ app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Resp
     sessionResult: rawData.sessionResult ?? null,
     defaultDueAt: typeof rawData.defaultDueAt === "string" ? rawData.defaultDueAt : null,
     submissions,
+    teacherReviews,
     orderOptions: orderData && Array.isArray(orderData.items) ? orderData.items : [],
     traces,
+  });
+});
+
+// ----------------------------------------------------------------------------
+// Course Slides & Class Learning Resources
+// ----------------------------------------------------------------------------
+
+app.get("/api/lms/courses/:courseId/resources", async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId);
+  const client = createLmsClient(req, { delayMs: 40, maxRequests: 100 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const [slidesCall, classesCall] = await Promise.all([
+    traceCall(
+      {
+        label: `Session Slides ${courseId.slice(-6)}`,
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.COURSE_SESSION_SLIDES(courseId),
+      },
+      () => client.getCourseSessionSlides(courseId)
+    ),
+    traceCall(
+      {
+        label: "My Classes (Resources)",
+        method: "GET",
+        endpoint: "/v1/student/student-classes/my-classes",
+      },
+      () => client.getMyClasses()
+    ),
+  ]);
+
+  const traces = [slidesCall.trace, classesCall.trace];
+
+  // Find matching class for this course
+  let matchedClassId = "";
+  let matchedClassName = "";
+  if (classesCall.ok && Array.isArray(classesCall.data)) {
+    for (const rawCls of classesCall.data) {
+      if (!rawCls || typeof rawCls !== "object") continue;
+      const c = rawCls as Record<string, unknown>;
+      const cid = String(c.id ?? c._id ?? c.classId ?? "");
+      const cname = String(c.name ?? c.className ?? c.code ?? "");
+      const cList = Array.isArray(c.courses) ? c.courses : Array.isArray(c.subjects) ? c.subjects : [];
+      const hasMatch =
+        String(c.courseId ?? "") === courseId ||
+        cList.some((x) => {
+          if (typeof x === "string") return x === courseId;
+          if (x && typeof x === "object") {
+            const xo = x as Record<string, unknown>;
+            return String(xo.id ?? xo._id ?? xo.courseId ?? "") === courseId;
+          }
+          return false;
+        });
+      if (hasMatch && cid) {
+        matchedClassId = cid;
+        matchedClassName = cname;
+        break;
+      }
+    }
+  }
+
+  let rawResources: unknown[] = [];
+  if (matchedClassId) {
+    const resCall = await traceCall(
+      {
+        label: `Class Resources ${matchedClassId.slice(-6)}`,
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.CLASS_LEARNING_RESOURCES(matchedClassId),
+      },
+      () => client.getClassLearningResources(matchedClassId, { courseId })
+    );
+    traces.push(resCall.trace);
+    if (resCall.ok && Array.isArray(resCall.data)) {
+      rawResources = resCall.data;
+    }
+  }
+
+  type ResourceItem = {
+    id: string;
+    sessionId?: string;
+    sessionPosition?: number;
+    sessionName?: string;
+    title: string;
+    url: string;
+    fileType?: string;
+    source: "slide" | "resource";
+    description?: string;
+  };
+
+  const items: ResourceItem[] = [];
+  const seenUrls = new Set<string>();
+
+  const pushItem = (item: ResourceItem) => {
+    const url = item.url.trim();
+    if (!url || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    items.push({ ...item, url });
+  };
+
+  const rawSlides = slidesCall.ok && Array.isArray(slidesCall.data) ? slidesCall.data : [];
+  for (let i = 0; i < rawSlides.length; i++) {
+    const entry = rawSlides[i];
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const sessionId = obj.sessionId ? String(obj.sessionId) : obj.id ? String(obj.id) : undefined;
+    const sessionPos =
+      typeof obj.position === "number"
+        ? obj.position
+        : typeof obj.sessionPosition === "number"
+          ? obj.sessionPosition
+          : undefined;
+    const sessionName =
+      typeof obj.sessionName === "string"
+        ? obj.sessionName
+        : typeof obj.name === "string"
+          ? obj.name
+          : undefined;
+
+    // Direct slide url on entry
+    const directUrl = String(
+      obj.slideUrl ?? obj.fileUrl ?? obj.url ?? obj.link ?? obj.pdfUrl ?? obj.attachmentUrl ?? ""
+    ).trim();
+    if (directUrl) {
+      pushItem({
+        id: String(obj.id ?? obj._id ?? `slide-${i}`),
+        sessionId,
+        sessionPosition: sessionPos,
+        sessionName,
+        title: String(obj.title ?? obj.slideTitle ?? obj.fileName ?? sessionName ?? `Slide #${i + 1}`),
+        url: directUrl,
+        fileType: typeof obj.fileType === "string" ? obj.fileType : typeof obj.type === "string" ? obj.type : "SLIDE",
+        source: "slide",
+        description: typeof obj.description === "string" ? obj.description : undefined,
+      });
+    }
+
+    // Nested slides/attachments arrays
+    const nested = [
+      ...(Array.isArray(obj.slides) ? obj.slides : []),
+      ...(Array.isArray(obj.attachments) ? obj.attachments : []),
+      ...(Array.isArray(obj.files) ? obj.files : []),
+    ];
+    nested.forEach((sub, j) => {
+      if (typeof sub === "string" && sub.startsWith("http")) {
+        pushItem({
+          id: `slide-${i}-${j}`,
+          sessionId,
+          sessionPosition: sessionPos,
+          sessionName,
+          title: sessionName ? `${sessionName} — Slide ${j + 1}` : `Slide ${j + 1}`,
+          url: sub,
+          fileType: "SLIDE",
+          source: "slide",
+        });
+      } else if (sub && typeof sub === "object") {
+        const so = sub as Record<string, unknown>;
+        const u = String(so.url ?? so.fileUrl ?? so.slideUrl ?? so.link ?? "").trim();
+        if (u) {
+          pushItem({
+            id: String(so.id ?? so._id ?? `slide-${i}-${j}`),
+            sessionId,
+            sessionPosition: sessionPos,
+            sessionName,
+            title: String(so.title ?? so.name ?? so.fileName ?? (sessionName ? `${sessionName} — Slide ${j + 1}` : `Slide ${j + 1}`)),
+            url: u,
+            fileType: typeof so.fileType === "string" ? so.fileType : typeof so.type === "string" ? so.type : "SLIDE",
+            source: "slide",
+          });
+        }
+      }
+    });
+  }
+
+  for (let i = 0; i < rawResources.length; i++) {
+    const entry = rawResources[i];
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const url = String(
+      obj.url ?? obj.fileUrl ?? obj.resourceUrl ?? obj.link ?? obj.attachmentUrl ?? ""
+    ).trim();
+    if (!url) continue;
+    pushItem({
+      id: String(obj.id ?? obj._id ?? `res-${i}`),
+      sessionId: obj.sessionId ? String(obj.sessionId) : undefined,
+      sessionPosition: typeof obj.sessionPosition === "number" ? obj.sessionPosition : undefined,
+      sessionName: typeof obj.sessionName === "string" ? obj.sessionName : undefined,
+      title: String(obj.title ?? obj.name ?? obj.fileName ?? `Tài liệu #${i + 1}`),
+      url,
+      fileType: typeof obj.fileType === "string" ? obj.fileType : typeof obj.type === "string" ? obj.type : "RESOURCE",
+      source: "resource",
+      description: typeof obj.description === "string" ? obj.description : undefined,
+    });
+  }
+
+  res.json({
+    ok: true,
+    courseId,
+    classId: matchedClassId || null,
+    className: matchedClassName || null,
+    items,
+    traces,
+  });
+});
+
+// ----------------------------------------------------------------------------
+// Global Search (Ctrl+K) across sessions & lessons
+// ----------------------------------------------------------------------------
+
+app.get("/api/lms/search", async (req: Request, res: Response) => {
+  const q = String(req.query.q ?? "").trim();
+  const limit = Math.min(30, Math.max(1, Number(req.query.limit) || 15));
+  if (!q) {
+    res.json({ ok: true, query: "", sessions: [], lessons: [], traces: [] });
+    return;
+  }
+
+  const client = createLmsClient(req, { delayMs: 20, maxRequests: 20 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const searchCall = await traceCall(
+    {
+      label: `Search "${q.slice(0, 24)}"`,
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.SEARCH(q, limit),
+    },
+    () => client.searchStudentContent(q, limit)
+  );
+
+  if (!searchCall.ok) {
+    res.status(searchCall.status || 502).json({
+      ok: false,
+      error: searchCall.error || "Tìm kiếm thất bại.",
+      traces: [searchCall.trace],
+    });
+    return;
+  }
+
+  const sessions = (searchCall.data.sessions || [])
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .map((s) => {
+      const courseObj =
+        s.course && typeof s.course === "object" ? (s.course as Record<string, unknown>) : null;
+      return {
+        id: String(s.id ?? s._id ?? ""),
+        name: String(s.name ?? s.title ?? "Buổi học"),
+        position: typeof s.position === "number" ? s.position : undefined,
+        courseId: String(s.courseId ?? courseObj?.id ?? courseObj?._id ?? ""),
+        courseName: String(s.courseName ?? courseObj?.name ?? courseObj?.title ?? ""),
+      };
+    })
+    .filter((s) => Boolean(s.id));
+
+  const lessons = (searchCall.data.lessons || [])
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .map((l) => {
+      const sessionObj =
+        l.session && typeof l.session === "object" ? (l.session as Record<string, unknown>) : null;
+      const courseObj =
+        l.course && typeof l.course === "object" ? (l.course as Record<string, unknown>) : null;
+      return {
+        id: String(l.id ?? l._id ?? ""),
+        name: String(l.name ?? l.title ?? "Bài học"),
+        position: typeof l.position === "number" ? l.position : undefined,
+        sessionId: String(l.sessionId ?? sessionObj?.id ?? sessionObj?._id ?? ""),
+        sessionName: String(l.sessionName ?? sessionObj?.name ?? sessionObj?.title ?? ""),
+        courseId: String(l.courseId ?? sessionObj?.courseId ?? courseObj?.id ?? courseObj?._id ?? ""),
+        courseName: String(l.courseName ?? courseObj?.name ?? courseObj?.title ?? ""),
+      };
+    })
+    .filter((l) => Boolean(l.id));
+
+  res.json({
+    ok: true,
+    query: q,
+    sessions,
+    lessons,
+    traces: [searchCall.trace],
   });
 });
 

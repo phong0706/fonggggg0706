@@ -6,6 +6,7 @@ import {
   Home,
   Loader2,
   Radio,
+  Search,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import {
   fetchCourseDetail,
+  fetchCourseResources,
   fetchCourses,
   fetchSessionDetail,
   getHealth,
@@ -32,6 +34,7 @@ import {
   verifyToken,
 } from "./api";
 import { CourseSidebar } from "./components/CourseSidebar";
+import { GlobalSearchModal } from "./components/GlobalSearchModal";
 import { HomeworkWorkspace } from "./components/HomeworkWorkspace";
 import { LogDrawer } from "./components/LogDrawer";
 import { QuizModal } from "./components/QuizModal";
@@ -47,6 +50,7 @@ import type {
   ApiTraceEntry,
   ConnectionConfig,
   CourseMeta,
+  CourseResourceItem,
   CourseSyncConfig,
   CourseSyncRunState,
   GithubConfig,
@@ -194,6 +198,10 @@ export default function App() {
 
   const [courses, setCourses] = useState<NormalizedCourse[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [courseResources, setCourseResources] = useState<CourseResourceItem[]>([]);
+  const [loadingResources, setLoadingResources] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem("lms_sidebar_collapsed") === "1";
@@ -556,12 +564,45 @@ export default function App() {
     setActiveTab("home");
   }, []);
 
+  // Global Ctrl+K / Cmd+K shortcut for Global Search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setGlobalSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handleLoadCourseResources = useCallback(
+    async (courseId: string) => {
+      if (!config.accessToken.trim()) return;
+      setLoadingResources(true);
+      try {
+        const res = await fetchCourseResources(config, courseId);
+        appendTraces(res.traces);
+        if (res.ok) {
+          setCourseResources(res.items ?? []);
+        }
+      } catch {
+        // non-blocking
+      } finally {
+        setLoadingResources(false);
+      }
+    },
+    [appendTraces, config]
+  );
+
   const handleSelectCourse = useCallback(
     async (courseId: string): Promise<NormalizedSession[] | null> => {
       setSelectedCourseId(courseId);
       setActiveTab((prev) => (prev === "home" ? "unlock" : prev));
       setHomeworkSessionTarget(null);
+      setCourseResources([]);
       setLoadingCourseDetail(true);
+      void handleLoadCourseResources(courseId);
       try {
         const res = await fetchCourseDetail(config, courseId);
         appendTraces(res.traces);
@@ -1134,6 +1175,27 @@ export default function App() {
         <div className="topbar-status-group">
           <button
             type="button"
+            className="btn btn-xs"
+            onClick={() => setGlobalSearchOpen(true)}
+            title="Tìm nhanh khóa học, buổi học, bài học (Ctrl + K)"
+            style={{ gap: 6 }}
+          >
+            <Search size={12} />
+            <span>Tìm nhanh</span>
+            <kbd
+              style={{
+                fontSize: 9.5,
+                padding: "1px 4px",
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                opacity: 0.8,
+              }}
+            >
+              Ctrl+K
+            </kbd>
+          </button>
+          <button
+            type="button"
             className={`btn btn-xs ${fx8dEnabled ? "btn-8d-on" : ""}`}
             onClick={() => setFx8dEnabled((v) => !v)}
             title="Bật/tắt hiệu ứng chiều sâu 8D"
@@ -1239,6 +1301,13 @@ export default function App() {
               courseMeta={courseMeta}
               courseId={selectedCourseId}
               sessions={sessions}
+              courseResources={courseResources}
+              loadingResources={loadingResources}
+              onReloadResources={() =>
+                selectedCourseId && void handleLoadCourseResources(selectedCourseId)
+              }
+              focusSessionId={focusSessionId}
+              onClearFocusSession={() => setFocusSessionId(null)}
               loadingCourse={loadingCourseDetail}
               loadingSessionIds={loadingSessionIds}
               busyActionKey={busyActionKey}
@@ -1336,6 +1405,24 @@ export default function App() {
 
       {/* Slim Collapsible Footer Log (collapsed by default!) */}
       <LogDrawer logs={logs} onClearLogs={() => setLogs([])} />
+
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        config={config}
+        courses={courses}
+        onClose={() => setGlobalSearchOpen(false)}
+        onTraces={appendTraces}
+        onJumpToTarget={async ({ courseId: cid, sessionId: sid, lessonName }) => {
+          setActiveTab("unlock");
+          if (sid) setFocusSessionId(sid);
+          if (cid !== selectedCourseId) {
+            await handleSelectCourse(cid);
+          }
+          if (lessonName) {
+            showToast("info", `Đã mở tới bài: ${lessonName}`);
+          }
+        }}
+      />
 
       {quizModal && (
         <QuizModal
