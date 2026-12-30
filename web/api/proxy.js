@@ -541,11 +541,71 @@ const AI_POLICY_RE_LIST = [
 function isReadOnlyTestPath(p) {
   const base = String(p || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
   return (
-    /^test_.*\.py$/i.test(base) ||
-    /_test\.py$/i.test(base) ||
-    /^kiem_?tra.*\.py$/i.test(base) ||
-    /^check_.*\.py$/i.test(base)
+    /^test_[^/]+\.(?:py|js|ts|c|cpp|java)$/i.test(base) ||
+    /_test\.(?:py|js|ts|c|cpp|java)$/i.test(base) ||
+    /\.(?:test|spec)\.(?:js|ts|jsx|tsx)$/i.test(base) ||
+    /^kiem_?tra[^/]*\.(?:py|js|ts|c|cpp)$/i.test(base) ||
+    /^check_[^/]+\.(?:py|js|ts|c|cpp)$/i.test(base)
   );
+}
+
+/**
+ * Language-agnostic target file detector (Python, C/C++, JS/TS, HTML/CSS, SQL, Java, Shell).
+ * Works with ANY filename by checking test files, error logs, assignment prompt, starter files,
+ * plus 1-hop imports/includes (#include, import/from, require, src=, href=).
+ */
+function detectTargetCodeFiles(mergedInputMap, starterFiles, combinedTests, extraInstr, cleanedDesc) {
+  const allEditable = [];
+  for (const fPath of mergedInputMap.keys()) {
+    if (!isReadOnlyTestPath(fPath) && !/\.md$/i.test(fPath)) {
+      allEditable.push(fPath);
+    }
+  }
+  if (allEditable.length <= 1) return allEditable;
+
+  const starterSet = new Set(
+    (Array.isArray(starterFiles) ? starterFiles : [])
+      .map((f) => String(f?.path || "").toLowerCase())
+      .filter(Boolean)
+  );
+  const signalText = `${combinedTests}\n${extraInstr}\n${cleanedDesc}`;
+
+  const isMentionedIn = (fPath, text) => {
+    const base = fPath.replace(/\\/g, "/").split("/").pop() || fPath;
+    const stem = base.replace(/\.[^.]+$/, "");
+    const safeStem = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const safeBase = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return (
+      text.includes(base) ||
+      new RegExp(`\\b(?:import|from)\\s+${safeStem}\\b`).test(text) ||
+      new RegExp(`#include\\s*["<]${safeBase}[">]`).test(text) ||
+      new RegExp(`(?:require|from)\\s*\\(?\\s*["']\\.?\\/?${safeStem}(?:\\.[a-z]+)?["']`).test(text) ||
+      new RegExp(`(?:src|href)\\s*=\\s*["'][^"']*${safeBase}["']`, "i").test(text)
+    );
+  };
+
+  const matched = new Set();
+  for (const fPath of allEditable) {
+    if (starterSet.has(fPath.toLowerCase()) || isMentionedIn(fPath, signalText)) {
+      matched.add(fPath);
+    }
+  }
+
+  // 1-hop dependency closure (e.g., index.html -> style.css/app.js, main.c -> helper.h/helper.c)
+  if (matched.size > 0) {
+    const matchedCode = Array.from(matched)
+      .map((p) => mergedInputMap.get(p) || "")
+      .join("\n");
+    for (const fPath of allEditable) {
+      if (!matched.has(fPath) && isMentionedIn(fPath, matchedCode)) {
+        matched.add(fPath);
+      }
+    }
+    return Array.from(matched);
+  }
+
+  // Fallback: if no specific file matched any signal, keep ALL editable code files
+  return allEditable;
 }
 
 async function handleDirectSolveHomework(bodyBuffer, res) {
@@ -597,38 +657,59 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   const extraInstr = String(body.extraInstruction || "").trim();
   const isFixMode = /lỗi|fail|fix|sửa|nhận xét|chưa đạt|test/i.test(extraInstr);
 
+  const testContents = [];
+  for (const [fPath, content] of mergedInputMap.entries()) {
+    if (isReadOnlyTestPath(fPath)) testContents.push(content);
+  }
+  const combinedTests = testContents.join("\n");
+  const requiredTargetFiles = detectTargetCodeFiles(
+    mergedInputMap,
+    starterFiles,
+    combinedTests,
+    extraInstr,
+    cleanedDesc
+  );
+  const targetSet = new Set(requiredTargetFiles);
+
   const codeContextBlocks = [];
-  const editableFileNames = [];
   for (const [fPath, content] of mergedInputMap.entries()) {
     const isTest = isReadOnlyTestPath(fPath);
-    if (!isTest) editableFileNames.push(fPath);
-    // In fix mode, skip .md docs (README.md, PHAN_TICH.md) to slash prompt tokens & double AI speed!
     if (isFixMode && /\.md$/i.test(fPath)) continue;
+    // In fix mode, skip unrelated leftover files from other exercises when we know the exact target files!
+    if (isFixMode && !isTest && targetSet.size > 0 && !targetSet.has(fPath)) {
+      continue;
+    }
     const tag = isTest
       ? `${fPath} [READ-ONLY TEST FILE — NEVER EDIT OR OUTPUT THIS FILE! Study EVERY assertion & performance test inside!]`
-      : fPath;
+      : isFixMode
+        ? `${fPath} [REQUIRED TARGET FILE — MUST FIX & OUTPUT COMPLETE FILE]`
+        : fPath;
     codeContextBlocks.push(
-      `===EXISTING_FILE: ${tag}===\n${content.slice(0, isTest ? 10000 : 5000)}\n===END_EXISTING_FILE===`
+      `===EXISTING_FILE: ${tag}===\n${content.slice(0, isTest ? 12000 : 6000)}\n===END_EXISTING_FILE===`
     );
   }
 
+  const editableFileNames = requiredTargetFiles;
+
   const systemPrompt = [
-    "You are an expert senior software engineer solving & fixing programming assignments.",
+    "You are an expert senior software engineer solving & fixing programming assignments across ANY language (Python, C, C++, JS, TS, HTML, CSS, SQL, Java, Shell) to 100% PASS standard.",
     "STRICT OUTPUT FORMAT — use ONLY these markers for every file you create or update:",
     "===SUMMARY===",
-    "1-2 short Vietnamese sentences summarizing what was implemented/fixed.",
+    "1-2 short Vietnamese sentences summarizing ALL files fixed.",
     "===END_SUMMARY===",
-    "===FILE: exact_filename.py===",
+    "===FILE: exact/path/filename.ext===",
     "<complete runnable file content here — NO markdown ``` fences>",
     "===END_FILE===",
     "CRITICAL RULES:",
-    "1. NEVER modify or output any test file (kiem_tra.py, test_*.py, *_test.py).",
+    "1. NEVER modify or output any test file (test_*.*, *_test.*, *.test.*, *.spec.*, kiem_tra*.*).",
     editableFileNames.length > 0
-      ? `2. Use the EXACT existing filenames when updating code: ${editableFileNames.join(", ")}. Do NOT invent folder prefixes.`
+      ? isFixMode
+        ? `2. MANDATORY MULTI-FILE OUTPUT: You MUST output a COMPLETE ===FILE: ...=== block for EVERY ONE of these target files: ${editableFileNames.join(", ")}. DO NOT stop after only 1 file — fix ALL failing tests/errors across ALL of them!`
+        : `2. Use the EXACT existing filenames when updating code: ${editableFileNames.join(", ")}. Do NOT invent folder prefixes.`
       : "2. Output COMPLETE file contents (never leave TODO, pass, or NotImplementedError).",
-    "3. Match EXACT function names, signatures, output strings, Vietnamese accents, and performance complexity (e.g. use bisect_left/bisect_right O(log n) for 100,000+ item queries, pre-extract key list if needed!).",
+    "3. Match EXACT function/class/CSS/SQL names, signatures, output strings, Vietnamese accents, and performance complexity.",
     isFixMode
-      ? "4. FIX MODE: Carefully inspect EVERY failing test in the log AND the READ-ONLY test file assertions. Rewrite the broken functions completely so ALL tests PASS 100%."
+      ? "4. FIX MODE: Carefully inspect EVERY failing test/compiler/runtime error AND any READ-ONLY test file assertions. Rewrite EVERY broken section across ALL required target files so 100% of tests/checks PASS."
       : "4. Preserve working existing code and complete all missing parts cleanly.",
   ].join("\n");
 

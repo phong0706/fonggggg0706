@@ -1063,6 +1063,7 @@ export function HomeworkWorkspace({
             if (isPythonTestPath(sf.path)) protectedTestPaths.add(sf.path.toLowerCase());
           }
         }
+        const updatedPaths: string[] = [];
         for (const af of res.files) {
           if (!af.path) continue;
           const cleanAfPath = af.path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
@@ -1072,6 +1073,7 @@ export function HomeworkWorkspace({
             : existingByBasename.get(base) || cleanAfPath;
           if (!protectedTestPaths.has(targetPath.toLowerCase()) && !isPythonTestPath(targetPath)) {
             mergedMap.set(targetPath, { path: targetPath, content: af.content });
+            updatedPaths.push(targetPath);
           }
         }
         const mergedList = Array.from(mergedMap.values());
@@ -1089,10 +1091,18 @@ export function HomeworkWorkspace({
             setDiffRequestKey((k) => k + 1);
             setLeftTab("review");
           } else {
-            setActiveFileIdx(0);
+            const firstUpdatedIdx =
+              updatedPaths.length > 0
+                ? mergedList.findIndex((f) => f.path === updatedPaths[0])
+                : -1;
+            setActiveFileIdx(firstUpdatedIdx >= 0 ? firstUpdatedIdx : 0);
           }
         } else {
-          setActiveFileIdx(0);
+          const firstUpdatedIdx =
+            updatedPaths.length > 0
+              ? mergedList.findIndex((f) => f.path === updatedPaths[0])
+              : -1;
+          setActiveFileIdx(firstUpdatedIdx >= 0 ? firstUpdatedIdx : 0);
         }
 
         setFiles(mergedList);
@@ -1101,8 +1111,7 @@ export function HomeworkWorkspace({
         }
         if (res.commitMessage && !commitEditedRef.current) setCommitMessage(res.commitMessage);
         setAiSummary(
-          `AI (${res.usedModel}, ${((res.durationMs ?? 0) / 1000).toFixed(1)}s) đã sinh/cập nhật ${res.files.length} tệp (tổng ${mergedList.length} tệp${existingRepoFiles.length > 0 ? `, đã đọc ${existingRepoFiles.length} tệp cũ trong repo` : ""
-          }) · Đã gạch bỏ ${res.removedPolicyLines?.length ?? 0} dòng quy định AI. ${res.summary ?? ""}`
+          `AI (${res.usedModel}, ${((res.durationMs ?? 0) / 1000).toFixed(1)}s) đã cập nhật ${updatedPaths.length} tệp${updatedPaths.length > 0 ? ` (${updatedPaths.join(", ")})` : ""} · tổng ${mergedList.length} tệp. ${res.summary ?? ""}`
         );
         if (hasPythonTestFile(mergedList)) {
           onToast("success", `AI đã giải xong ${res.files.length} tệp! Đang chạy file test có sẵn...`);
@@ -1237,20 +1246,35 @@ export function HomeworkWorkspace({
     const failedList = (pyTestResult.testRuns ?? [])
       .flatMap((r) => r.failedItems.map((it) => `[${r.file}] ${it}`))
       .join("\n");
-    const editablePaths = files
-      .filter((f) => !isPythonTestPath(f.path))
+    const testContents = files
+      .filter((f) => isPythonTestPath(f.path))
+      .map((f) => f.content)
+      .join("\n");
+    const editableCodeFiles = files
+      .filter((f) => !isPythonTestPath(f.path) && !/\.md$/i.test(f.path))
       .map((f) => f.path);
+    const referencedFiles = testContents
+      ? editableCodeFiles.filter((p) => {
+          const base = p.replace(/\\/g, "/").split("/").pop() || p;
+          const stem = base.replace(/\.[^.]+$/, "");
+          const safeStem = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          return (
+            testContents.includes(base) ||
+            new RegExp(`\\b(?:import|from)\\s+${safeStem}\\b`).test(testContents)
+          );
+        })
+      : [];
+    const targetPaths = referencedFiles.length > 0 ? referencedFiles : editableCodeFiles;
     const fullLog = `${pyTestResult.stdout || ""}\n${pyTestResult.stderr || ""}`.trim();
-    // Keep the TAIL of stdout/stderr so actual Tracebacks & AssertionErrors are never truncated!
     const tailLog = fullLog.length > 3200 ? `...\n${fullLog.slice(-3200)}` : fullLog;
     const fixPrompt = [
       "CHẾ ĐỘ SỬA LỖI TEST TỰ ĐỘNG (TUYỆT ĐỐI KHÔNG sửa file test!):",
-      editablePaths.length > 0
-        ? `CHỈ được xuất và sửa đúng các tên tệp hiện có sau (giữ nguyên chính xác đường dẫn): ${editablePaths.join(", ")}`
+      targetPaths.length > 0
+        ? `BẮT BUỘC xuất ĐẦY ĐỦ ===FILE: ...=== cho TẤT CẢ các file bài làm sau (KHÔNG dừng ở 1 file): ${targetPaths.join(", ")}`
         : "",
       failedList ? `CÁC TEST CASE ĐANG BỊ LỖI CẦN SỬA ĐỂ PASS 100%:\n${failedList}` : "",
       `LOG CHẠY TEST THỰC TẾ (stdout/stderr):\n${tailLog}`,
-      "YÊU CẦU: Đọc kỹ từng hàm kiểm tra trong file test chỉ đọc (kiem_tra.py / test_*.py), sửa triệt để cả thuật toán (độ phức tạp O(log n) nếu test giới hạn thời gian) lẫn định dạng in ra từng ký tự.",
+      "YÊU CẦU: Đọc kỹ từng hàm kiểm tra trong file test chỉ đọc (kiem_tra.py / test_*.py), sửa triệt để cả thuật toán (độ phức tạp O(log n) nếu test giới hạn thời gian) lẫn định dạng in ra từng ký tự trên TẤT CẢ các file cần sửa.",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -1265,18 +1289,28 @@ export function HomeworkWorkspace({
     stdout: string;
     stderr: string;
   }) => {
-    const editablePaths = files
-      .filter((f) => !isPythonTestPath(f.path))
+    const editableCodeFiles = files
+      .filter((f) => !isPythonTestPath(f.path) && !/\.md$/i.test(f.path))
       .map((f) => f.path);
     const fullLog = `${info.stdout || ""}\n${info.stderr || ""}`.trim();
     const tailLog = fullLog.length > 3200 ? `...\n${fullLog.slice(-3200)}` : fullLog;
+    // Include entryFile + any file mentioned in error log or linked by entryFile
+    const entryContent = files.find((f) => f.path === info.entryFile)?.content || "";
+    const signal = `${info.entryFile}\n${tailLog}\n${entryContent}`;
+    const matchedPaths = editableCodeFiles.filter((p) => {
+      if (p === info.entryFile) return true;
+      const base = p.replace(/\\/g, "/").split("/").pop() || p;
+      const stem = base.replace(/\.[^.]+$/, "");
+      return signal.includes(base) || (stem.length >= 2 && signal.includes(stem));
+    });
+    const targetPaths = matchedPaths.length > 0 ? matchedPaths : editableCodeFiles;
     const fixPrompt = [
       `CHẾ ĐỘ SỬA LỖI CHẠY CODE (${info.runner} · ${info.entryFile} · exit ${info.exitCode}):`,
-      editablePaths.length > 0
-        ? `CHỈ được xuất và sửa đúng các tên tệp hiện có sau: ${editablePaths.join(", ")}`
+      targetPaths.length > 0
+        ? `BẮT BUỘC xuất ĐẦY ĐỦ ===FILE: ...=== cho TẤT CẢ các tệp liên quan sau (KHÔNG dừng ở 1 file): ${targetPaths.join(", ")}`
         : "",
       `LOG LỖI BIÊN DỊCH / RUNTIME:\n${tailLog}`,
-      "YÊU CẦU: Sửa triệt để lỗi biên dịch / lỗi runtime trên và đảm bảo code chạy sạch không lỗi.",
+      "YÊU CẦU: Sửa triệt để lỗi biên dịch / lỗi runtime trên tất cả các tệp liên quan và đảm bảo code chạy sạch không lỗi.",
     ]
       .filter(Boolean)
       .join("\n\n");
