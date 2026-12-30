@@ -1,0 +1,896 @@
+import { useState } from "react";
+import {
+  ArrowRight,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  FileCode2,
+  FileText,
+  HelpCircle,
+  Layers,
+  Loader2,
+  Lock,
+  Play,
+  Radio,
+  RefreshCw,
+  Rocket,
+  ShieldAlert,
+  Square,
+  Trophy,
+  Unlock,
+  Video,
+  Zap,
+} from "lucide-react";
+import { Mascot3D } from "./Mascot3D";
+import type {
+  CourseMeta,
+  CourseSyncConfig,
+  CourseSyncRunState,
+  MultiCourseProgressItem,
+  NormalizedCourse,
+  NormalizedLesson,
+  NormalizedSession,
+  StudentProfile,
+  UnlockRunState,
+} from "../types";
+
+interface SessionWorkspaceProps {
+  forceHome?: boolean;
+  profile?: StudentProfile | null;
+  courses?: NormalizedCourse[];
+  onSelectCourse?: (courseId: string) => void;
+  onQuickStartAllActive?: () => void;
+  onOpenClassQuizTab?: () => void;
+  onOpenHomeworkTab?: () => void;
+  course: NormalizedCourse | null;
+  courseMeta: CourseMeta | null;
+  courseId: string | null;
+  sessions: NormalizedSession[];
+  loadingCourse: boolean;
+  loadingSessionIds: Record<string, boolean>;
+  busyActionKey: string | null;
+  syncConfig: CourseSyncConfig;
+  courseSyncRun: CourseSyncRunState;
+  multiSyncRunning: boolean;
+  multiSyncItems: MultiCourseProgressItem[];
+  selectedMultiCourseIds: Set<string>;
+  isAiReady: boolean;
+  onChangeSyncConfig: (next: CourseSyncConfig) => void;
+  onStartCourseSync: () => void;
+  onAbortCourseSync: () => void;
+  onStartMultiSync: () => void;
+  onAbortMultiSync: () => void;
+  onSyncAllFlashcards: () => void;
+  syncingFlashcards: boolean;
+  unlockRun: UnlockRunState;
+  onReloadCourse: () => void;
+  onLoadSessionDetail: (sessionId: string) => void;
+  onUnlockSession: (session: NormalizedSession) => void;
+  onAbortUnlock: () => void;
+  onFlashcardAction: (session: NormalizedSession) => void;
+  onSilentAiQuiz: (lesson: NormalizedLesson, sessionId: string) => void;
+  onOpenQuizModal: (lesson: NormalizedLesson, sessionId: string) => void;
+  onOpenSessionHomework: (sessionId: string) => void;
+  onOpenSettings: () => void;
+}
+
+function formatQuizLockTime(lockedUntil?: string): string | null {
+  if (!lockedUntil) return null;
+  const ts = Date.parse(lockedUntil);
+  if (!Number.isFinite(ts) || ts <= Date.now()) return null;
+  return new Date(ts).toLocaleTimeString("vi-VN", { hour12: false });
+}
+
+function formatDuration(sec?: number): string | null {
+  if (!sec || sec <= 0) return null;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  if (mins === 0) return `${rem}s`;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+export function SessionWorkspace({
+  forceHome = false,
+  profile,
+  courses = [],
+  onSelectCourse,
+  onQuickStartAllActive,
+  onOpenClassQuizTab,
+  onOpenHomeworkTab,
+  course,
+  courseMeta,
+  courseId,
+  sessions,
+  loadingCourse,
+  loadingSessionIds,
+  busyActionKey,
+  syncConfig,
+  courseSyncRun,
+  multiSyncRunning,
+  multiSyncItems,
+  selectedMultiCourseIds,
+  isAiReady,
+  onChangeSyncConfig,
+  onStartCourseSync,
+  onAbortCourseSync,
+  onStartMultiSync,
+  onAbortMultiSync,
+  onSyncAllFlashcards,
+  syncingFlashcards,
+  unlockRun,
+  onReloadCourse,
+  onLoadSessionDetail,
+  onUnlockSession,
+  onAbortUnlock,
+  onFlashcardAction,
+  onSilentAiQuiz,
+  onOpenQuizModal,
+  onOpenSessionHomework,
+  onOpenSettings,
+}: SessionWorkspaceProps) {
+  const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({});
+  const [sessionFilter, setSessionFilter] = useState<"all" | "pending" | "done">("all");
+
+  const toggleExpand = (session: NormalizedSession) => {
+    const nextOpen = !expandedSessions[session.id];
+    setExpandedSessions((prev) => ({ ...prev, [session.id]: nextOpen }));
+    if (nextOpen && session.lessons.length === 0 && !loadingSessionIds[session.id]) {
+      onLoadSessionDetail(session.id);
+    }
+  };
+
+  const totalSessions = sessions.length;
+  const completedSessions = sessions.filter((s) => s.completed).length;
+  const lockedSessions = sessions.filter((s) => s.locked).length;
+  const isSequential =
+    courseMeta?.accessMode?.toUpperCase() === "SEQUENTIAL" ||
+    (lockedSessions > 0 && courseMeta?.openLearning !== true);
+
+  const currentActiveSession = sessions.find((s) => !s.locked && !s.completed) ?? null;
+  const anyRunning =
+    unlockRun.running || courseSyncRun.running || syncingFlashcards || multiSyncRunning;
+
+  const unlockedFlashcardCount = sessions.filter(
+    (s) => !s.locked && Boolean(s.flashcardDeckId)
+  ).length;
+
+  const visibleSessions = sessions.filter((s) => {
+    if (sessionFilter === "pending") return !s.completed;
+    if (sessionFilter === "done") return s.completed;
+    return true;
+  });
+
+  const overallPct =
+    totalSessions > 0 ? Math.round((completedSessions / totalSessions) * 100) : 0;
+
+  return (
+    <div className="clean-workspace">
+      {/* Multi-Course Parallel Progress Banner (when running 2+ courses simultaneously) */}
+      {(multiSyncRunning || multiSyncItems.length > 0) && (
+        <section className="hero-card" style={{ borderColor: "var(--purple)" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700 }}>
+              {multiSyncRunning ? (
+                <Loader2 size={15} className="spin" style={{ color: "var(--purple)" }} />
+              ) : (
+                <CheckCircle2 size={15} style={{ color: "var(--success)" }} />
+              )}
+              <span>Unlock Song Song Nhiều Khóa ({multiSyncItems.length} khóa)</span>
+            </div>
+            {multiSyncRunning && (
+              <button type="button" className="btn btn-xs btn-danger" onClick={onAbortMultiSync}>
+                <Square size={11} /> Dừng tất cả
+              </button>
+            )}
+          </div>
+          <div className="multi-sync-grid">
+            {multiSyncItems.map((item) => (
+              <div key={item.courseId} className="multi-sync-item">
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {item.courseName}
+                  </span>
+                  <span
+                    className={`badge ${
+                      item.done
+                        ? item.hasWarning
+                          ? "badge-warning"
+                          : "badge-success"
+                        : "badge-accent"
+                    }`}
+                  >
+                    {item.completedSessions}/{item.totalSessions} (+{item.sessionsCompletedNow})
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: item.waitingMessage || item.hasWarning
+                      ? "var(--warning)"
+                      : "var(--text-secondary)",
+                    marginTop: 4,
+                  }}
+                >
+                  {item.waitingMessage || item.status}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Course Header & 1-Click Turbo Unlock Bar */}
+      {courseId && !forceHome && (
+        <section className="hero-card">
+          <div className="hero-top">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+                  {course?.name || `Course ${courseId}`}
+                </h2>
+                {totalSessions > 0 && (
+                  <span className="badge badge-success">
+                    {completedSessions}/{totalSessions} buổi ({overallPct}%)
+                  </span>
+                )}
+                {lockedSessions > 0 && (
+                  <span className="badge">
+                    <Lock size={10} /> {lockedSessions} đang khóa
+                  </span>
+                )}
+              </div>
+
+              {totalSessions > 0 && (
+                <div className="progress-track" style={{ marginTop: 8, height: 6 }}>
+                  <div className="progress-fill" style={{ width: `${overallPct}%` }} />
+                </div>
+              )}
+            </div>
+
+            <div className="btn-group">
+              {selectedMultiCourseIds.size >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{
+                    borderColor: "rgba(167, 139, 250, 0.5)",
+                    background: "rgba(167, 139, 250, 0.14)",
+                    color: "var(--purple)",
+                    fontWeight: 600,
+                  }}
+                  disabled={anyRunning}
+                  onClick={onStartMultiSync}
+                  title="Chạy song song các khóa đã tick ở cột trái để chồng thời gian chờ video lên nhau (nhanh gấp 2-3x)"
+                >
+                  <Zap size={13} />
+                  Unlock song song ({selectedMultiCourseIds.size} khóa)
+                </button>
+              )}
+
+              {courseSyncRun.running ? (
+                <button type="button" className="btn btn-danger" onClick={onAbortCourseSync}>
+                  <Square size={13} /> Dừng UNLOCK
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={anyRunning || sessions.length === 0}
+                  onClick={onStartCourseSync}
+                >
+                  <Zap size={14} />
+                  UNLOCK TẤT CẢ
+                </button>
+              )}
+
+              {unlockedFlashcardCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-success"
+                  disabled={anyRunning}
+                  onClick={onSyncAllFlashcards}
+                  title="Unlock nhanh toàn bộ bộ Flashcard các buổi đã mở"
+                >
+                  {syncingFlashcards ? <Loader2 size={13} className="spin" /> : <Layers size={13} />}
+                  Flashcard ({unlockedFlashcardCount})
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onReloadCourse}
+                disabled={loadingCourse}
+                title="Tải lại tiến độ mới nhất từ LMS"
+              >
+                {loadingCourse ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+              </button>
+            </div>
+          </div>
+
+          {/* Slim Control Row */}
+          <div className="hero-controls">
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-secondary)" }}>
+                <span>Số buổi/lượt:</span>
+                <select
+                  className="select"
+                  style={{ width: 125, padding: "4px 8px", fontSize: 12 }}
+                  value={syncConfig.maxSessions}
+                  onChange={(e) =>
+                    onChangeSyncConfig({ ...syncConfig, maxSessions: Number(e.target.value) || 0 })
+                  }
+                >
+                  <option value={0}>Tất cả còn lại</option>
+                  <option value={1}>1 buổi</option>
+                  <option value={3}>3 buổi</option>
+                  <option value={5}>5 buổi</option>
+                  <option value={10}>10 buổi</option>
+                </select>
+              </label>
+
+              <label className="check-pill">
+                <input
+                  type="checkbox"
+                  checked={syncConfig.waitForVideoDone}
+                  onChange={() =>
+                    onChangeSyncConfig({
+                      ...syncConfig,
+                      waitForVideoDone: !syncConfig.waitForVideoDone,
+                    })
+                  }
+                />
+                Chờ chốt video (ngưỡng 3×)
+              </label>
+
+              {!isAiReady && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  style={{ color: "var(--warning)" }}
+                  onClick={onOpenSettings}
+                >
+                  ⚠ Chưa có AI Key — bấm để nhập
+                </button>
+              )}
+            </div>
+
+            <div className="btn-group">
+              <button
+                type="button"
+                className={`btn btn-xs ${sessionFilter === "all" ? "btn-primary" : ""}`}
+                onClick={() => setSessionFilter("all")}
+              >
+                Tất cả ({totalSessions})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-xs ${sessionFilter === "pending" ? "btn-primary" : ""}`}
+                onClick={() => setSessionFilter("pending")}
+              >
+                Chưa xong ({totalSessions - completedSessions})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-xs ${sessionFilter === "done" ? "btn-success" : ""}`}
+                onClick={() => setSessionFilter("done")}
+              >
+                Xong ({completedSessions})
+              </button>
+            </div>
+          </div>
+
+          {/* Live Run Progress (Course Sync or Single Session) */}
+          {(courseSyncRun.running || courseSyncRun.done) && courseSyncRun.courseId === courseId && (
+            <div className="run-status-banner">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+                  {courseSyncRun.running ? (
+                    <Loader2 size={14} className="spin" style={{ color: "var(--accent)" }} />
+                  ) : (
+                    <CheckCircle2 size={14} style={{ color: "var(--success)" }} />
+                  )}
+                  <span>{courseSyncRun.currentSessionLabel || "Đang xử lý..."}</span>
+                </div>
+                <div className="btn-group">
+                  <span className="badge badge-success">+{courseSyncRun.sessionsCompletedNow} buổi</span>
+                  <span className="badge">OK: {courseSyncRun.succeeded}</span>
+                  {courseSyncRun.failed > 0 && (
+                    <span className="badge badge-danger">Lỗi: {courseSyncRun.failed}</span>
+                  )}
+                  {courseSyncRun.durationMs !== undefined && (
+                    <span className="badge">{(courseSyncRun.durationMs / 1000).toFixed(1)}s</span>
+                  )}
+                </div>
+              </div>
+              <div style={{ fontSize: 12, color: courseSyncRun.waitingMessage ? "var(--warning)" : "var(--text-secondary)" }}>
+                {courseSyncRun.waitingMessage ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <Clock size={12} /> {courseSyncRun.waitingMessage}
+                  </span>
+                ) : (
+                  courseSyncRun.currentStepLabel
+                )}
+              </div>
+            </div>
+          )}
+
+          {(unlockRun.running || unlockRun.done) && unlockRun.sessionId && (
+            <div className="run-status-banner">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+                  {unlockRun.running ? (
+                    <Loader2 size={14} className="spin" style={{ color: "var(--accent)" }} />
+                  ) : (
+                    <CheckCircle2 size={14} style={{ color: "var(--success)" }} />
+                  )}
+                  <span>{unlockRun.sessionName}</span>
+                </div>
+                <div className="btn-group">
+                  <span className="badge badge-success">OK: {unlockRun.succeeded}</span>
+                  {unlockRun.failed > 0 && <span className="badge badge-danger">Lỗi: {unlockRun.failed}</span>}
+                  {unlockRun.durationMs !== undefined && (
+                    <span className="badge">{(unlockRun.durationMs / 1000).toFixed(1)}s</span>
+                  )}
+                  {unlockRun.running && (
+                    <button type="button" className="btn btn-xs btn-danger" onClick={onAbortUnlock}>
+                      <Square size={10} /> Dừng
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{unlockRun.currentLabel}</div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Sessions List */}
+      <div className="sessions-scroll">
+        {forceHome ? (
+          (() => {
+            const isCompleted = (c: NormalizedCourse) =>
+              c.status === "completed" ||
+              (c.progressPercent !== undefined && c.progressPercent >= 100) ||
+              (c.totalSessions !== undefined &&
+                c.totalSessions > 0 &&
+                (c.completedSessions ?? 0) >= c.totalSessions);
+            const isInProg = (c: NormalizedCourse) =>
+              !isCompleted(c) &&
+              ((c.completedSessions ?? 0) > 0 ||
+                (c.progressPercent !== undefined && c.progressPercent > 0) ||
+                c.status === "in_progress");
+
+            const activeCourses = courses
+              .filter(isInProg)
+              .sort((a, b) => (b.completedSessions ?? 0) - (a.completedSessions ?? 0));
+            const completedCount = courses.filter(isCompleted).length;
+            const totalDoneSessions = courses.reduce((s, c) => s + (c.completedSessions ?? 0), 0);
+            const totalAllSessions = courses.reduce((s, c) => s + (c.totalSessions ?? 0), 0);
+            const candyThemes = ["candy-sky", "candy-violet", "candy-coral", "candy-mint"];
+
+            return (
+              <div className="bento-home">
+                {/* 3D Hero Cartoon Banner */}
+                <section className="bento-hero-3d">
+                  <div className="bento-hero-text">
+                    <div className="bento-hero-pill">
+                      <Zap size={12} /> HỌC ĐÉO HỌC LẠI CHEAT · ✦ Fong0706
+                    </div>
+                    <h1 className="bento-hero-title">
+                      {profile ? `Chào ${profile.fullName}!` : "Rikkei LMS 3D Studio"}
+                    </h1>
+                    <p className="bento-hero-sub">
+                      Chọn nhanh môn học bên dưới, chạy <b>Unlock song song nhiều khóa</b> để đẩy tối đa tốc độ, hoặc mở <b>VS Code Mini</b> để AI viết tiếp bài tập & chạy test thật.
+                    </p>
+                    <div className="btn-group" style={{ marginTop: 4 }}>
+                      {activeCourses.length >= 2 && onQuickStartAllActive && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={onQuickStartAllActive}
+                          disabled={anyRunning}
+                        >
+                          <Rocket size={15} />
+                          Unlock song song {activeCourses.length} môn đang học
+                        </button>
+                      )}
+                      {onOpenClassQuizTab && (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{
+                            borderColor: "rgba(249, 115, 22, 0.55)",
+                            background: "rgba(249, 115, 22, 0.14)",
+                            color: "#fb923c",
+                            fontWeight: 700,
+                          }}
+                          onClick={onOpenClassQuizTab}
+                        >
+                          <Radio size={15} />
+                          Quiz Đầu/Cuối Giờ
+                        </button>
+                      )}
+                      {onOpenHomeworkTab && (
+                        <button
+                          type="button"
+                          className="btn btn-success"
+                          onClick={onOpenHomeworkTab}
+                        >
+                          <FileCode2 size={15} />
+                          Mở Bài Tập & VS Code Mini
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="bento-hero-mascot">
+                    <Mascot3D size={156} />
+                  </div>
+                </section>
+
+                {/* Tactical Mecha Disclaimer Banner */}
+                <section className="home-disclaimer-banner" role="note" aria-label="Cảnh báo mục đích sử dụng">
+                  <div className="home-disclaimer-stripe" aria-hidden="true" />
+                  <div className="home-disclaimer-icon-wrap" aria-hidden="true">
+                    <ShieldAlert size={20} />
+                  </div>
+                  <div className="home-disclaimer-body">
+                    <div className="home-disclaimer-kicker">
+                      <span className="home-disclaimer-dot" />
+                      CẢNH BÁO · TUYÊN BỐ MIỄN TRỪ TRÁCH NHIỆM
+                    </div>
+                    <p className="home-disclaimer-text">
+                      Mục đích sử dụng để nghiên cứu học tập, mọi vi phạm về điều khoản tự chịu trách nghiệm.
+                    </p>
+                  </div>
+                  <span className="home-disclaimer-tag mono">RESEARCH ONLY</span>
+                </section>
+
+                {/* 3 Chunky Colorful 3D Clay KPI Blocks */}
+                <section className="bento-kpi-grid">
+                  <div className="kpi-clay kpi-sky">
+                    <div className="kpi-clay-icon">
+                      <Rocket size={20} />
+                    </div>
+                    <div>
+                      <div className="kpi-clay-num">{activeCourses.length}</div>
+                      <div className="kpi-clay-label">Môn đang học</div>
+                    </div>
+                  </div>
+                  <div className="kpi-clay kpi-mint">
+                    <div className="kpi-clay-icon">
+                      <Trophy size={20} />
+                    </div>
+                    <div>
+                      <div className="kpi-clay-num">{completedCount}</div>
+                      <div className="kpi-clay-label">Môn đã hoàn thành</div>
+                    </div>
+                  </div>
+                  <div className="kpi-clay kpi-coral">
+                    <div className="kpi-clay-icon">
+                      <Zap size={20} />
+                    </div>
+                    <div>
+                      <div className="kpi-clay-num">
+                        {totalDoneSessions}
+                        <span style={{ fontSize: 14, opacity: 0.75 }}>/{totalAllSessions || courses.length}</span>
+                      </div>
+                      <div className="kpi-clay-label">Tổng buổi đã mở khóa</div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Colorful 3D Course Cards Grid */}
+                {activeCourses.length > 0 && (
+                  <section>
+                    <div className="bento-section-title">Tiếp tục chiến ngay ({activeCourses.length})</div>
+                    <div className="bento-course-grid">
+                      {activeCourses.map((c, idx) => {
+                        const pct =
+                          c.progressPercent ??
+                          (c.totalSessions && c.totalSessions > 0
+                            ? Math.round(((c.completedSessions ?? 0) / c.totalSessions) * 100)
+                            : 0);
+                        return (
+                          <div
+                            key={c.id}
+                            className={`bento-course-card ${candyThemes[idx % candyThemes.length]}`}
+                            onClick={() => onSelectCourse?.(c.id)}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                              <span className="bento-course-code mono">{c.code || "LMS"}</span>
+                              <span className="bento-course-pct">{pct}%</span>
+                            </div>
+                            <div className="bento-course-name">{c.name}</div>
+                            <div className="progress-track" style={{ marginTop: "auto" }}>
+                              <div className="progress-fill" style={{ width: `${pct}%` }} />
+                            </div>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+                              <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 700 }}>
+                                {c.completedSessions ?? 0}/{c.totalSessions ?? "?"} buổi
+                              </span>
+                              <span className="bento-go-pill">
+                                Vào học <ArrowRight size={12} />
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+              </div>
+            );
+          })()
+        ) : loadingCourse ? (
+          <div className="empty-state">
+            <Loader2 size={26} className="spin" style={{ color: "var(--accent)" }} />
+            <div>Đang tải tiến độ khóa học...</div>
+          </div>
+        ) : !courseId ? (
+          <div className="empty-state" style={{ gap: 14, padding: "48px 24px" }}>
+            <div
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 14,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: "rgba(249, 115, 22, 0.14)",
+                border: "1px solid rgba(249, 115, 22, 0.35)",
+                color: "var(--accent)",
+              }}
+            >
+              <Zap size={24} />
+            </div>
+            <div style={{ fontSize: 17, fontWeight: 700, color: "var(--text-primary)" }}>
+              Chưa chọn khóa học để Unlock Tiến Độ
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", maxWidth: 460, lineHeight: 1.55 }}>
+              Hãy chọn một môn học ở cột bên trái để xem danh sách buổi học & chạy Turbo Unlock,
+              hoặc tick từ 2 môn trở lên để chạy <b>Unlock song song</b>.
+            </div>
+            <div className="btn-group" style={{ marginTop: 4 }}>
+              {selectedMultiCourseIds.size >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={anyRunning}
+                  onClick={onStartMultiSync}
+                >
+                  <Rocket size={15} />
+                  Unlock song song {selectedMultiCourseIds.size} môn đã tick
+                </button>
+              )}
+              {selectedMultiCourseIds.size < 2 && onQuickStartAllActive && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={anyRunning}
+                  onClick={onQuickStartAllActive}
+                >
+                  <Rocket size={15} />
+                  Chọn nhanh các môn đang học
+                </button>
+              )}
+            </div>
+          </div>
+        ) : visibleSessions.length === 0 ? (
+          <div className="empty-state">
+            <div>Không có buổi học nào thuộc mục lọc này.</div>
+          </div>
+        ) : (
+          visibleSessions.map((session) => {
+            const isExpanded = Boolean(expandedSessions[session.id]);
+            const isLoadingSession = Boolean(loadingSessionIds[session.id]);
+            const isThisRunning = unlockRun.running && unlockRun.sessionId === session.id;
+            const pct =
+              session.progressPercent !== undefined
+                ? Math.max(0, Math.min(100, Math.round(session.progressPercent)))
+                : session.totalLessons > 0
+                  ? Math.round((session.completedLessons / session.totalLessons) * 100)
+                  : session.completed
+                    ? 100
+                    : 0;
+
+            return (
+              <div
+                key={session.id}
+                className={`session-card ${session.locked ? "locked" : ""} ${
+                  session.completed ? "completed" : ""
+                }`}
+              >
+                <div className="session-header" onClick={() => toggleExpand(session)}>
+                  <div className="session-title-area">
+                    {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                    <span className="session-pos">S{session.position}</span>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="session-name" title={session.name}>
+                        {session.name}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {session.completedLessons}/{session.totalLessons} bài · {pct}%
+                        </span>
+                        {session.flashcardDeckId && (
+                          <span className="badge badge-purple">
+                            Flashcard {session.flashcardKnownCount !== undefined
+                              ? `${session.flashcardKnownCount}/${session.flashcardCardCount ?? "?"}`
+                              : `${session.flashcardCardCount ?? "?"} thẻ`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="btn-group" onClick={(e) => e.stopPropagation()}>
+                    {session.completed ? (
+                      <span className="badge badge-success">
+                        <CheckCircle2 size={11} /> Xong
+                      </span>
+                    ) : session.locked ? (
+                      <span className="badge badge-danger">
+                        <Lock size={11} /> Khóa
+                      </span>
+                    ) : (
+                      <span className="badge badge-accent">
+                        <Unlock size={11} /> Đang mở
+                      </span>
+                    )}
+
+                    {!session.locked && (
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => onOpenSessionHomework(session.id)}
+                        title="Mở đề bài tập (BTVN) buổi này và nộp qua GitHub"
+                      >
+                        <FileCode2 size={12} />
+                        Bài tập
+                      </button>
+                    )}
+
+                    {session.flashcardDeckId && !session.locked && (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-success"
+                        disabled={busyActionKey !== null || anyRunning}
+                        onClick={() => onFlashcardAction(session)}
+                      >
+                        {busyActionKey === `flashcard:${session.id}` ? (
+                          <Loader2 size={12} className="spin" />
+                        ) : (
+                          <Layers size={12} />
+                        )}
+                        Flashcard
+                      </button>
+                    )}
+
+                    {!(session.locked && isSequential) ? (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-primary"
+                        disabled={anyRunning}
+                        onClick={() => {
+                          setExpandedSessions((prev) => ({ ...prev, [session.id]: true }));
+                          onUnlockSession(session);
+                        }}
+                      >
+                        {isThisRunning ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
+                        {session.completed ? "Chạy lại" : "Unlock"}
+                      </button>
+                    ) : (
+                      <span className="badge" style={{ fontSize: 10.5 }}>
+                        {currentActiveSession ? `Cần xong S${currentActiveSession.position}` : "Khóa tuần tự"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="session-body">
+                    {isLoadingSession ? (
+                      <div style={{ padding: 10, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 8 }}>
+                        <Loader2 size={14} className="spin" /> Đang tải bài học...
+                      </div>
+                    ) : session.lessons.length === 0 ? (
+                      <div style={{ padding: 8, color: "var(--text-muted)", fontSize: 12 }}>
+                        Buổi thực hành / không có bài học lý thuyết. Bấm <b>Bài tập</b> để xem đề BTVN và nộp GitHub.
+                      </div>
+                    ) : (
+                      session.lessons.map((lesson) => {
+                        const dur = formatDuration(lesson.durationTime);
+                        const lockStr = formatQuizLockTime(lesson.quizLockedUntil);
+                        return (
+                          <div key={lesson.id} className={`lesson-row ${lesson.completed ? "completed" : ""}`}>
+                            <div className="lesson-left">
+                              <div style={{ minWidth: 0 }}>
+                                <div className="lesson-name">
+                                  <span style={{ color: "var(--text-muted)", marginRight: 6 }}>
+                                    #{lesson.position}
+                                  </span>
+                                  {lesson.name}
+                                </div>
+                                <div className="lesson-sub">
+                                  {lesson.completed ? (
+                                    <span className="badge badge-success">Hoàn thành</span>
+                                  ) : lesson.locked ? (
+                                    <span className="badge badge-danger">Đang khóa</span>
+                                  ) : (
+                                    <span className="badge">Chưa xong</span>
+                                  )}
+                                  {lesson.hasVideo && (
+                                    <span className={`badge ${lesson.videoCompleted ? "badge-success" : "badge-accent"}`}>
+                                      <Video size={10} /> Video{dur ? ` ${dur}` : ""}
+                                      {lesson.videoCompleted ? " ✓" : " ✗"}
+                                    </span>
+                                  )}
+                                  {lesson.hasReading && (
+                                    <span className={`badge ${lesson.readingCompleted ? "badge-success" : "badge-purple"}`}>
+                                      <FileText size={10} /> Bài đọc
+                                      {lesson.readingCompleted ? " ✓" : " ✗"}
+                                    </span>
+                                  )}
+                                  {lesson.hasQuiz && (
+                                    <span
+                                      className={`badge ${
+                                        lesson.quizCompleted
+                                          ? "badge-success"
+                                          : lockStr
+                                            ? "badge-danger"
+                                            : "badge-warning"
+                                      }`}
+                                    >
+                                      {lockStr ? <Lock size={10} /> : <HelpCircle size={10} />} Quiz
+                                      {lesson.quizCompleted ? " ✓" : lockStr ? ` khóa ${lockStr}` : " ✗"}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="btn-group">
+                              {lesson.hasQuiz && isAiReady && !lesson.quizCompleted && (
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-primary"
+                                  disabled={busyActionKey !== null || anyRunning || Boolean(lockStr)}
+                                  onClick={() => onSilentAiQuiz(lesson, session.id)}
+                                >
+                                  {busyActionKey === `ai-quiz:${lesson.id}` ? (
+                                    <Loader2 size={11} className="spin" />
+                                  ) : (
+                                    <Bot size={11} />
+                                  )}
+                                  AI Quiz
+                                </button>
+                              )}
+                              {lesson.hasQuiz && (
+                                <button
+                                  type="button"
+                                  className="btn btn-xs"
+                                  disabled={busyActionKey !== null || anyRunning}
+                                  onClick={() => onOpenQuizModal(lesson, session.id)}
+                                >
+                                  <HelpCircle size={11} />
+                                  Mở Quiz
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}

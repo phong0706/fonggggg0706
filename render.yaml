@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: rikkei-lms-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PYTHON_BIN
+        value: python3
+      - key: ALLOWED_ORIGINS
+        sync: false

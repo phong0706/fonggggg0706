@@ -1,0 +1,3669 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import express, { type Request, type Response } from "express";
+import {
+  API_ENDPOINTS,
+  API_ENDPOINT_CATALOG,
+  RikkeiApiError,
+  RikkeiLmsClient,
+  type AuthTokenPair,
+  type HttpMethod,
+} from "../../api/api_client.ts";
+import {
+  API_CLIENT_PATH,
+  API_ENV_PATH,
+  decodeJwtPayload,
+  getApiEnvStatus,
+  loadApiEnvCredentials,
+  saveApiEnvCredentials,
+  stripBearerPrefix,
+} from "./envManager.ts";
+import {
+  interpolatePayload,
+  normalizeCourseSessions,
+  normalizeCourses,
+  normalizeLesson,
+  normalizeSessionDetail,
+} from "./normalizer.ts";
+import {
+  extractReadingPlainText,
+  listAiModels,
+  sanitizeHomeworkDescription,
+  solveHomeworkWithAi,
+  solveQuizWithAi,
+  testAiConnection,
+  type AiConfig,
+  type QuizAnswerPayload,
+  type QuizInput,
+  type QuizQuestionInput,
+} from "./aiSolver.ts";
+import {
+  createGithubRepo,
+  extractGithubStarterUrls,
+  fetchGithubRepoFolderFiles,
+  fetchGithubStarterFiles,
+  listGithubFolders,
+  listGithubRepos,
+  pushFilesToGithub,
+  verifyGithubToken,
+  type GithubFileInput,
+} from "./githubHelper.ts";
+import {
+  classifyTranslateError,
+  completeLessonReading,
+  completeLessonVideo,
+  isQuizLockedNow,
+  runCourseAutoSync,
+} from "./courseSync.ts";
+import {
+  completeFlashcardDeck,
+  extractFlashcardDeckId,
+} from "./flashcardHelper.ts";
+
+const execFileAsync = promisify(execFile);
+const PYTHON_BIN =
+  process.env.PYTHON_BIN || (process.platform === "win32" ? "python" : "python3");
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.resolve(SERVER_DIR, "../dist");
+const PORT = Number(process.env.PORT) || 3456;
+const HOST = process.env.HOST || (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
+
+const app = express();
+app.set("trust proxy", 1);
+
+// CORS middleware: supports local dev, Vercel preview/prod domains (*.vercel.app), and custom ALLOWED_ORIGINS
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((s) => s.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+app.use((req: Request, res: Response, next) => {
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin.replace(/\/+$/, "") : "";
+  const isAllowed =
+    !origin ||
+    ALLOWED_ORIGINS.length === 0 ||
+    ALLOWED_ORIGINS.includes("*") ||
+    ALLOWED_ORIGINS.includes(origin) ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin);
+
+  if (origin && isAllowed) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type,Authorization,X-LMS-Access-Token,X-LMS-Refresh-Token,X-LMS-Base-Url,X-LMS-Delay-Ms,X-GitHub-Token"
+    );
+  }
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+app.use(express.json({ limit: "4mb" }));
+
+export interface ApiTraceEntry {
+  id: string;
+  timestamp: string;
+  label: string;
+  method: HttpMethod | string;
+  endpoint: string;
+  requestBody?: unknown;
+  status: number;
+  ok: boolean;
+  durationMs: number;
+  response?: unknown;
+  error?: string;
+  messageCode?: string;
+}
+
+function getHeaderString(req: Request, name: string): string {
+  const val = req.headers[name.toLowerCase()];
+  if (Array.isArray(val)) return val[0] ?? "";
+  return typeof val === "string" ? val : "";
+}
+
+function createLmsClient(
+  req: Request,
+  overrides?: {
+    accessToken?: string;
+    refreshToken?: string;
+    baseUrl?: string;
+    delayMs?: number;
+    maxRequests?: number;
+  }
+): RikkeiLmsClient {
+  const accessToken = stripBearerPrefix(
+    overrides?.accessToken ?? getHeaderString(req, "x-lms-access-token")
+  );
+  const refreshToken = stripBearerPrefix(
+    overrides?.refreshToken ?? getHeaderString(req, "x-lms-refresh-token")
+  );
+  const baseUrlRaw =
+    overrides?.baseUrl ?? getHeaderString(req, "x-lms-base-url");
+  const delayHeader = Number(getHeaderString(req, "x-lms-delay-ms"));
+  const delayMs =
+    overrides?.delayMs ??
+    (Number.isFinite(delayHeader) && delayHeader >= 0 ? delayHeader : 250);
+
+  return new RikkeiLmsClient({
+    baseUrl: baseUrlRaw.trim() || undefined,
+    accessToken,
+    refreshToken,
+    delayMs,
+    maxRequests: overrides?.maxRequests ?? 500,
+    envPath: API_ENV_PATH,
+    persistRefreshedTokens: false,
+  });
+}
+
+async function traceCall<T>(
+  meta: {
+    label: string;
+    method: HttpMethod | string;
+    endpoint: string;
+    requestBody?: unknown;
+  },
+  fn: () => Promise<T>
+): Promise<{ ok: true; data: T; trace: ApiTraceEntry } | { ok: false; error: string; status: number; payload?: unknown; trace: ApiTraceEntry }> {
+  const startedAt = Date.now();
+  const id = crypto.randomUUID();
+  const timestamp = new Date().toISOString();
+
+  try {
+    const data = await fn();
+    const durationMs = Date.now() - startedAt;
+    return {
+      ok: true,
+      data,
+      trace: {
+        id,
+        timestamp,
+        label: meta.label,
+        method: meta.method,
+        endpoint: meta.endpoint,
+        requestBody: meta.requestBody,
+        status: 200,
+        ok: true,
+        durationMs,
+        response: data,
+      },
+    };
+  } catch (err: unknown) {
+    const durationMs = Date.now() - startedAt;
+    if (err instanceof RikkeiApiError) {
+      return {
+        ok: false,
+        error: err.message,
+        status: err.status,
+        payload: err.payload,
+        trace: {
+          id,
+          timestamp,
+          label: meta.label,
+          method: meta.method,
+          endpoint: meta.endpoint,
+          requestBody: meta.requestBody,
+          status: err.status,
+          ok: false,
+          durationMs,
+          response: err.payload,
+          error: err.message,
+          messageCode: err.messageCode,
+        },
+      };
+    }
+
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: message,
+      status: 0,
+      trace: {
+        id,
+        timestamp,
+        label: meta.label,
+        method: meta.method,
+        endpoint: meta.endpoint,
+        requestBody: meta.requestBody,
+        status: 0,
+        ok: false,
+        durationMs,
+        error: message,
+      },
+    };
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Health, Catalog & Local api/.env Management
+// ----------------------------------------------------------------------------
+
+app.get("/api/health", (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    apiClientPath: API_CLIENT_PATH,
+    endpointCatalogCount: API_ENDPOINT_CATALOG.length,
+    envStatus: getApiEnvStatus(),
+  });
+});
+
+app.get("/api/lms/catalog", (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    count: API_ENDPOINT_CATALOG.length,
+    endpoints: API_ENDPOINT_CATALOG,
+  });
+});
+
+app.get("/api/env/status", (_req: Request, res: Response) => {
+  res.json({ ok: true, envStatus: getApiEnvStatus() });
+});
+
+app.post("/api/env/load", (_req: Request, res: Response) => {
+  const creds = loadApiEnvCredentials();
+  res.json({
+    ok: true,
+    ...creds,
+    accessJwt: creds.accessToken ? decodeJwtPayload(creds.accessToken) : null,
+    envStatus: getApiEnvStatus(),
+  });
+});
+
+app.post("/api/env/save", (req: Request, res: Response) => {
+  const { accessToken, refreshToken, baseUrl, delayMs } = req.body ?? {};
+  try {
+    const envStatus = saveApiEnvCredentials({
+      accessToken: typeof accessToken === "string" ? accessToken : undefined,
+      refreshToken: typeof refreshToken === "string" ? refreshToken : undefined,
+      baseUrl: typeof baseUrl === "string" ? baseUrl : undefined,
+      delayMs: typeof delayMs === "number" ? delayMs : undefined,
+    });
+    res.json({ ok: true, envStatus });
+  } catch (err: unknown) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// Connectivity Test & Auth Verification / Refresh
+// ----------------------------------------------------------------------------
+
+app.get("/api/lms/public-check", async (req: Request, res: Response) => {
+  const client = createLmsClient(req);
+  const result = await traceCall(
+    {
+      label: "Public Funnel Check",
+      method: "GET",
+      endpoint: API_ENDPOINTS.PUBLIC_FUNNEL.COURSES,
+    },
+    () => client.getPublicFunnelCourses()
+  );
+
+  res.status(result.ok ? 200 : 502).json({
+    ok: result.ok,
+    baseUrl: client.baseUrl,
+    courses: result.ok ? result.data : [],
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/auth/verify", async (req: Request, res: Response) => {
+  const { accessToken, refreshToken, baseUrl } = req.body ?? {};
+  const cleanAccess = stripBearerPrefix(
+    typeof accessToken === "string" ? accessToken : getHeaderString(req, "x-lms-access-token")
+  );
+  const cleanRefresh = stripBearerPrefix(
+    typeof refreshToken === "string" ? refreshToken : getHeaderString(req, "x-lms-refresh-token")
+  );
+
+  if (!cleanAccess) {
+    res.status(400).json({ ok: false, error: "Vui lòng nhập Access Token trước khi xác thực." });
+    return;
+  }
+
+  const client = createLmsClient(req, {
+    accessToken: cleanAccess,
+    refreshToken: cleanRefresh,
+    baseUrl: typeof baseUrl === "string" ? baseUrl : undefined,
+  });
+
+  const jwtInfo = decodeJwtPayload(cleanAccess);
+  const result = await traceCall(
+    {
+      label: "Verify Token (Profile Me)",
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.PROFILE_ME,
+    },
+    () => client.getStudentProfile()
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    jwtInfo,
+    profile: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/auth/refresh", async (req: Request, res: Response) => {
+  const { refreshToken, baseUrl } = req.body ?? {};
+  const cleanRefresh = stripBearerPrefix(
+    typeof refreshToken === "string" ? refreshToken : getHeaderString(req, "x-lms-refresh-token")
+  );
+
+  if (!cleanRefresh) {
+    res.status(400).json({ ok: false, error: "Chưa có Refresh Token để làm mới." });
+    return;
+  }
+
+  const client = createLmsClient(req, {
+    accessToken: "",
+    refreshToken: cleanRefresh,
+    baseUrl: typeof baseUrl === "string" ? baseUrl : undefined,
+  });
+
+  const result = await traceCall(
+    {
+      label: "Refresh Access Token",
+      method: "POST",
+      endpoint: API_ENDPOINTS.AUTH.REFRESH_TOKEN,
+      requestBody: { refreshToken: "***" },
+    },
+    () =>
+      client.requestData<AuthTokenPair>(API_ENDPOINTS.AUTH.REFRESH_TOKEN, {
+        method: "POST",
+        requireAuth: false,
+        body: { refreshToken: cleanRefresh },
+      })
+  );
+
+  if (!result.ok) {
+    res.status(result.status || 502).json({
+      ok: false,
+      error: result.error,
+      traces: [result.trace],
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    accessToken: result.data?.accessToken ?? "",
+    refreshToken: result.data?.refreshToken ?? cleanRefresh,
+    jwtInfo: result.data?.accessToken ? decodeJwtPayload(result.data.accessToken) : null,
+    traces: [result.trace],
+  });
+});
+
+// ----------------------------------------------------------------------------
+// Courses, Sessions, Lessons & Quizzes Inspection
+// ----------------------------------------------------------------------------
+
+app.get("/api/lms/courses", async (req: Request, res: Response) => {
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const coursesCall = await traceCall(
+    {
+      label: "List Enrolled Courses",
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.COURSES,
+    },
+    () => client.getStudentCourses()
+  );
+
+  const roadmapCall = await traceCall(
+    {
+      label: "Learning Path Roadmap",
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.LEARNING_PATH_ROADMAP(),
+    },
+    () => client.getLearningPathRoadmap()
+  );
+
+  const traces = [coursesCall.trace, roadmapCall.trace];
+  if (!coursesCall.ok && !roadmapCall.ok) {
+    res.status(coursesCall.status || 502).json({
+      ok: false,
+      error: coursesCall.error || roadmapCall.error,
+      traces,
+    });
+    return;
+  }
+
+  const courses = normalizeCourses(
+    coursesCall.ok ? coursesCall.data : [],
+    roadmapCall.ok ? roadmapCall.data : undefined
+  );
+
+  res.json({
+    ok: true,
+    courses,
+    raw: {
+      studentCourses: coursesCall.ok ? coursesCall.data : null,
+      roadmap: roadmapCall.ok ? roadmapCall.data : null,
+    },
+    traces,
+  });
+});
+
+app.get("/api/lms/courses/:courseId", async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId);
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  // Parallel 2-endpoint fetch (progressDetail + sessionsList) -> ~4x faster than old 4 sequential calls!
+  const [progressDetailCall, sessionsListCall] = await Promise.all([
+    traceCall(
+      {
+        label: "Course Progress Detail",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.PROGRESS_COURSE_DETAIL(courseId),
+      },
+      () => client.getCourseProgressDetail(courseId)
+    ),
+    traceCall(
+      {
+        label: "Sessions by Course",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.SESSIONS_BY_COURSE(courseId),
+      },
+      () => client.getSessionsByCourse(courseId)
+    ),
+  ]);
+
+  const traces = [progressDetailCall.trace, sessionsListCall.trace];
+  const anyOk = progressDetailCall.ok || sessionsListCall.ok;
+
+  if (!anyOk) {
+    res.status(progressDetailCall.status || 502).json({
+      ok: false,
+      error: progressDetailCall.error,
+      traces,
+    });
+    return;
+  }
+
+  const sessions = normalizeCourseSessions(courseId, {
+    progressDetail: progressDetailCall.ok ? progressDetailCall.data : undefined,
+    sessionsList: sessionsListCall.ok ? sessionsListCall.data : undefined,
+  });
+
+  const pdCourse =
+    progressDetailCall.ok &&
+    progressDetailCall.data &&
+    typeof progressDetailCall.data === "object" &&
+    "course" in (progressDetailCall.data as Record<string, unknown>)
+      ? ((progressDetailCall.data as Record<string, unknown>).course as Record<string, unknown>)
+      : null;
+
+  res.json({
+    ok: true,
+    courseId,
+    courseMeta: pdCourse
+      ? {
+          id: typeof pdCourse.id === "string" ? pdCourse.id : courseId,
+          name: typeof pdCourse.name === "string" ? pdCourse.name : undefined,
+          accessMode: typeof pdCourse.accessMode === "string" ? pdCourse.accessMode : undefined,
+          openLearning:
+            typeof pdCourse.openLearning === "boolean" ? pdCourse.openLearning : undefined,
+        }
+      : null,
+    sessions,
+    progressSummary: null,
+    raw: {
+      progressDetail: progressDetailCall.ok ? progressDetailCall.data : null,
+      sessionsList: sessionsListCall.ok ? sessionsListCall.data : null,
+    },
+    traces,
+  });
+});
+
+app.get("/api/lms/sessions/:sessionId", async (req: Request, res: Response) => {
+  const sessionId = String(req.params.sessionId);
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const [lessonsCall, sessionCall, contentCall] = await Promise.all([
+    traceCall(
+      {
+        label: "Lessons by Session",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.LESSONS_BY_SESSION(sessionId),
+      },
+      () => client.getLessonsBySession(sessionId)
+    ),
+    traceCall(
+      {
+        label: "Session By ID",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.SESSION_BY_ID(sessionId),
+      },
+      () => client.getSessionById(sessionId)
+    ),
+    traceCall(
+      {
+        label: "Session Content",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.SESSION_CONTENT(sessionId),
+      },
+      () => client.getSessionContent(sessionId)
+    ),
+  ]);
+
+  const traces = [lessonsCall.trace, sessionCall.trace, contentCall.trace];
+  const anyOk = lessonsCall.ok || sessionCall.ok || contentCall.ok;
+
+  if (!anyOk) {
+    res.status(lessonsCall.status || 502).json({
+      ok: false,
+      error: lessonsCall.error,
+      traces,
+    });
+    return;
+  }
+
+  const normalized = normalizeSessionDetail(sessionId, {
+    session: sessionCall.ok ? sessionCall.data : undefined,
+    lessons: lessonsCall.ok ? lessonsCall.data : undefined,
+    content: contentCall.ok ? contentCall.data : undefined,
+  });
+
+  res.json({
+    ok: true,
+    sessionId,
+    lessons: normalized.lessons,
+    practices: normalized.practices,
+    raw: {
+      session: sessionCall.ok ? sessionCall.data : null,
+      lessons: lessonsCall.ok ? lessonsCall.data : null,
+      content: contentCall.ok ? contentCall.data : null,
+    },
+    traces,
+  });
+});
+
+app.get("/api/lms/lessons/:lessonId", async (req: Request, res: Response) => {
+  const lessonId = String(req.params.lessonId);
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const studyCall = await traceCall(
+    {
+      label: "Lesson For Study",
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_LESSON_FOR_STUDY(lessonId),
+    },
+    () => client.getLessonForStudy(lessonId)
+  );
+
+  const detailCall = await traceCall(
+    {
+      label: "Lesson Detail",
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.LESSON_BY_ID(lessonId),
+    },
+    () => client.getLessonById(lessonId)
+  );
+
+  const traces = [studyCall.trace, detailCall.trace];
+  if (!studyCall.ok && !detailCall.ok) {
+    res.status(studyCall.status || 502).json({
+      ok: false,
+      error: studyCall.error || detailCall.error,
+      traces,
+    });
+    return;
+  }
+
+  const mergedRaw =
+    studyCall.ok &&
+    detailCall.ok &&
+    studyCall.data &&
+    detailCall.data &&
+    typeof studyCall.data === "object" &&
+    typeof detailCall.data === "object"
+      ? {
+          ...(detailCall.data as Record<string, unknown>),
+          ...(studyCall.data as Record<string, unknown>),
+        }
+      : studyCall.ok
+        ? studyCall.data
+        : detailCall.ok
+          ? detailCall.data
+          : null;
+
+  res.json({
+    ok: true,
+    lessonId,
+    lesson: normalizeLesson(mergedRaw),
+    raw: {
+      study: studyCall.ok ? studyCall.data : null,
+      detail: detailCall.ok ? detailCall.data : null,
+    },
+    traces,
+  });
+});
+
+app.get("/api/lms/quizzes/:quizId", async (req: Request, res: Response) => {
+  const quizId = String(req.params.quizId);
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const result = await traceCall(
+    {
+      label: "Quiz Detail",
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.QUIZ_BY_ID(quizId),
+    },
+    () => client.getQuizById(quizId)
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    quiz: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+// ----------------------------------------------------------------------------
+// AI Quiz Solver Endpoints (Gemini / OpenAI-Compatible / Ollama Local)
+// ----------------------------------------------------------------------------
+
+app.post("/api/ai/models", async (req: Request, res: Response) => {
+  const aiConfig = req.body?.aiConfig as AiConfig | undefined;
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Thiếu cấu hình AI (aiConfig)." });
+    return;
+  }
+  try {
+    const result = await listAiModels(aiConfig);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/ai/test", async (req: Request, res: Response) => {
+  const aiConfig = req.body?.aiConfig as AiConfig | undefined;
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Thiếu cấu hình AI (aiConfig)." });
+    return;
+  }
+
+  try {
+    const result = await testAiConnection(aiConfig);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/ai/solve-quiz", async (req: Request, res: Response) => {
+  const { aiConfig, quiz, courseName, lessonName } = req.body ?? {};
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Thiếu cấu hình AI (aiConfig)." });
+    return;
+  }
+  if (!quiz || typeof quiz !== "object") {
+    res.status(400).json({ ok: false, error: "Thiếu dữ liệu đề Quiz." });
+    return;
+  }
+
+  const startedAt = Date.now();
+  const id = crypto.randomUUID();
+  const timestamp = new Date().toISOString();
+
+  try {
+    const solved = await solveQuizWithAi(aiConfig as AiConfig, quiz as QuizInput, {
+      courseName: typeof courseName === "string" ? courseName : undefined,
+      lessonName: typeof lessonName === "string" ? lessonName : undefined,
+    });
+
+    const trace: ApiTraceEntry = {
+      id,
+      timestamp,
+      label: `AI Solve Quiz (${solved.provider}/${solved.usedModel}${solved.fastMode ? " ⚡" : ""}) · ${solved.solvedCount}/${solved.totalQuestions}`,
+      method: "POST",
+      endpoint: `/api/ai/solve-quiz [${solved.usedModel}]`,
+      status: 200,
+      ok: solved.missingQuestionIds.length === 0,
+      durationMs: solved.durationMs,
+      response: {
+        usedModel: solved.usedModel,
+        attemptedModels: solved.attemptedModels,
+        solvedCount: solved.solvedCount,
+        totalQuestions: solved.totalQuestions,
+        missingQuestionIds: solved.missingQuestionIds,
+        missingDetails: solved.missingDetails,
+        answers: solved.answers,
+        reasons: solved.reasons,
+      },
+      error:
+        solved.missingQuestionIds.length > 0
+          ? `AI bỏ sót ${solved.missingQuestionIds.length} câu hỏi.`
+          : undefined,
+    };
+
+    res.json({
+      ok: true,
+      ...solved,
+      traces: [trace],
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    const trace: ApiTraceEntry = {
+      id,
+      timestamp,
+      label: `AI Solve Quiz (${aiConfig.provider}/${aiConfig.model || "default"})`,
+      method: "POST",
+      endpoint: `/api/ai/solve-quiz [${aiConfig.provider}]`,
+      status: 502,
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      error: message,
+    };
+    res.status(502).json({
+      ok: false,
+      error: message,
+      traces: [trace],
+    });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// Single-Step Progress Actions & Raw Endpoint Caller
+// ----------------------------------------------------------------------------
+
+app.post("/api/lms/actions/open", async (req: Request, res: Response) => {
+  const { lessonId } = req.body ?? {};
+  if (!lessonId || typeof lessonId !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu lessonId." });
+    return;
+  }
+
+  const client = createLmsClient(req);
+  const result = await traceCall(
+    {
+      label: `Open Lesson ${lessonId}`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_OPEN_LESSON(lessonId),
+    },
+    () => client.openLesson(lessonId)
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/lms/actions/video", async (req: Request, res: Response) => {
+  const { lessonId, sessionId, courseId, duration, payload } = req.body ?? {};
+  if (!lessonId || typeof lessonId !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu lessonId." });
+    return;
+  }
+
+  const resolvedPayload = interpolatePayload(payload ?? {}, {
+    lessonId,
+    sessionId,
+    courseId,
+    duration: typeof duration === "number" ? duration : undefined,
+  });
+
+  const client = createLmsClient(req);
+  const result = await traceCall(
+    {
+      label: `Submit Video Progress ${lessonId}`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_VIDEO(lessonId),
+      requestBody: resolvedPayload,
+    },
+    () => client.submitVideoProgress(lessonId, resolvedPayload)
+  );
+
+  const videoDone =
+    result.ok &&
+    result.data &&
+    typeof result.data === "object" &&
+    Boolean(
+      (
+        (
+          (result.data as Record<string, unknown>).progress as Record<string, unknown> | undefined
+        )?.components as Record<string, unknown> | undefined
+      )?.video &&
+        (
+          (
+            (
+              (result.data as Record<string, unknown>).progress as Record<string, unknown>
+            ).components as Record<string, unknown>
+          ).video as Record<string, unknown>
+        ).done === true
+    );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    videoDone,
+    warning:
+      result.ok && !videoDone
+        ? "Server trả HTTP 200 nhưng video.done vẫn là false (bài vừa mới mở cần chờ thêm hoặc có câu hỏi trong video)."
+        : undefined,
+    resolvedPayload,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/lms/actions/reading", async (req: Request, res: Response) => {
+  const { lessonId, sessionId, courseId, payload } = req.body ?? {};
+  if (!lessonId || typeof lessonId !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu lessonId." });
+    return;
+  }
+
+  const resolvedPayload = interpolatePayload(payload ?? {}, {
+    lessonId,
+    sessionId,
+    courseId,
+  });
+
+  const client = createLmsClient(req);
+  const result = await traceCall(
+    {
+      label: `Submit Reading Progress ${lessonId}`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_READING(lessonId),
+      requestBody: resolvedPayload,
+    },
+    () => client.submitReadingProgress(lessonId, resolvedPayload)
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    resolvedPayload,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/lms/actions/quiz", async (req: Request, res: Response) => {
+  const { lessonId, sessionId, courseId, quizId, payload } = req.body ?? {};
+  if (!lessonId || typeof lessonId !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu lessonId." });
+    return;
+  }
+
+  const resolvedPayload = interpolatePayload(payload ?? {}, {
+    lessonId,
+    sessionId,
+    courseId,
+    quizId,
+  });
+
+  const client = createLmsClient(req);
+  const result = await traceCall(
+    {
+      label: `Submit Quiz Progress ${lessonId}`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_QUIZ(lessonId),
+      requestBody: resolvedPayload,
+    },
+    () => client.submitQuizProgress(lessonId, resolvedPayload)
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    resolvedPayload,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/lms/actions/practice", async (req: Request, res: Response) => {
+  const { sessionId, practiceId, courseId, payload } = req.body ?? {};
+  if (!sessionId || !practiceId) {
+    res.status(400).json({ ok: false, error: "Thiếu sessionId hoặc practiceId." });
+    return;
+  }
+
+  const resolvedPayload = interpolatePayload(payload ?? {}, {
+    sessionId: String(sessionId),
+    practiceId: String(practiceId),
+    courseId,
+  });
+
+  const client = createLmsClient(req);
+  const result = await traceCall(
+    {
+      label: `Submit Practice ${practiceId}`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_PRACTICE(
+        String(sessionId),
+        String(practiceId)
+      ),
+      requestBody: resolvedPayload,
+    },
+    () =>
+      client.submitPracticeProgress(
+        String(sessionId),
+        String(practiceId),
+        resolvedPayload
+      )
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    resolvedPayload,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/lms/actions/ai-quiz-silent", async (req: Request, res: Response) => {
+  const { lessonId, sessionId, courseId, courseName, lessonName, quizId: rawQuizId, aiConfig } =
+    req.body ?? {};
+  if (!lessonId || typeof lessonId !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu lessonId." });
+    return;
+  }
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI ở tab AI Quiz." });
+    return;
+  }
+
+  const client = createLmsClient(req, { delayMs: 80, maxRequests: 100 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const traces: ApiTraceEntry[] = [];
+  let quizId = typeof rawQuizId === "string" && rawQuizId.trim() ? rawQuizId.trim() : undefined;
+  let silentRawReading: Record<string, unknown> | null = null;
+
+  // 1. Fetch study detail if quizId missing or to check if reading is still incomplete
+  const studyCall = await traceCall(
+    {
+      label: `Silent AI Quiz · Study Detail`,
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_LESSON_FOR_STUDY(lessonId),
+    },
+    () => client.getLessonForStudy(lessonId)
+  );
+  traces.push(studyCall.trace);
+  if (studyCall.ok) {
+    const norm = normalizeLesson(studyCall.data, 0, sessionId);
+    quizId = norm?.quizId ?? quizId;
+    const quizLock = isQuizLockedNow(norm?.quizLockedUntil);
+    if (quizLock.locked) {
+      res.status(429).json({
+        ok: false,
+        error: `Quiz đang bị server khóa đến ${quizLock.untilText} (hết lượt làm lại) — chờ hết giờ khóa rồi thử lại.`,
+        traces,
+      });
+      return;
+    }
+    const studyObj =
+      studyCall.data && typeof studyCall.data === "object"
+        ? (studyCall.data as Record<string, unknown>)
+        : {};
+    const rawLesson =
+      studyObj.lesson && typeof studyObj.lesson === "object"
+        ? (studyObj.lesson as Record<string, unknown>)
+        : {};
+    silentRawReading =
+      rawLesson.reading && typeof rawLesson.reading === "object"
+        ? (rawLesson.reading as Record<string, unknown>)
+        : null;
+
+    // Auto-pass reading first if reading is required and not done yet!
+    if (norm?.hasReading && !norm.readingCompleted) {
+      const rawReading = silentRawReading;
+      const cs =
+        rawLesson.completionSettings && typeof rawLesson.completionSettings === "object"
+          ? (rawLesson.completionSettings as Record<string, unknown>)
+          : {};
+      const readingAiGrading =
+        cs.reading && typeof cs.reading === "object"
+          ? (cs.reading as Record<string, unknown>).aiGrading !== false
+          : true;
+
+      const rRes = await completeLessonReading({
+        client,
+        lessonId,
+        lessonName: lessonName || norm.name,
+        sessionId: sessionId || norm.sessionId || "",
+        courseId,
+        courseName,
+        labelPrefix: "Auto-Reading",
+        rawReading,
+        readingAiGrading,
+        durationTime: norm.durationTime ?? 600,
+        aiConfig: aiConfig as AiConfig,
+        aiReady: true,
+        isAborted: () => false,
+        onEvent: (ev) => {
+          if (ev.trace) traces.push(ev.trace as ApiTraceEntry);
+        },
+      });
+      if (!rRes.done) {
+        res.status(400).json({
+          ok: false,
+          error: "Bài đọc vẫn chưa đạt sau khi AI gửi bài đọc — chưa thể nộp Quiz.",
+          traces,
+        });
+        return;
+      }
+    }
+  }
+
+  if (!quizId) {
+    res.status(400).json({ ok: false, error: "Không tìm thấy quizId cho bài học này.", traces });
+    return;
+  }
+
+  // 2. Fetch quiz questions + reading context in parallel
+  const [quizCall, silentReadingContext] = await Promise.all([
+    traceCall(
+      {
+        label: `Silent AI Quiz · Get Quiz`,
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.QUIZ_BY_ID(quizId),
+      },
+      () => client.getQuizById(quizId!)
+    ),
+    silentRawReading ? extractReadingPlainText(silentRawReading).catch(() => "") : Promise.resolve(""),
+  ]);
+  traces.push(quizCall.trace);
+  if (!quizCall.ok) {
+    res.status(quizCall.status || 502).json({ ok: false, error: quizCall.error, traces });
+    return;
+  }
+
+  // 3. Solve with AI silently (including reading context!)
+  const aiStart = Date.now();
+  let solved: Awaited<ReturnType<typeof solveQuizWithAi>>;
+  try {
+    solved = await solveQuizWithAi(aiConfig as AiConfig, quizCall.data as QuizInput, {
+      courseName: typeof courseName === "string" ? courseName : undefined,
+      lessonName: typeof lessonName === "string" ? lessonName : undefined,
+      highAccuracy: true,
+      readingContext: silentReadingContext || undefined,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    traces.push({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      label: `Silent AI Solve Quiz`,
+      method: "POST",
+      endpoint: `/api/ai/solve-quiz`,
+      status: 502,
+      ok: false,
+      durationMs: Date.now() - aiStart,
+      error: msg,
+    });
+    res.status(502).json({ ok: false, error: msg, traces });
+    return;
+  }
+
+  traces.push({
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    label: `Silent AI Solve (${solved.usedModel}) · ${solved.solvedCount}/${solved.totalQuestions}`,
+    method: "POST",
+    endpoint: `/api/ai/solve-quiz [${solved.usedModel}]`,
+    status: 200,
+    ok: solved.missingQuestionIds.length === 0,
+    durationMs: solved.durationMs,
+    response: {
+      usedModel: solved.usedModel,
+      solvedCount: solved.solvedCount,
+      totalQuestions: solved.totalQuestions,
+      missingQuestionIds: solved.missingQuestionIds,
+      missingDetails: solved.missingDetails,
+    },
+  });
+
+  if (solved.missingQuestionIds.length > 0) {
+    const detailText = solved.missingDetails?.length
+      ? ` [${solved.missingDetails.map((d) => `${d.shortKey}:${d.type}/${d.kind}`).join(", ")}]`
+      : "";
+    res.status(400).json({
+      ok: false,
+      error: `AI bỏ sót ${solved.missingQuestionIds.length}/${solved.totalQuestions} câu${detailText} — đã hủy nộp để bảo vệ lượt maxAttempts.`,
+      traces,
+    });
+    return;
+  }
+
+  // 4. Submit Quiz immediately
+  const submitCall = await traceCall(
+    {
+      label: `Silent AI Quiz · Submit`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_QUIZ(lessonId),
+      requestBody: { answers: solved.answers },
+    },
+    () => client.submitQuizProgress(lessonId, { answers: solved.answers })
+  );
+  traces.push(submitCall.trace);
+
+  if (!submitCall.ok) {
+    res.status(submitCall.status || 502).json({ ok: false, error: submitCall.error, traces });
+    return;
+  }
+
+  const dataObj =
+    submitCall.data && typeof submitCall.data === "object"
+      ? (submitCall.data as Record<string, unknown>)
+      : {};
+  const resultObj =
+    dataObj.result && typeof dataObj.result === "object"
+      ? (dataObj.result as Record<string, unknown>)
+      : {};
+
+  res.json({
+    ok: true,
+    usedModel: solved.usedModel,
+    score: resultObj.score,
+    correctCount: resultObj.correctCount,
+    totalCount: resultObj.totalCount,
+    passed: resultObj.passed,
+    data: submitCall.data,
+    traces,
+  });
+});
+
+app.post("/api/lms/actions/flashcard", async (req: Request, res: Response) => {
+  const { deckId, sessionName } = req.body ?? {};
+  if (!deckId || typeof deckId !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu flashcardDeckId (deckId)." });
+    return;
+  }
+
+  const client = createLmsClient(req, { maxRequests: 1000 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const result = await completeFlashcardDeck(client, deckId, {
+    labelPrefix: typeof sessionName === "string" && sessionName ? sessionName : `Deck ${deckId.slice(-6)}`,
+  });
+
+  res.status(result.ok ? 200 : 502).json(result);
+});
+
+app.post("/api/lms/courses/:courseId/flashcards-sync", async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId);
+  const { includeLocked = false, delayMs = 150 } = req.body ?? {};
+
+  const client = createLmsClient(req, {
+    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 150,
+    maxRequests: 5000,
+  });
+
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  let aborted = false;
+  res.on("close", () => {
+    if (!res.writableEnded) aborted = true;
+  });
+
+  const sendEvent = (event: Record<string, unknown>) => {
+    if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
+  };
+
+  const startedAt = Date.now();
+  const [pdRes, slRes] = await Promise.allSettled([
+    client.getCourseProgressDetail(courseId),
+    client.getSessionsByCourse(courseId),
+  ]);
+
+  const sessions = normalizeCourseSessions(courseId, {
+    sessionsList: slRes.status === "fulfilled" ? slRes.value : [],
+    progressDetail: pdRes.status === "fulfilled" ? pdRes.value : undefined,
+  });
+
+  const targetSessions = sessions.filter(
+    (s) => Boolean(s.flashcardDeckId) && (includeLocked || !s.locked)
+  );
+
+  sendEvent({
+    type: "start",
+    courseId,
+    totalDecks: targetSessions.length,
+  });
+
+  let completedDecks = 0;
+  let totalCardsMarked = 0;
+  let failedDecks = 0;
+
+  for (let i = 0; i < targetSessions.length && !aborted; i += 1) {
+    const s = targetSessions[i];
+    const deckId = s.flashcardDeckId!;
+    sendEvent({
+      type: "status",
+      index: i,
+      total: targetSessions.length,
+      sessionId: s.id,
+      message: `[${i + 1}/${targetSessions.length}] Đang unlock Flashcard S${s.position} · ${s.name} (${s.flashcardCardCount ?? "?"} thẻ)...`,
+    });
+
+    const fcRes = await completeFlashcardDeck(client, deckId, {
+      labelPrefix: `S${s.position} · ${s.name}`,
+      isAborted: () => aborted,
+    });
+
+    totalCardsMarked += fcRes.markedNow;
+    if (fcRes.ok) completedDecks += 1;
+    else failedDecks += 1;
+
+    const summaryTrace = fcRes.traces[fcRes.traces.length - 1];
+    sendEvent({
+      type: "deck-done",
+      index: i,
+      total: targetSessions.length,
+      sessionId: s.id,
+      deckId,
+      knownAfter: fcRes.knownAfter,
+      totalCount: fcRes.totalCount,
+      markedNow: fcRes.markedNow,
+      alreadyCompleted: fcRes.alreadyCompleted,
+      ok: fcRes.ok,
+      trace: summaryTrace,
+    });
+  }
+
+  sendEvent({
+    type: "done",
+    courseId,
+    totalDecks: targetSessions.length,
+    completedDecks,
+    failedDecks,
+    totalCardsMarked,
+    aborted,
+    durationMs: Date.now() - startedAt,
+  });
+  res.end();
+});
+
+app.post("/api/lms/actions/raw", async (req: Request, res: Response) => {
+  const { method = "GET", endpointPath, body, requireAuth = true } = req.body ?? {};
+  if (!endpointPath || typeof endpointPath !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu endpointPath (ví dụ: /v1/student/profile/me)." });
+    return;
+  }
+
+  const allowedMethods: HttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+  const normalizedMethod = String(method).toUpperCase() as HttpMethod;
+  if (!allowedMethods.includes(normalizedMethod)) {
+    res.status(400).json({ ok: false, error: `HTTP method không hợp lệ: ${method}` });
+    return;
+  }
+
+  const cleanPath = endpointPath.trim();
+  if (!cleanPath.startsWith("/")) {
+    res.status(400).json({
+      ok: false,
+      error: "Chỉ cho phép relative path bắt đầu bằng '/' trên LMS baseUrl.",
+    });
+    return;
+  }
+
+  const client = createLmsClient(req);
+  const requestBody =
+    normalizedMethod === "GET" || body === undefined ? undefined : body;
+
+  const result = await traceCall(
+    {
+      label: `Raw ${normalizedMethod} ${cleanPath}`,
+      method: normalizedMethod,
+      endpoint: cleanPath,
+      requestBody,
+    },
+    () =>
+      client.request<unknown>(cleanPath, {
+        method: normalizedMethod,
+        body: requestBody,
+        requireAuth: Boolean(requireAuth),
+      })
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+// ----------------------------------------------------------------------------
+// Sequential Session Unlock Runner (NDJSON Streaming)
+// ----------------------------------------------------------------------------
+
+interface UnlockLessonInput {
+  id: string;
+  name?: string;
+  durationTime?: number;
+  hasVideo?: boolean;
+  hasReading?: boolean;
+  hasQuiz?: boolean;
+  quizId?: string;
+  completed?: boolean;
+  videoCompleted?: boolean;
+  readingCompleted?: boolean;
+  quizCompleted?: boolean;
+}
+
+interface UnlockPracticeInput {
+  id: string;
+  name?: string;
+  completed?: boolean;
+}
+
+app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Response) => {
+  const sessionId = String(req.params.sessionId);
+  const {
+    courseId,
+    courseName,
+    flashcardDeckId,
+    lessons = [],
+    practices = [],
+    steps = {},
+    skipCompleted = true,
+    forceAllLessonSteps = false,
+    stopOnError = false,
+    delayMs = 50,
+    waitForVideoDone = true,
+    videoRetryIntervalSec = 5,
+    maxVideoWaitSec = 360,
+    payloadTemplates = {},
+    aiConfig = null,
+    useAiForQuiz = false,
+  } = req.body ?? {};
+
+  const client = createLmsClient(req, {
+    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 50,
+    maxRequests: 1000,
+  });
+
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  let aborted = false;
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      aborted = true;
+    }
+  });
+
+  const sendEvent = (event: Record<string, unknown>) => {
+    if (res.writableEnded) return;
+    res.write(`${JSON.stringify(event)}\n`);
+  };
+
+  const runStartedAt = Date.now();
+  let succeeded = 0;
+  let failed = 0;
+  let skipped = 0;
+  let executed = 0;
+
+  const lessonList: UnlockLessonInput[] = Array.isArray(lessons) ? lessons : [];
+  const practiceList: UnlockPracticeInput[] = Array.isArray(practices) ? practices : [];
+
+  const stepConfig = {
+    fetchStudyDetail: steps.fetchStudyDetail !== false,
+    openLesson: steps.openLesson !== false,
+    submitVideo: steps.submitVideo !== false,
+    submitReading: steps.submitReading !== false,
+    submitQuiz: Boolean(steps.submitQuiz),
+    submitPractice: Boolean(steps.submitPractice),
+    submitFlashcard: steps.submitFlashcard !== false,
+  };
+
+  sendEvent({
+    type: "start",
+    sessionId,
+    courseId,
+    totalLessons: lessonList.length,
+    totalPractices: practiceList.length,
+    stepConfig,
+    timestamp: new Date().toISOString(),
+  });
+
+  let shouldStop = false;
+
+  // SPEED BOOST: Pre-open unlocked incomplete lessons in parallel at t=0 so video timers start immediately!
+  const preOpenedIds = new Set<string>();
+  const openedAtMap = new Map<string, number>();
+  if (stepConfig.openLesson && !aborted) {
+    const preTargets = lessonList.filter((l) => l?.id && !(skipCompleted && l.completed));
+    if (preTargets.length > 0) {
+      // Only pre-open the first lesson (or lessons not explicitly marked locked) in parallel
+      const unlockedTargets = preTargets.filter((l, idx) => idx === 0 || !(l as unknown as { locked?: boolean }).locked);
+      await Promise.all(
+        unlockedTargets.map(async (l) => {
+          executed += 1;
+          const oRes = await traceCall(
+            {
+              label: `Pre-Open · ${l.name ?? l.id}`,
+              method: "POST",
+              endpoint: API_ENDPOINTS.STUDENT.PROGRESS_OPEN_LESSON(l.id),
+            },
+            () => client.openLesson(l.id)
+          );
+          if (oRes.ok) {
+            succeeded += 1;
+            preOpenedIds.add(l.id);
+            const rawCreatedAt =
+              oRes.data && typeof oRes.data === "object" && typeof (oRes.data as Record<string, unknown>).createdAt === "string"
+                ? Date.parse(String((oRes.data as Record<string, unknown>).createdAt))
+                : NaN;
+            openedAtMap.set(l.id, Number.isFinite(rawCreatedAt) ? rawCreatedAt : Date.now());
+            sendEvent({
+              type: "step",
+              action: "open",
+              lessonId: l.id,
+              lessonName: l.name ?? l.id,
+              trace: oRes.trace,
+            });
+          } else {
+            const kind = classifyTranslateError(oRes.status, oRes.error, oRes.trace.messageCode);
+            if (kind === "skip_cleanly") {
+              skipped += 1;
+            } else {
+              failed += 1;
+              sendEvent({
+                type: "step",
+                action: "open",
+                lessonId: l.id,
+                lessonName: l.name ?? l.id,
+                trace: oRes.trace,
+              });
+            }
+          }
+        })
+      );
+    }
+  }
+
+  // SPEED BOOST: Run session Flashcard Deck IN PARALLEL with lessons!
+  const sessionFlashcardPromise =
+    stepConfig.submitFlashcard && !aborted
+      ? (async () => {
+          let resolvedDeckId =
+            typeof flashcardDeckId === "string" && flashcardDeckId.trim()
+              ? flashcardDeckId.trim()
+              : undefined;
+          if (!resolvedDeckId) {
+            try {
+              const sDetail = await client.getSessionById(sessionId);
+              resolvedDeckId = extractFlashcardDeckId(sDetail);
+            } catch {
+              // ignore
+            }
+          }
+          if (resolvedDeckId && !aborted) {
+            executed += 1;
+            const fcRes = await completeFlashcardDeck(client, resolvedDeckId, {
+              labelPrefix: `Flashcard`,
+              isAborted: () => aborted,
+            });
+            if (fcRes.ok) succeeded += 1;
+            else {
+              failed += 1;
+              if (stopOnError) shouldStop = true;
+            }
+            const summaryTrace = fcRes.traces[fcRes.traces.length - 1];
+            if (summaryTrace) {
+              sendEvent({
+                type: "step",
+                action: "flashcard",
+                sessionId,
+                flashcardDeckId: resolvedDeckId,
+                knownCount: fcRes.knownAfter,
+                totalCount: fcRes.totalCount,
+                trace: summaryTrace,
+              });
+            }
+          }
+        })()
+      : Promise.resolve();
+
+  for (let i = 0; i < lessonList.length && !aborted && !shouldStop; i += 1) {
+    const lesson = lessonList[i];
+    if (!lesson?.id) continue;
+
+    if (skipCompleted && lesson.completed) {
+      skipped += 1;
+      sendEvent({
+        type: "skip",
+        lessonId: lesson.id,
+        lessonName: lesson.name ?? lesson.id,
+        reason: "Bài học đã hoàn thành (skipCompleted=true)",
+        index: i,
+        total: lessonList.length,
+      });
+      continue;
+    }
+
+    // If lesson wasn't pre-opened (e.g. sequentially locked behind previous lesson), open it NOW
+    if (stepConfig.openLesson && !preOpenedIds.has(lesson.id) && !aborted && !shouldStop) {
+      executed += 1;
+      const openRes = await traceCall(
+        {
+          label: `[${i + 1}/${lessonList.length}] Open · ${lesson.name ?? lesson.id}`,
+          method: "POST",
+          endpoint: API_ENDPOINTS.STUDENT.PROGRESS_OPEN_LESSON(lesson.id),
+        },
+        () => client.openLesson(lesson.id)
+      );
+      if (openRes.ok) {
+        succeeded += 1;
+        preOpenedIds.add(lesson.id);
+        const rawCreatedAt =
+          openRes.data && typeof openRes.data === "object" && typeof (openRes.data as Record<string, unknown>).createdAt === "string"
+            ? Date.parse(String((openRes.data as Record<string, unknown>).createdAt))
+            : NaN;
+        openedAtMap.set(lesson.id, Number.isFinite(rawCreatedAt) ? rawCreatedAt : Date.now());
+        sendEvent({
+          type: "step",
+          action: "open",
+          lessonId: lesson.id,
+          lessonName: lesson.name ?? lesson.id,
+          index: i,
+          total: lessonList.length,
+          trace: openRes.trace,
+        });
+      } else {
+        const kind = classifyTranslateError(
+          openRes.status,
+          openRes.error,
+          openRes.trace.messageCode
+        );
+        if (kind === "skip_cleanly") {
+          skipped += 1;
+          sendEvent({
+            type: "skip",
+            lessonId: lesson.id,
+            lessonName: lesson.name ?? lesson.id,
+            reason: `Bỏ qua tự động (${openRes.error})`,
+            index: i,
+            total: lessonList.length,
+          });
+          continue;
+        }
+        failed += 1;
+        if (stopOnError) shouldStop = true;
+        sendEvent({
+          type: "step",
+          action: "open",
+          lessonId: lesson.id,
+          lessonName: lesson.name ?? lesson.id,
+          index: i,
+          total: lessonList.length,
+          trace: openRes.trace,
+        });
+      }
+    }
+
+    let durationTime = lesson.durationTime;
+    let hasVideo = Boolean(lesson.hasVideo);
+    let hasReading = Boolean(lesson.hasReading);
+    let hasQuiz = Boolean(lesson.hasQuiz);
+    let videoCompleted = Boolean(lesson.videoCompleted);
+    let readingCompleted = Boolean(lesson.readingCompleted);
+    let quizCompleted = Boolean(lesson.quizCompleted);
+    let quizId = lesson.quizId;
+    let quizLockedUntil: string | undefined;
+    let rawReading: Record<string, unknown> | null = null;
+    let readingAiGrading = true;
+    let videoQuestions: QuizQuestionInput[] = [];
+    let existingVideoProgress: Record<string, unknown> | null = null;
+    let videoMinWatchPercent = 80;
+    let progressCreatedAtMs = openedAtMap.get(lesson.id) ?? Date.now();
+
+    // Step 1: GET /v1/student/progress/lessons/:lessonId
+    if (stepConfig.fetchStudyDetail && !aborted && !shouldStop) {
+      executed += 1;
+      const studyRes = await traceCall(
+        {
+          label: `[${i + 1}/${lessonList.length}] Study Detail · ${lesson.name ?? lesson.id}`,
+          method: "GET",
+          endpoint: API_ENDPOINTS.STUDENT.PROGRESS_LESSON_FOR_STUDY(lesson.id),
+        },
+        () => client.getLessonForStudy(lesson.id)
+      );
+
+      if (studyRes.ok) {
+        succeeded += 1;
+        const studyData =
+          studyRes.data && typeof studyRes.data === "object"
+            ? (studyRes.data as Record<string, unknown>)
+            : {};
+        const rawLesson =
+          studyData.lesson && typeof studyData.lesson === "object"
+            ? (studyData.lesson as Record<string, unknown>)
+            : {};
+        const rawProg =
+          studyData.progress && typeof studyData.progress === "object"
+            ? (studyData.progress as Record<string, unknown>)
+            : {};
+        const rawProgComps =
+          rawProg.components && typeof rawProg.components === "object"
+            ? (rawProg.components as Record<string, unknown>)
+            : {};
+        if (rawProgComps.video && typeof rawProgComps.video === "object") {
+          existingVideoProgress = rawProgComps.video as Record<string, unknown>;
+        }
+        if (typeof rawProg.createdAt === "string") {
+          const parsed = Date.parse(rawProg.createdAt);
+          if (Number.isFinite(parsed)) progressCreatedAtMs = parsed;
+        }
+        const rawVideo =
+          rawLesson.video && typeof rawLesson.video === "object"
+            ? (rawLesson.video as Record<string, unknown>)
+            : null;
+        if (rawVideo && Array.isArray(rawVideo.questions)) {
+          videoQuestions = rawVideo.questions as QuizQuestionInput[];
+        }
+        if (rawLesson.reading && typeof rawLesson.reading === "object") {
+          rawReading = rawLesson.reading as Record<string, unknown>;
+        }
+        const cs =
+          rawLesson.completionSettings && typeof rawLesson.completionSettings === "object"
+            ? (rawLesson.completionSettings as Record<string, unknown>)
+            : {};
+        let videoRequired = true;
+        let readingRequired = true;
+        let quizRequired = true;
+        if (cs.video && typeof cs.video === "object") {
+          const vObj = cs.video as Record<string, unknown>;
+          const mwp = vObj.minWatchPercent;
+          if (typeof mwp === "number" && mwp > 0) videoMinWatchPercent = mwp;
+          if (vObj.required === false) videoRequired = false;
+        }
+        if (cs.reading && typeof cs.reading === "object") {
+          const rObj = cs.reading as Record<string, unknown>;
+          readingAiGrading = rObj.aiGrading !== false;
+          if (rObj.required === false) readingRequired = false;
+        }
+        if (cs.quiz && typeof cs.quiz === "object") {
+          if ((cs.quiz as Record<string, unknown>).required === false) quizRequired = false;
+        }
+        const normalized = normalizeLesson(studyRes.data, i, sessionId);
+        if (normalized) {
+          durationTime = normalized.durationTime ?? durationTime;
+          hasVideo = normalized.hasVideo && videoRequired && normalized.videoRequired !== false;
+          hasReading = normalized.hasReading && readingRequired && normalized.readingRequired !== false;
+          hasQuiz = normalized.hasQuiz && quizRequired && normalized.quizRequired !== false;
+          videoCompleted = normalized.videoCompleted ?? videoCompleted;
+          readingCompleted = normalized.readingCompleted ?? readingCompleted;
+          quizCompleted = normalized.quizCompleted ?? quizCompleted;
+          quizId = normalized.quizId ?? quizId;
+          quizLockedUntil = normalized.quizLockedUntil;
+          if (skipCompleted && normalized.completed) {
+            skipped += 1;
+            sendEvent({
+              type: "step",
+              action: "study",
+              lessonId: lesson.id,
+              lessonName: lesson.name ?? lesson.id,
+              index: i,
+              total: lessonList.length,
+              trace: studyRes.trace,
+            });
+            sendEvent({
+              type: "skip",
+              lessonId: lesson.id,
+              lessonName: lesson.name ?? lesson.id,
+              reason: "Study detail xác nhận bài học đã COMPLETED",
+              index: i,
+              total: lessonList.length,
+            });
+            continue;
+          }
+        }
+      } else {
+        const kind = classifyTranslateError(
+          studyRes.status,
+          studyRes.error,
+          studyRes.trace.messageCode
+        );
+        if (kind === "skip_cleanly") {
+          skipped += 1;
+          sendEvent({
+            type: "skip",
+            lessonId: lesson.id,
+            lessonName: lesson.name ?? lesson.id,
+            reason: `Bỏ qua tự động (${studyRes.error})`,
+            index: i,
+            total: lessonList.length,
+          });
+          continue;
+        }
+        failed += 1;
+        if (stopOnError) shouldStop = true;
+      }
+
+      sendEvent({
+        type: "step",
+        action: "study",
+        lessonId: lesson.id,
+        lessonName: lesson.name ?? lesson.id,
+        index: i,
+        total: lessonList.length,
+        trace: studyRes.trace,
+      });
+    }
+
+    const noTypeHint = !hasVideo && !hasReading && !hasQuiz;
+    const quizLock = isQuizLockedNow(quizLockedUntil);
+    const shouldRunReading =
+      stepConfig.submitReading &&
+      (forceAllLessonSteps || hasReading || noTypeHint) &&
+      !(skipCompleted && readingCompleted && !forceAllLessonSteps) &&
+      !aborted &&
+      !shouldStop;
+    const shouldRunQuiz =
+      stepConfig.submitQuiz &&
+      (forceAllLessonSteps || hasQuiz) &&
+      !(skipCompleted && quizCompleted && !forceAllLessonSteps) &&
+      !quizLock.locked &&
+      !aborted &&
+      !shouldStop;
+    const shouldRunVideo =
+      stepConfig.submitVideo &&
+      (forceAllLessonSteps || hasVideo || noTypeHint) &&
+      !(skipCompleted && videoCompleted && !forceAllLessonSteps) &&
+      !aborted &&
+      !shouldStop;
+
+    if (stepConfig.submitQuiz && hasQuiz && !quizCompleted && quizLock.locked) {
+      skipped += 1;
+      sendEvent({
+        type: "skip",
+        lessonId: lesson.id,
+        lessonName: lesson.name ?? lesson.id,
+        reason: `Quiz đang bị khóa đến ${quizLock.untilText} — bỏ qua`,
+        index: i,
+        total: lessonList.length,
+      });
+    }
+
+    // SPEED BOOST: Run Reading + Quiz Chain IN PARALLEL with full Video pipeline (AI Qs + instant Auto-Fix + exact ms 3x wait)!
+    const readingPromise = shouldRunReading
+      ? completeLessonReading({
+          client,
+          lessonId: lesson.id,
+          lessonName: lesson.name ?? lesson.id,
+          sessionId,
+          courseId,
+          courseName: typeof courseName === "string" ? courseName : undefined,
+          labelPrefix: `[${i + 1}/${lessonList.length}]`,
+          rawReading,
+          readingAiGrading,
+          durationTime: durationTime ?? 600,
+          progressCreatedAtMs,
+          readingTemplate: payloadTemplates.reading,
+          aiConfig: (aiConfig as AiConfig | null) ?? null,
+          aiReady: Boolean(useAiForQuiz && aiConfig),
+          isAborted: () => aborted,
+          onEvent: (ev) =>
+            sendEvent({
+              ...ev,
+              index: i,
+              total: lessonList.length,
+            }),
+        }).then((rStats) => {
+          executed += rStats.executed;
+          succeeded += rStats.succeeded;
+          failed += rStats.failed;
+          readingCompleted = rStats.done;
+        })
+      : Promise.resolve();
+
+    const videoFullPromise = shouldRunVideo
+      ? completeLessonVideo({
+          client,
+          lessonId: lesson.id,
+          lessonName: lesson.name ?? lesson.id,
+          sessionId,
+          courseId,
+          courseName: typeof courseName === "string" ? courseName : undefined,
+          labelPrefix: `[${i + 1}/${lessonList.length}]`,
+          durationTime: durationTime ?? 600,
+          minWatchPercent: videoMinWatchPercent,
+          progressCreatedAtMs,
+          videoQuestions,
+          existingVideoProgress,
+          preSolvedVideoAnswers: null,
+          videoTemplate: payloadTemplates.video,
+          aiConfig: (aiConfig as AiConfig | null) ?? null,
+          aiReady: Boolean(useAiForQuiz && aiConfig),
+          waitForVideoDone: waitForVideoDone !== false,
+          retryIntervalSec: typeof videoRetryIntervalSec === "number" ? videoRetryIntervalSec : 5,
+          maxVideoWaitSec: typeof maxVideoWaitSec === "number" ? maxVideoWaitSec : 360,
+          stopOnError: Boolean(stopOnError),
+          isAborted: () => aborted,
+          onEvent: (ev) =>
+            sendEvent({
+              ...ev,
+              index: i,
+              total: lessonList.length,
+            }),
+        }).then((vRes) => {
+          executed += vRes.executed;
+          succeeded += vRes.succeeded;
+          failed += vRes.failed;
+          skipped += vRes.skipped;
+          if (vRes.shouldStop) shouldStop = true;
+        })
+      : Promise.resolve();
+
+    let preSolvedQuiz: Awaited<ReturnType<typeof solveQuizWithAi>> | null = null;
+    const quizPreSolvePromise =
+      shouldRunQuiz && useAiForQuiz && aiConfig && quizId
+        ? (async () => {
+            executed += 1;
+            const [quizFetchRes, unlockReadingContext] = await Promise.all([
+              traceCall(
+                {
+                  label: `[${i + 1}/${lessonList.length}] Get Quiz · ${lesson.name ?? lesson.id}`,
+                  method: "GET",
+                  endpoint: API_ENDPOINTS.STUDENT.QUIZ_BY_ID(quizId!),
+                },
+                () => client.getQuizById(quizId!)
+              ),
+              rawReading ? extractReadingPlainText(rawReading).catch(() => "") : Promise.resolve(""),
+            ]);
+            if (quizFetchRes.ok) succeeded += 1;
+            else {
+              failed += 1;
+              if (stopOnError) shouldStop = true;
+            }
+            sendEvent({
+              type: "step",
+              action: "quiz-fetch",
+              lessonId: lesson.id,
+              lessonName: lesson.name ?? lesson.id,
+              index: i,
+              total: lessonList.length,
+              trace: quizFetchRes.trace,
+            });
+            if (!quizFetchRes.ok || aborted || shouldStop) return;
+
+            executed += 1;
+            const aiStartedAt = Date.now();
+            let solved: Awaited<ReturnType<typeof solveQuizWithAi>> | null = null;
+            let aiError: string | undefined;
+            try {
+              solved = await solveQuizWithAi(
+                aiConfig as AiConfig,
+                quizFetchRes.data as QuizInput,
+                {
+                  courseName: typeof courseName === "string" ? courseName : undefined,
+                  lessonName: lesson.name,
+                  highAccuracy: true,
+                  readingContext: unlockReadingContext || undefined,
+                }
+              );
+            } catch (err: unknown) {
+              aiError = err instanceof Error ? err.message : String(err);
+            }
+
+            const aiOk = Boolean(solved && solved.missingQuestionIds.length === 0);
+            if (aiOk) {
+              succeeded += 1;
+              preSolvedQuiz = solved;
+            } else {
+              failed += 1;
+              if (stopOnError) shouldStop = true;
+            }
+
+            sendEvent({
+              type: "step",
+              action: "quiz-ai",
+              lessonId: lesson.id,
+              lessonName: lesson.name ?? lesson.id,
+              index: i,
+              total: lessonList.length,
+              trace: {
+                id: crypto.randomUUID(),
+                timestamp: new Date().toISOString(),
+                label: `[${i + 1}/${lessonList.length}] AI Solve Quiz (${solved?.usedModel ?? (aiConfig as AiConfig).model}) · ${lesson.name ?? lesson.id}`,
+                method: "POST",
+                endpoint: `/api/ai/solve-quiz [${solved?.usedModel ?? (aiConfig as AiConfig).provider}]`,
+                status: aiOk ? 200 : 502,
+                ok: aiOk,
+                durationMs: Date.now() - aiStartedAt,
+                response: solved
+                  ? {
+                      usedModel: solved.usedModel,
+                      attemptedModels: solved.attemptedModels,
+                      solvedCount: solved.solvedCount,
+                      totalQuestions: solved.totalQuestions,
+                      missingQuestionIds: solved.missingQuestionIds,
+                      missingDetails: solved.missingDetails,
+                      answers: solved.answers,
+                      reasons: solved.reasons,
+                    }
+                  : undefined,
+                error:
+                  aiError ||
+                  (solved && solved.missingQuestionIds.length > 0
+                    ? `AI bỏ sót ${solved.missingQuestionIds.length}/${solved.totalQuestions} câu${
+                        solved.missingDetails?.length
+                          ? ` [${solved.missingDetails.map((d) => `${d.shortKey}:${d.type}/${d.kind}`).join(", ")}]`
+                          : ""
+                      } — hủy nộp để không tốn lượt maxAttempts.`
+                    : undefined),
+              },
+            });
+          })()
+        : Promise.resolve();
+
+    const readingAndQuizChain = (async () => {
+      await Promise.all([readingPromise, quizPreSolvePromise]);
+
+      // Step 4: Submit Quiz ONLY AFTER Reading has passed
+      if (shouldRunQuiz && !aborted && !shouldStop) {
+        if (useAiForQuiz && aiConfig && quizId) {
+          if (preSolvedQuiz && (!hasReading || readingCompleted)) {
+            executed += 1;
+            const body = { answers: (preSolvedQuiz as Awaited<ReturnType<typeof solveQuizWithAi>>).answers };
+            const quizRes = await traceCall(
+              {
+                label: `[${i + 1}/${lessonList.length}] Submit AI Quiz · ${lesson.name ?? lesson.id}`,
+                method: "POST",
+                endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_QUIZ(lesson.id),
+                requestBody: body,
+              },
+              () => client.submitQuizProgress(lesson.id, body)
+            );
+            if (quizRes.ok) {
+              succeeded += 1;
+              sendEvent({
+                type: "step",
+                action: "quiz",
+                lessonId: lesson.id,
+                lessonName: lesson.name ?? lesson.id,
+                index: i,
+                total: lessonList.length,
+                trace: quizRes.trace,
+              });
+            } else {
+              const kind = classifyTranslateError(
+                quizRes.status,
+                quizRes.error,
+                quizRes.trace.messageCode
+              );
+              if (kind === "skip_cleanly") {
+                skipped += 1;
+                sendEvent({
+                  type: "skip",
+                  lessonId: lesson.id,
+                  lessonName: lesson.name ?? lesson.id,
+                  reason: `Bỏ qua Quiz (${quizRes.error})`,
+                  index: i,
+                  total: lessonList.length,
+                });
+              } else {
+                failed += 1;
+                if (stopOnError) shouldStop = true;
+                sendEvent({
+                  type: "step",
+                  action: "quiz",
+                  lessonId: lesson.id,
+                  lessonName: lesson.name ?? lesson.id,
+                  index: i,
+                  total: lessonList.length,
+                  trace: quizRes.trace,
+                });
+              }
+            }
+          }
+        } else {
+          executed += 1;
+          const body = interpolatePayload(payloadTemplates.quiz ?? {}, {
+            lessonId: lesson.id,
+            sessionId,
+            courseId,
+            quizId,
+          });
+          const quizRes = await traceCall(
+            {
+              label: `[${i + 1}/${lessonList.length}] Quiz · ${lesson.name ?? lesson.id}`,
+              method: "POST",
+              endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_QUIZ(lesson.id),
+              requestBody: body,
+            },
+            () => client.submitQuizProgress(lesson.id, body)
+          );
+          if (quizRes.ok) succeeded += 1;
+          else {
+            failed += 1;
+            if (stopOnError) shouldStop = true;
+          }
+          sendEvent({
+            type: "step",
+            action: "quiz",
+            lessonId: lesson.id,
+            lessonName: lesson.name ?? lesson.id,
+            index: i,
+            total: lessonList.length,
+            trace: quizRes.trace,
+          });
+        }
+      }
+    })();
+
+    await Promise.all([readingAndQuizChain, videoFullPromise]);
+  }
+
+  await sessionFlashcardPromise;
+
+  // Practices in session
+  if (stepConfig.submitPractice && !aborted && !shouldStop) {
+    for (let pIdx = 0; pIdx < practiceList.length && !aborted && !shouldStop; pIdx += 1) {
+      const practice = practiceList[pIdx];
+      if (!practice?.id) continue;
+      if (skipCompleted && practice.completed) {
+        skipped += 1;
+        sendEvent({
+          type: "skip",
+          practiceId: practice.id,
+          lessonName: practice.name ?? practice.id,
+          reason: "Practice đã hoàn thành",
+        });
+        continue;
+      }
+
+      executed += 1;
+      const body = interpolatePayload(payloadTemplates.practice ?? {}, {
+        sessionId,
+        practiceId: practice.id,
+        courseId,
+      });
+      const pracRes = await traceCall(
+        {
+          label: `Practice · ${practice.name ?? practice.id}`,
+          method: "POST",
+          endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_PRACTICE(sessionId, practice.id),
+          requestBody: body,
+        },
+        () => client.submitPracticeProgress(sessionId, practice.id, body)
+      );
+      if (pracRes.ok) succeeded += 1;
+      else {
+        failed += 1;
+        if (stopOnError) shouldStop = true;
+      }
+      sendEvent({
+        type: "step",
+        action: "practice",
+        practiceId: practice.id,
+        lessonName: practice.name ?? practice.id,
+        trace: pracRes.trace,
+      });
+    }
+  }
+
+  sendEvent({
+    type: "done",
+    sessionId,
+    executed,
+    succeeded,
+    failed,
+    skipped,
+    aborted,
+    stoppedOnError: shouldStop,
+    durationMs: Date.now() - runStartedAt,
+  });
+
+  res.end();
+});
+
+// ----------------------------------------------------------------------------
+// Full Course Auto-Sync & Sequential Auto-Progress Runner (NDJSON Streaming)
+// ----------------------------------------------------------------------------
+
+app.post("/api/lms/courses/:courseId/sync-run", async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId);
+  const {
+    courseName,
+    maxSessions = 0,
+    includeCompletedFlashcards = true,
+    steps = {},
+    waitForVideoDone = true,
+    videoRetryIntervalSec = 5,
+    maxVideoWaitSec = 360,
+    stopOnError = false,
+    delayMs = 50,
+    payloadTemplates = {},
+    aiConfig = null,
+    useAiForQuiz = true,
+  } = req.body ?? {};
+
+  const client = createLmsClient(req, {
+    delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 50,
+    maxRequests: 5000,
+  });
+
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  await runCourseAutoSync(req, res, client, {
+    courseId,
+    courseName: typeof courseName === "string" ? courseName : undefined,
+    maxSessions: typeof maxSessions === "number" ? maxSessions : 0,
+    includeCompletedFlashcards: includeCompletedFlashcards !== false,
+    steps: {
+      openLesson: steps.openLesson !== false,
+      submitVideo: steps.submitVideo !== false,
+      submitReading: steps.submitReading !== false,
+      submitQuiz: steps.submitQuiz !== false,
+      submitPractice: Boolean(steps.submitPractice),
+      submitFlashcard: steps.submitFlashcard !== false,
+    },
+    waitForVideoDone: waitForVideoDone !== false,
+    videoRetryIntervalSec:
+      typeof videoRetryIntervalSec === "number" ? videoRetryIntervalSec : 5,
+    maxVideoWaitSec:
+      typeof maxVideoWaitSec === "number" ? maxVideoWaitSec : 360,
+    stopOnError: Boolean(stopOnError),
+    payloadTemplates: payloadTemplates ?? {},
+    aiConfig: aiConfig ?? null,
+    useAiForQuiz: useAiForQuiz !== false,
+  });
+});
+
+// ----------------------------------------------------------------------------
+// Multi-Course Parallel Unlock Runner (NDJSON Streaming — overlaps video timers across courses!)
+// ----------------------------------------------------------------------------
+
+app.post("/api/lms/courses/multi-sync-run", async (req: Request, res: Response) => {
+  const {
+    courses = [],
+    maxSessions = 1,
+    includeCompletedFlashcards = true,
+    steps = {},
+    waitForVideoDone = true,
+    videoRetryIntervalSec = 5,
+    maxVideoWaitSec = 360,
+    stopOnError = false,
+    delayMs = 50,
+    payloadTemplates = {},
+    aiConfig = null,
+    useAiForQuiz = true,
+  } = req.body ?? {};
+
+  const targetCourses = Array.isArray(courses)
+    ? (courses as Array<{ courseId?: string; courseName?: string }>).filter(
+        (c) => typeof c?.courseId === "string" && c.courseId.trim()
+      )
+    : [];
+
+  if (targetCourses.length === 0) {
+    res.status(400).json({ ok: false, error: "Chọn ít nhất 1 khóa học để chạy song song." });
+    return;
+  }
+
+  const checkClient = createLmsClient(req);
+  if (!checkClient.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  let aborted = false;
+  res.on("close", () => {
+    if (!res.writableEnded) aborted = true;
+  });
+
+  const sendEvent = (event: Record<string, unknown>) => {
+    if (res.writableEnded) return;
+    res.write(`${JSON.stringify(event)}\n`);
+  };
+
+  const startedAt = Date.now();
+  sendEvent({
+    type: "multi-start",
+    courses: targetCourses,
+    timestamp: new Date().toISOString(),
+  });
+
+  await Promise.all(
+    targetCourses.map(async (tc) => {
+      const courseId = tc.courseId!.trim();
+      const courseName = typeof tc.courseName === "string" ? tc.courseName : courseId;
+      const client = createLmsClient(req, {
+        delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 50,
+        maxRequests: 3000,
+      });
+      try {
+        await runCourseAutoSync(
+          req,
+          res,
+          client,
+          {
+            courseId,
+            courseName,
+            maxSessions: typeof maxSessions === "number" ? maxSessions : 1,
+            includeCompletedFlashcards: includeCompletedFlashcards !== false,
+            steps: {
+              openLesson: steps.openLesson !== false,
+              submitVideo: steps.submitVideo !== false,
+              submitReading: steps.submitReading !== false,
+              submitQuiz: steps.submitQuiz !== false,
+              submitPractice: Boolean(steps.submitPractice),
+              submitFlashcard: steps.submitFlashcard !== false,
+            },
+            waitForVideoDone: waitForVideoDone !== false,
+            videoRetryIntervalSec:
+              typeof videoRetryIntervalSec === "number" ? videoRetryIntervalSec : 5,
+            maxVideoWaitSec:
+              typeof maxVideoWaitSec === "number" ? maxVideoWaitSec : 360,
+            stopOnError: Boolean(stopOnError),
+            payloadTemplates: payloadTemplates ?? {},
+            aiConfig: aiConfig ?? null,
+            useAiForQuiz: useAiForQuiz !== false,
+          },
+          {
+            sendEvent: (ev) => sendEvent({ ...ev, courseId, courseName }),
+            isAborted: () => aborted,
+          }
+        );
+      } catch (err) {
+        sendEvent({
+          type: "status",
+          courseId,
+          courseName,
+          message: `[${courseName}] Lỗi: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    })
+  );
+
+  sendEvent({
+    type: "multi-done",
+    totalCourses: targetCourses.length,
+    aborted,
+    durationMs: Date.now() - startedAt,
+  });
+  res.end();
+});
+
+// ----------------------------------------------------------------------------
+// Class Quiz Sessions (Quiz Đầu Giờ PRE_CLASS / Cuối Giờ POST_CLASS / Retake)
+// ----------------------------------------------------------------------------
+
+function extractActiveClasses(rawClasses: unknown[]): Array<{
+  classId: string;
+  className: string;
+  classCode: string;
+  status: string;
+  courseIds: string[];
+}> {
+  const out: Array<{
+    classId: string;
+    className: string;
+    classCode: string;
+    status: string;
+    courseIds: string[];
+  }> = [];
+  const seen = new Set<string>();
+  for (const row of rawClasses) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    const cls = r.class && typeof r.class === "object" ? (r.class as Record<string, unknown>) : {};
+    const classId = String(r.classId ?? cls.id ?? "").trim();
+    if (!classId || seen.has(classId)) continue;
+    seen.add(classId);
+    const courseIds = Array.isArray(cls.courseIds)
+      ? cls.courseIds.filter((x): x is string => typeof x === "string")
+      : [];
+    out.push({
+      classId,
+      className: String(cls.name ?? classId),
+      classCode: String(cls.classCode ?? cls.name ?? classId),
+      status: String(r.status ?? ""),
+      courseIds,
+    });
+  }
+  return out;
+}
+
+app.get("/api/lms/class-quizzes/live", async (req: Request, res: Response) => {
+  const client = createLmsClient(req, { delayMs: 30, maxRequests: 200 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
+    return;
+  }
+
+  const classesCall = await traceCall(
+    {
+      label: "Class Quiz · My Classes",
+      method: "GET",
+      endpoint: API_ENDPOINTS.STUDENT.STUDENT_CLASSES_MY,
+    },
+    () => client.getMyClasses()
+  );
+
+  const traces: ApiTraceEntry[] = [classesCall.trace];
+  if (!classesCall.ok) {
+    res.status(classesCall.status || 502).json({
+      ok: false,
+      error: classesCall.error,
+      traces,
+    });
+    return;
+  }
+
+  const classes = extractActiveClasses(classesCall.data);
+  const studyingClasses = classes.filter(
+    (c) => !c.status || c.status.toUpperCase() === "STUDYING"
+  );
+  const checkTargets = studyingClasses.length > 0 ? studyingClasses : classes;
+
+  // Check /current with no param + each studying classId in parallel
+  const checks = await Promise.allSettled([
+    client.getCurrentClassQuizSession(),
+    ...checkTargets.map((c) => client.getCurrentClassQuizSession({ classId: c.classId })),
+  ]);
+
+  const activeMap = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < checks.length; i += 1) {
+    const ch = checks[i];
+    if (ch.status !== "fulfilled" || !ch.value || typeof ch.value !== "object") continue;
+    const data = ch.value as Record<string, unknown>;
+    const sess = data.session && typeof data.session === "object"
+      ? (data.session as Record<string, unknown>)
+      : null;
+    const qsid = typeof sess?.id === "string" ? sess.id : "";
+    if (qsid && !activeMap.has(qsid)) {
+      const matchedClass = checkTargets.find((c) => c.classId === String(sess?.classId ?? ""));
+      activeMap.set(qsid, {
+        ...data,
+        className: matchedClass?.className ?? String(sess?.classId ?? ""),
+      });
+    }
+  }
+
+  res.json({
+    ok: true,
+    classes: checkTargets,
+    activeQuizzes: Array.from(activeMap.values()),
+    checkedAt: new Date().toISOString(),
+    traces,
+  });
+});
+
+app.get("/api/lms/class-quizzes/by-course/:courseId", async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId);
+  const client = createLmsClient(req, { delayMs: 30, maxRequests: 500 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
+    return;
+  }
+
+  const [clsCall, pdCall, slCall] = await Promise.all([
+    traceCall(
+      {
+        label: "Class Quiz · My Classes",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.STUDENT_CLASSES_MY,
+      },
+      () => client.getMyClasses()
+    ),
+    traceCall(
+      {
+        label: "Class Quiz · Course Progress",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.PROGRESS_COURSE_DETAIL(courseId),
+      },
+      () => client.getCourseProgressDetail(courseId)
+    ),
+    traceCall(
+      {
+        label: "Class Quiz · Sessions",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.SESSIONS_BY_COURSE(courseId),
+      },
+      () => client.getSessionsByCourse(courseId)
+    ),
+  ]);
+
+  const traces: ApiTraceEntry[] = [clsCall.trace, pdCall.trace, slCall.trace];
+  const classes = clsCall.ok ? extractActiveClasses(clsCall.data) : [];
+  const matchedClass =
+    classes.find((c) => c.courseIds.includes(courseId)) ?? classes[0] ?? null;
+
+  if (!matchedClass) {
+    res.json({
+      ok: true,
+      courseId,
+      classInfo: null,
+      items: [],
+      traces,
+    });
+    return;
+  }
+
+  const sessions = normalizeCourseSessions(courseId, {
+    progressDetail: pdCall.ok ? pdCall.data : undefined,
+    sessionsList: slCall.ok ? slCall.data : undefined,
+  });
+
+  const targetSessions = sessions.filter((s) => !s.locked);
+  const allItems: Array<Record<string, unknown>> = [];
+  const BATCH = 6;
+
+  for (let i = 0; i < targetSessions.length; i += BATCH) {
+    const slice = targetSessions.slice(i, i + BATCH);
+    const batchRes = await Promise.all(
+      slice.map(async (s) => {
+        try {
+          const data = (await client.getClassQuizSessionsBySession(
+            matchedClass.classId,
+            courseId,
+            s.id
+          )) as Record<string, unknown> | null;
+          const items = Array.isArray(data?.items) ? data!.items : [];
+          return items
+            .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
+            .map((it) => ({
+              ...it,
+              classId: matchedClass.classId,
+              className: matchedClass.className,
+              courseId,
+              sessionId: s.id,
+              sessionPosition: s.position,
+              sessionName: s.name,
+            }));
+        } catch {
+          return [];
+        }
+      })
+    );
+    for (const list of batchRes) {
+      allItems.push(...list);
+    }
+  }
+
+  allItems.sort((a, b) => {
+    const aActive = String(a.sessionStatus ?? "").toUpperCase() === "ACTIVE" ? 1 : 0;
+    const bActive = String(b.sessionStatus ?? "").toUpperCase() === "ACTIVE" ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    return Number(b.sessionPosition ?? 0) - Number(a.sessionPosition ?? 0);
+  });
+
+  res.json({
+    ok: true,
+    courseId,
+    classInfo: matchedClass,
+    items: allItems,
+    traces,
+  });
+});
+
+app.post("/api/lms/class-quizzes/ai-solve-submit", async (req: Request, res: Response) => {
+  const {
+    classId,
+    quizSessionId,
+    isRetake = false,
+    autoSubmit = true,
+    aiConfig,
+    courseName,
+  } = req.body ?? {};
+
+  if (!quizSessionId || typeof quizSessionId !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu quizSessionId." });
+    return;
+  }
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI ở mục Cài Đặt." });
+    return;
+  }
+
+  const client = createLmsClient(req, { delayMs: 40, maxRequests: 100 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
+    return;
+  }
+
+  const traces: ApiTraceEntry[] = [];
+  const startedAt = Date.now();
+
+  // 1. Fetch active quiz session (or start retake if requested)
+  const loadCall = await traceCall(
+    {
+      label: isRetake ? "Class Quiz · Start Retake" : "Class Quiz · Load Active",
+      method: isRetake ? "POST" : "GET",
+      endpoint: isRetake
+        ? API_ENDPOINTS.STUDENT.CLASS_QUIZ_SESSION_RETAKE
+        : API_ENDPOINTS.STUDENT.CLASS_QUIZ_SESSION_CURRENT,
+    },
+    () =>
+      isRetake
+        ? client.retakeClassQuizSession(quizSessionId)
+        : client.getCurrentClassQuizSession({
+            classId: typeof classId === "string" ? classId : undefined,
+            quizSessionId,
+          })
+  );
+  traces.push(loadCall.trace);
+
+  if (!loadCall.ok || !loadCall.data || typeof loadCall.data !== "object") {
+    res.status(loadCall.ok ? 404 : loadCall.status || 502).json({
+      ok: false,
+      error: loadCall.ok
+        ? "Quiz này hiện không còn mở (ACTIVE) hoặc đã hết thời gian."
+        : loadCall.error,
+      traces,
+    });
+    return;
+  }
+
+  const curData = loadCall.data as Record<string, unknown>;
+  const quizObj = curData.quiz && typeof curData.quiz === "object"
+    ? (curData.quiz as Record<string, unknown>)
+    : null;
+  const sessObj = curData.session && typeof curData.session === "object"
+    ? (curData.session as Record<string, unknown>)
+    : null;
+  const resolvedQuizSessionId = String(sessObj?.id ?? quizSessionId);
+  const rawQuestions = Array.isArray(quizObj?.questions) ? quizObj!.questions : [];
+
+  if (rawQuestions.length === 0) {
+    res.status(400).json({
+      ok: false,
+      error: "Không tìm thấy câu hỏi nào trong phiên Quiz lớp này.",
+      traces,
+    });
+    return;
+  }
+
+  // 2. Mark quiz session as opened (matches Rikkei LMS web flow)
+  await client.markClassQuizOpened(resolvedQuizSessionId).catch(() => {});
+
+  // 3. Normalize questions (embed mediaUrl as markdown image so multimodal Gemini inspects images!)
+  const quizInput: QuizInput = {
+    id: typeof quizObj?.id === "string" ? quizObj.id : resolvedQuizSessionId,
+    title: typeof quizObj?.title === "string" ? quizObj.title : "Class Quiz",
+    passThreshold: 100,
+    maxAttempts: 1,
+    questions: rawQuestions
+      .filter((q): q is Record<string, unknown> => Boolean(q && typeof q === "object"))
+      .map((q) => {
+        const baseContent = String(q.content ?? q.question ?? "");
+        const mediaUrl = typeof q.mediaUrl === "string" && q.mediaUrl.trim() ? q.mediaUrl.trim() : "";
+        const content = mediaUrl ? `${baseContent}\n![media](${mediaUrl})` : baseContent;
+        return {
+          ...(q as QuizQuestionInput),
+          id: String(q.id ?? q._id ?? ""),
+          content,
+        };
+      }),
+  };
+
+  // 4. Solve with AI (fast & accurate)
+  let solved: Awaited<ReturnType<typeof solveQuizWithAi>>;
+  try {
+    solved = await solveQuizWithAi(aiConfig as AiConfig, quizInput, {
+      courseName: typeof courseName === "string" ? courseName : undefined,
+      lessonName: quizInput.title,
+      highAccuracy: true,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(502).json({ ok: false, error: msg, traces });
+    return;
+  }
+
+  traces.push({
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    label: `AI Solve Class Quiz (${solved.usedModel}) · ${solved.solvedCount}/${solved.totalQuestions}`,
+    method: "POST",
+    endpoint: `/api/lms/class-quizzes/ai-solve-submit [${solved.usedModel}]`,
+    status: 200,
+    ok: solved.missingQuestionIds.length === 0,
+    durationMs: solved.durationMs,
+    response: {
+      usedModel: solved.usedModel,
+      solvedCount: solved.solvedCount,
+      totalQuestions: solved.totalQuestions,
+      missingQuestionIds: solved.missingQuestionIds,
+    },
+  });
+
+  // Format exact Rikkei LMS Class Quiz Submit DTO: { quizSessionId, answers: [{ questionId, selectedOptionIds }] }
+  const submitAnswers = solved.answers.map((a) => ({
+    questionId: a.questionId,
+    selectedOptionIds: a.selectedOptionIds ?? [],
+    ...(a.textAnswer ? { textAnswer: a.textAnswer } : {}),
+  }));
+
+  if (!autoSubmit) {
+    res.json({
+      ok: true,
+      submitted: false,
+      quizSessionId: resolvedQuizSessionId,
+      quizTitle: quizInput.title,
+      usedModel: solved.usedModel,
+      solvedCount: solved.solvedCount,
+      totalQuestions: solved.totalQuestions,
+      missingQuestionIds: solved.missingQuestionIds,
+      answers: submitAnswers,
+      reasons: solved.reasons,
+      durationMs: Date.now() - startedAt,
+      traces,
+    });
+    return;
+  }
+
+  // 5. Submit directly to POST /v1/student/class-quiz-sessions/submit
+  const submitPayload = {
+    quizSessionId: resolvedQuizSessionId,
+    answers: submitAnswers,
+  };
+  const submitCall = await traceCall(
+    {
+      label: `Class Quiz · Submit (${submitAnswers.length} câu)`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.CLASS_QUIZ_SESSION_SUBMIT,
+      requestBody: submitPayload,
+    },
+    () => client.submitClassQuizSession(submitPayload)
+  );
+  traces.push(submitCall.trace);
+
+  if (!submitCall.ok) {
+    res.status(submitCall.status || 502).json({
+      ok: false,
+      error: submitCall.error,
+      usedModel: solved.usedModel,
+      solvedCount: solved.solvedCount,
+      totalQuestions: solved.totalQuestions,
+      traces,
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    submitted: true,
+    quizSessionId: resolvedQuizSessionId,
+    quizTitle: quizInput.title,
+    usedModel: solved.usedModel,
+    solvedCount: solved.solvedCount,
+    totalQuestions: solved.totalQuestions,
+    missingQuestionIds: solved.missingQuestionIds,
+    result: submitCall.data,
+    durationMs: Date.now() - startedAt,
+    traces,
+  });
+});
+
+// ----------------------------------------------------------------------------
+// LMS Homework Viewer, AI Solution Solver (with AI-0 / 0đ Striker) & GitHub PAT Pusher
+// ----------------------------------------------------------------------------
+
+app.get("/api/lms/sessions/:sessionId/homeworks", async (req: Request, res: Response) => {
+  const sessionId = String(req.params.sessionId);
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const [hwCall, subsCall, orderOptCall] = await Promise.all([
+    traceCall(
+      {
+        label: `Homework Session ${sessionId.slice(-6)}`,
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.HOMEWORK_BY_SESSION(sessionId),
+      },
+      () => client.getHomeworkBySession(sessionId)
+    ),
+    traceCall(
+      {
+        label: `Homework Submissions ${sessionId.slice(-6)}`,
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.HOMEWORK_SUBMISSIONS(sessionId),
+      },
+      () => client.getHomeworkSubmissions(sessionId)
+    ),
+    traceCall(
+      {
+        label: `Homework Order Options ${sessionId.slice(-6)}`,
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.HOMEWORK_ORDER_OPTIONS(sessionId),
+      },
+      () => client.getHomeworkOrderOptions(sessionId)
+    ),
+  ]);
+
+  const traces = [hwCall.trace, subsCall.trace, orderOptCall.trace];
+  if (!hwCall.ok) {
+    res.status(hwCall.status || 502).json({
+      ok: false,
+      error: hwCall.error,
+      traces,
+    });
+    return;
+  }
+
+  const rawData =
+    hwCall.data && typeof hwCall.data === "object"
+      ? (hwCall.data as Record<string, unknown>)
+      : {};
+  const rawItems = Array.isArray(rawData.items) ? rawData.items : [];
+  const submissions = subsCall.ok && Array.isArray(subsCall.data) ? subsCall.data : [];
+
+  const items = rawItems
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .map((item) => {
+      const description = typeof item.description === "string" ? item.description : "";
+      const sanitized = sanitizeHomeworkDescription(description);
+      const starterUrls = extractGithubStarterUrls(description);
+      return {
+        ...item,
+        id: String(item.id ?? item._id ?? ""),
+        sanitized,
+        starterUrls,
+      };
+    });
+
+  const orderData =
+    orderOptCall.ok && orderOptCall.data && typeof orderOptCall.data === "object"
+      ? (orderOptCall.data as Record<string, unknown>)
+      : null;
+
+  res.json({
+    ok: true,
+    sessionId,
+    items,
+    progress: rawData.progress ?? null,
+    canOrder: Boolean(rawData.canOrder),
+    sessionResult: rawData.sessionResult ?? null,
+    defaultDueAt: typeof rawData.defaultDueAt === "string" ? rawData.defaultDueAt : null,
+    submissions,
+    orderOptions: orderData && Array.isArray(orderData.items) ? orderData.items : [],
+    traces,
+  });
+});
+
+app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId);
+  const client = createLmsClient(req, { delayMs: 40, maxRequests: 500 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+
+  const [pdCall, slCall] = await Promise.all([
+    traceCall(
+      {
+        label: "HW Scan · Progress Detail",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.PROGRESS_COURSE_DETAIL(courseId),
+      },
+      () => client.getCourseProgressDetail(courseId)
+    ),
+    traceCall(
+      {
+        label: "HW Scan · Sessions",
+        method: "GET",
+        endpoint: API_ENDPOINTS.STUDENT.SESSIONS_BY_COURSE(courseId),
+      },
+      () => client.getSessionsByCourse(courseId)
+    ),
+  ]);
+
+  const sessions = normalizeCourseSessions(courseId, {
+    progressDetail: pdCall.ok ? pdCall.data : undefined,
+    sessionsList: slCall.ok ? slCall.data : undefined,
+  });
+
+  // Scan unlocked sessions (and practice sessions) in concurrent batches of 5
+  const candidateSessions = sessions.filter((s) => !s.locked);
+  const results: Array<{
+    sessionId: string;
+    sessionName: string;
+    position: number;
+    totalCount: number;
+    submittedCount: number;
+    progressPct: number;
+    canOrder: boolean;
+    defaultDueAt: string | null;
+    closed: boolean;
+    sessionResultStatus: string | null;
+  }> = [];
+
+  const BATCH = 5;
+  for (let i = 0; i < candidateSessions.length; i += BATCH) {
+    const slice = candidateSessions.slice(i, i + BATCH);
+    const batchRes = await Promise.all(
+      slice.map(async (s) => {
+        try {
+          const data = (await client.getHomeworkBySession(s.id)) as Record<string, unknown> | null;
+          if (!data || typeof data !== "object") return null;
+          const items = Array.isArray(data.items) ? data.items : [];
+          const prog =
+            data.progress && typeof data.progress === "object"
+              ? (data.progress as Record<string, unknown>)
+              : {};
+          const sr =
+            data.sessionResult && typeof data.sessionResult === "object"
+              ? (data.sessionResult as Record<string, unknown>)
+              : null;
+          const totalCount =
+            typeof prog.totalCount === "number" ? prog.totalCount : items.length;
+          if (totalCount === 0 && !data.canOrder) return null;
+          return {
+            sessionId: s.id,
+            sessionName: s.name,
+            position: s.position,
+            totalCount,
+            submittedCount: typeof prog.submittedCount === "number" ? prog.submittedCount : 0,
+            progressPct: typeof prog.progressPct === "number" ? prog.progressPct : 0,
+            canOrder: Boolean(data.canOrder),
+            defaultDueAt: typeof data.defaultDueAt === "string" ? data.defaultDueAt : null,
+            closed: Boolean(sr?.closedAt),
+            sessionResultStatus: typeof sr?.status === "string" ? sr.status : null,
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+    for (const r of batchRes) {
+      if (r) results.push(r);
+    }
+  }
+
+  results.sort((a, b) => b.position - a.position);
+
+  res.json({
+    ok: true,
+    courseId,
+    sessionsWithHomework: results,
+    traces: [pdCall.trace, slCall.trace],
+  });
+});
+
+app.post("/api/lms/homework/submit", async (req: Request, res: Response) => {
+  const { sessionId, homeworkId, githubUrl, branch = "main" } = req.body ?? {};
+  if (!sessionId || !homeworkId || !githubUrl) {
+    res.status(400).json({
+      ok: false,
+      error: "Thiếu sessionId, homeworkId hoặc githubUrl để nộp bài tập.",
+    });
+    return;
+  }
+
+  const cleanUrl = String(githubUrl).trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) {
+    res.status(400).json({
+      ok: false,
+      error: "Đường dẫn bài làm phải bắt đầu bằng https:// hoặc http://",
+    });
+    return;
+  }
+
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
+    return;
+  }
+
+  // Exact verified Rikkei LMS DTO: { sessionId, homeworkId, githubUrl, branch: "main" }
+  const payload = {
+    sessionId: String(sessionId),
+    homeworkId: String(homeworkId),
+    githubUrl: cleanUrl,
+    branch: typeof branch === "string" && branch.trim() ? branch.trim() : "main",
+  };
+
+  const result = await traceCall(
+    {
+      label: `Submit Homework ${String(homeworkId).slice(-6)}`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.HOMEWORK_SUBMIT,
+      requestBody: payload,
+    },
+    () => client.submitHomework(payload)
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/lms/homework/order", async (req: Request, res: Response) => {
+  const { sessionId, homeworkId } = req.body ?? {};
+  if (!sessionId || !homeworkId) {
+    res.status(400).json({ ok: false, error: "Thiếu sessionId hoặc homeworkId." });
+    return;
+  }
+
+  const client = createLmsClient(req);
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
+    return;
+  }
+
+  const payload = { sessionId: String(sessionId), homeworkId: String(homeworkId) };
+  const result = await traceCall(
+    {
+      label: `Order Homework ${String(homeworkId).slice(-6)}`,
+      method: "POST",
+      endpoint: API_ENDPOINTS.STUDENT.HOMEWORK_ORDER,
+      requestBody: payload,
+    },
+    () => client.orderHomework(payload)
+  );
+
+  res.status(result.ok ? 200 : result.status || 502).json({
+    ok: result.ok,
+    data: result.ok ? result.data : null,
+    error: result.ok ? undefined : result.error,
+    traces: [result.trace],
+  });
+});
+
+app.post("/api/ai/solve-homework", async (req: Request, res: Response) => {
+  const {
+    aiConfig,
+    title,
+    description,
+    courseName,
+    sessionName,
+    sessionPosition,
+    starterFiles,
+    existingRepoFiles,
+    extraInstruction,
+    customStripLines,
+  } = req.body ?? {};
+
+  if (!aiConfig || !aiConfig.provider) {
+    res.status(400).json({ ok: false, error: "Chưa cấu hình AI ở mục Cài Đặt." });
+    return;
+  }
+  if (!description || typeof description !== "string") {
+    res.status(400).json({ ok: false, error: "Thiếu nội dung đề bài tập." });
+    return;
+  }
+
+  const startedAt = Date.now();
+  try {
+    const solved = await solveHomeworkWithAi(aiConfig as AiConfig, {
+      title: typeof title === "string" ? title : "Bài tập lập trình",
+      description,
+      courseName: typeof courseName === "string" ? courseName : undefined,
+      sessionName: typeof sessionName === "string" ? sessionName : undefined,
+      sessionPosition: typeof sessionPosition === "number" ? sessionPosition : undefined,
+      starterFiles: Array.isArray(starterFiles)
+        ? (starterFiles as GithubFileInput[])
+        : undefined,
+      existingRepoFiles: Array.isArray(existingRepoFiles)
+        ? (existingRepoFiles as GithubFileInput[])
+        : undefined,
+      extraInstruction: typeof extraInstruction === "string" ? extraInstruction : undefined,
+      customStripLines: Array.isArray(customStripLines)
+        ? (customStripLines as string[])
+        : undefined,
+    });
+
+    const trace: ApiTraceEntry = {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      label: `AI Solve Homework (${solved.usedModel}) · ${solved.files.length} tệp`,
+      method: "POST",
+      endpoint: `/api/ai/solve-homework [${solved.usedModel}]`,
+      status: 200,
+      ok: true,
+      durationMs: solved.durationMs,
+      response: {
+        usedModel: solved.usedModel,
+        suggestedRepoName: solved.suggestedRepoName,
+        removedPolicyLines: solved.removedPolicyLines,
+        files: solved.files.map((f) => ({ path: f.path, length: f.content.length })),
+      },
+    };
+
+    res.json({ ok: true, ...solved, traces: [trace] });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(502).json({
+      ok: false,
+      error: msg,
+      traces: [
+        {
+          id: crypto.randomUUID(),
+          timestamp: new Date().toISOString(),
+          label: `AI Solve Homework`,
+          method: "POST",
+          endpoint: `/api/ai/solve-homework`,
+          status: 502,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          error: msg,
+        },
+      ],
+    });
+  }
+});
+
+app.post("/api/homework/run-python", async (req: Request, res: Response) => {
+  const { files = [], entryFile, stdin = "" } = req.body ?? {};
+  if (!Array.isArray(files) || files.length === 0 || typeof entryFile !== "string" || !entryFile.trim()) {
+    res.status(400).json({ ok: false, error: "Thiếu danh sách tệp hoặc tên file Python cần chạy." });
+    return;
+  }
+
+  const startedAt = Date.now();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rikkei-hw-run-"));
+  try {
+    const cleanEntry = entryFile.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!cleanEntry || cleanEntry.includes("..") || path.isAbsolute(cleanEntry)) {
+      res.status(400).json({ ok: false, error: "Đường dẫn file không hợp lệ." });
+      return;
+    }
+
+    for (const raw of files.slice(0, 30)) {
+      if (!raw || typeof raw !== "object") continue;
+      const f = raw as { path?: unknown; content?: unknown };
+      const rel = String(f.path ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
+      const dest = path.resolve(tmpDir, rel);
+      if (!dest.startsWith(tmpDir)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, String(f.content ?? ""), "utf8");
+    }
+
+    const { spawn } = await import("node:child_process");
+    const result = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(PYTHON_BIN, [cleanEntry], {
+        cwd: tmpDir,
+        env: {
+          ...process.env,
+          PYTHONPATH: tmpDir,
+          PYTHONIOENCODING: "utf-8",
+          PYTHONUTF8: "1",
+        },
+        windowsHide: true,
+      });
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        resolve({
+          exitCode: 124,
+          stdout,
+          stderr: `${stderr}\n[Timeout 8s: chương trình đang chờ thêm input() hoặc lặp vô hạn]`.trim(),
+        });
+      }, 8_000);
+
+      child.stdout.on("data", (d) => {
+        if (stdout.length < 256_000) stdout += String(d);
+      });
+      child.stderr.on("data", (d) => {
+        if (stderr.length < 256_000) stderr += String(d);
+      });
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ exitCode: 1, stdout, stderr: err.message });
+      });
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ exitCode: typeof code === "number" ? code : 1, stdout, stderr });
+      });
+
+      if (typeof stdin === "string" && stdin.length > 0) {
+        child.stdin.write(stdin.endsWith("\n") ? stdin : `${stdin}\n`);
+      }
+      child.stdin.end();
+    });
+
+    res.json({
+      ok: result.exitCode === 0,
+      entryFile: cleanEntry,
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      durationMs: Date.now() - startedAt,
+    });
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+});
+
+app.post("/api/homework/test-python", async (req: Request, res: Response) => {
+  const { files = [], testFile } = req.body ?? {};
+  if (!Array.isArray(files) || files.length === 0) {
+    res.status(400).json({ ok: false, error: "Chưa có tệp nào để chạy kiểm tra Python." });
+    return;
+  }
+
+  const startedAt = Date.now();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rikkei-hw-test-"));
+  try {
+    const pyFiles: string[] = [];
+    const fileContentMap = new Map<string, string>();
+    const detectedTestFiles: string[] = [];
+    const forcedTestFile = typeof testFile === "string" && testFile.trim() ? testFile.trim() : "";
+
+    const TEST_FILE_RE =
+      /(?:^|\/)(?:kiem_tra[^/]*|test_[^/]+|[^/]+_test|tests?)\.py$/i;
+
+    for (const raw of files.slice(0, 30)) {
+      if (!raw || typeof raw !== "object") continue;
+      const f = raw as { path?: unknown; content?: unknown };
+      const rel = String(f.path ?? "")
+        .replace(/\\/g, "/")
+        .replace(/^\/+|\/+$/g, "");
+      if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
+      const dest = path.resolve(tmpDir, rel);
+      if (!dest.startsWith(tmpDir)) continue;
+      const contentStr = String(f.content ?? "");
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, contentStr, "utf8");
+      if (rel.toLowerCase().endsWith(".py")) {
+        pyFiles.push(rel);
+        fileContentMap.set(rel, contentStr);
+        if (TEST_FILE_RE.test(rel)) {
+          detectedTestFiles.push(rel);
+        }
+      }
+    }
+
+    const targets = forcedTestFile ? [forcedTestFile] : detectedTestFiles;
+    if (targets.length === 0) {
+      res.json({
+        ok: true,
+        syntaxOk: true,
+        ranTestFile: null,
+        testRuns: [],
+        totalPassedItems: 0,
+        totalFailedItems: 0,
+        exitCode: 0,
+        stdout: "Không có file test có sẵn trong thư mục (chỉ chạy đúng file test sẵn có như kiem_tra.py, test_*.py).",
+        stderr: "",
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    const env = {
+      ...process.env,
+      PYTHONPATH: tmpDir,
+      PYTHONIOENCODING: "utf-8",
+      PYTHONUTF8: "1",
+    };
+
+    const runPy = async (args: string[], timeoutMs = 10_000) => {
+      try {
+        const { stdout, stderr } = await execFileAsync(PYTHON_BIN, args, {
+          cwd: tmpDir,
+          timeout: timeoutMs,
+          maxBuffer: 1024 * 1024,
+          env,
+          windowsHide: true,
+        });
+        return { exitCode: 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
+      } catch (err: unknown) {
+        const e = err as {
+          code?: number | string;
+          stdout?: string;
+          stderr?: string;
+          killed?: boolean;
+          message?: string;
+        };
+        return {
+          exitCode: typeof e.code === "number" ? e.code : 1,
+          stdout: String(e.stdout ?? ""),
+          stderr:
+            String(e.stderr ?? "") ||
+            (e.killed ? `Quá thời gian chạy ${Math.round(timeoutMs / 1000)} giây (timeout).` : e.message || String(err)),
+        };
+      }
+    };
+
+    const parseTestOutputItems = (stdout: string, stderr: string) => {
+      const passedItems: string[] = [];
+      const failedItems: string[] = [];
+      const lines = `${stdout}\n${stderr}`.split(/\r?\n/);
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+
+        if (/^(?:ĐẠT|DAT|PASS|\[PASS\]|✓|✔)\s*[|:\-–]?\s*/i.test(line)) {
+          const clean = line.replace(/^(?:ĐẠT|DAT|PASS|\[PASS\]|✓|✔)\s*[|:\-–]?\s*/i, "").trim();
+          if (clean) passedItems.push(clean);
+          continue;
+        }
+        if (/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|FAIL|FAILED|\[FAIL\]|✕|✖|✗|LỖI)\s*[|:\-–]?\s*/i.test(line)) {
+          const clean = line
+            .replace(/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|FAIL|FAILED|\[FAIL\]|✕|✖|✗|LỖI)\s*[|:\-–]?\s*/i, "")
+            .trim();
+          if (clean) failedItems.push(clean);
+          continue;
+        }
+
+        const utMatch = line.match(/^(\S+\s*(?:\([^)]+\))?)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$/i);
+        if (utMatch) {
+          const name = utMatch[1].trim();
+          const verdict = utMatch[2].toLowerCase();
+          if (verdict === "ok") passedItems.push(name);
+          else if (verdict.startsWith("fail") || verdict.startsWith("error")) failedItems.push(`${name} (${utMatch[2]})`);
+          continue;
+        }
+
+        const ptMatch = line.match(/^([^\s]+::[^\s]+)\s+(PASSED|FAILED|ERROR)\b/i);
+        if (ptMatch) {
+          if (ptMatch[2].toUpperCase() === "PASSED") passedItems.push(ptMatch[1]);
+          else failedItems.push(`${ptMatch[1]} (${ptMatch[2]})`);
+        }
+      }
+
+      return { passedItems, failedItems };
+    };
+
+    // Run ONLY the exact existing test files as-is (no extra synthetic tests or unrelated file checks)
+    const testRuns: Array<{
+      file: string;
+      runner: string;
+      ok: boolean;
+      exitCode: number;
+      durationMs: number;
+      stdout: string;
+      stderr: string;
+      passedItems: string[];
+      failedItems: string[];
+    }> = [];
+
+    // Minimal runner that ONLY executes existing `def test_*()` functions defined inside the test file (used when pytest isn't installed)
+    const callExistingTestFnsCode = [
+      "import importlib.util, inspect, sys, traceback",
+      "path = sys.argv[1]",
+      "spec = importlib.util.spec_from_file_location('_user_test_mod', path)",
+      "mod = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(mod)",
+      "fns = [(n, fn) for n, fn in inspect.getmembers(mod, inspect.isfunction) if n.startswith('test_') and fn.__module__ == mod.__name__]",
+      "failed = 0",
+      "for name, fn in fns:",
+      "    try:",
+      "        fn()",
+      "        print(f'ĐẠT | {name}')",
+      "    except Exception as e:",
+      "        failed += 1",
+      "        msg = str(e).strip() or type(e).__name__",
+      "        print(f'CHƯA ĐẠT | {name}: {msg}')",
+      "        traceback.print_exc()",
+      "sys.exit(1 if failed else 0)",
+    ].join("\n");
+
+    for (const tf of targets) {
+      const tfStart = Date.now();
+      const src = fileContentMap.get(tf) ?? "";
+      const usesUnittest = /\b(?:import\s+unittest|from\s+unittest)\b/.test(src);
+      const usesPytest = /\bimport\s+pytest\b|\bfrom\s+pytest\b/.test(src);
+      const hasDefTest = /^\s*def\s+test_[a-zA-Z0-9_]*\s*\(/m.test(src);
+      const hasMainGuard = /if\s+__name__\s*==\s*['"]__main__['"]/.test(src);
+
+      let runner = "python";
+      let runRes: { exitCode: number; stdout: string; stderr: string };
+
+      if (usesUnittest) {
+        runner = "unittest";
+        runRes = await runPy(["-m", "unittest", "-v", tf]);
+      } else if (usesPytest || (hasDefTest && !hasMainGuard)) {
+        // Pytest-style test file (e.g. `def test_...(): assert ...`): run pytest -v, fallback to calling its own test_*() functions
+        runner = "pytest";
+        runRes = await runPy(["-m", "pytest", "-v", tf]);
+        if (runRes.exitCode !== 0 && /no module named pytest/i.test(runRes.stderr)) {
+          runner = "test-fn";
+          runRes = await runPy(["-c", callExistingTestFnsCode, tf]);
+        }
+      } else {
+        runner = "python";
+        runRes = await runPy([tf]);
+      }
+
+      const { passedItems, failedItems } = parseTestOutputItems(runRes.stdout, runRes.stderr);
+      const runOk = runRes.exitCode === 0 && failedItems.length === 0;
+      testRuns.push({
+        file: tf,
+        runner,
+        ok: runOk,
+        exitCode: runRes.exitCode,
+        durationMs: Date.now() - tfStart,
+        stdout: runRes.stdout,
+        stderr: runRes.stderr,
+        passedItems,
+        failedItems,
+      });
+    }
+
+    const allOk = testRuns.every((r) => r.ok);
+    const totalPassedItems = testRuns.reduce((acc, r) => acc + r.passedItems.length, 0);
+    const totalFailedItems = testRuns.reduce((acc, r) => acc + r.failedItems.length, 0);
+    const combinedStdout = testRuns
+      .map((r) => `=== ${r.file} (${r.runner}, ${r.ok ? "PASS" : "FAIL"}) ===\n${r.stdout.trim()}`)
+      .join("\n\n");
+    const combinedStderr = testRuns
+      .filter((r) => r.stderr.trim())
+      .map((r) => `=== ${r.file} stderr ===\n${r.stderr.trim()}`)
+      .join("\n\n");
+
+    res.json({
+      ok: allOk,
+      syntaxOk: true,
+      ranTestFile: targets.join(", "),
+      testRuns,
+      totalPassedItems,
+      totalFailedItems,
+      exitCode: allOk ? 0 : 1,
+      stdout: combinedStdout,
+      stderr: combinedStderr,
+      durationMs: Date.now() - startedAt,
+    });
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+});
+
+app.post("/api/github/folder-files", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? req.header("x-github-token") ?? "");
+  const { owner, repo, branch, folderPath } = req.body ?? {};
+  try {
+    const result = await fetchGithubRepoFolderFiles(token, {
+      owner: String(owner ?? ""),
+      repo: String(repo ?? ""),
+      branch: typeof branch === "string" ? branch : undefined,
+      folderPath: typeof folderPath === "string" ? folderPath : undefined,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/github/folders", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? req.header("x-github-token") ?? "");
+  const { owner, repo, branch } = req.body ?? {};
+  try {
+    const result = await listGithubFolders(token, {
+      owner: String(owner ?? ""),
+      repo: String(repo ?? ""),
+      branch: typeof branch === "string" ? branch : undefined,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/github/verify", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? req.header("x-github-token") ?? "");
+  try {
+    const user = await verifyGithubToken(token);
+    res.json({ ok: true, user });
+  } catch (err: unknown) {
+    res.status(401).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/github/repos", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? req.header("x-github-token") ?? "");
+  try {
+    const repos = await listGithubRepos(token);
+    res.json({ ok: true, repos });
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/github/create-repo", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? req.header("x-github-token") ?? "");
+  const { name, description, isPrivate = false } = req.body ?? {};
+  try {
+    const repo = await createGithubRepo(token, {
+      name: String(name ?? ""),
+      description: typeof description === "string" ? description : undefined,
+      isPrivate: Boolean(isPrivate),
+    });
+    res.json({ ok: true, repo });
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/github/fetch-starter", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? req.header("x-github-token") ?? "");
+  const url = String(req.body?.url ?? "");
+  if (!url) {
+    res.status(400).json({ ok: false, error: "Thiếu đường dẫn starter GitHub." });
+    return;
+  }
+  try {
+    const result = await fetchGithubStarterFiles(url, token || undefined);
+    res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post("/api/github/push", async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? req.header("x-github-token") ?? "");
+  const { owner, repo, branch, folderPath, commitMessage, files, createIfMissing = true } =
+    req.body ?? {};
+  const startedAt = Date.now();
+  try {
+    const pushed = await pushFilesToGithub(token, {
+      owner: typeof owner === "string" ? owner : undefined,
+      repo: String(repo ?? ""),
+      branch: typeof branch === "string" ? branch : undefined,
+      folderPath: typeof folderPath === "string" ? folderPath : undefined,
+      commitMessage: typeof commitMessage === "string" ? commitMessage : undefined,
+      files: Array.isArray(files) ? (files as GithubFileInput[]) : [],
+      createIfMissing: createIfMissing !== false,
+    });
+    res.json({
+      ...pushed,
+      traces: [
+        {
+          id: crypto.randomUUID(),
+          timestamp: new Date().toISOString(),
+          label: `GitHub Push · ${pushed.owner}/${pushed.repo} (${pushed.pushedFiles.length} tệp)`,
+          method: "PUT",
+          endpoint: pushed.submitUrl,
+          status: 200,
+          ok: true,
+          durationMs: Date.now() - startedAt,
+          response: {
+            submitUrl: pushed.submitUrl,
+            branch: pushed.branch,
+            files: pushed.pushedFiles.map((f) => f.path),
+          },
+        },
+      ],
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(502).json({
+      ok: false,
+      error: msg,
+      traces: [
+        {
+          id: crypto.randomUUID(),
+          timestamp: new Date().toISOString(),
+          label: `GitHub Push · ${String(repo ?? "")}`,
+          method: "PUT",
+          endpoint: `https://api.github.com/repos/${String(repo ?? "")}`,
+          status: 502,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          error: msg,
+        },
+      ],
+    });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// Static Frontend (Production build in web/dist)
+// ----------------------------------------------------------------------------
+
+if (fs.existsSync(path.join(DIST_DIR, "index.html"))) {
+  // Never cache index.html so browser refreshes immediately pick up new Vite hashed bundles
+  app.use(
+    "/assets",
+    express.static(path.join(DIST_DIR, "assets"), {
+      maxAge: "365d",
+      immutable: true,
+    })
+  );
+  app.use(
+    express.static(DIST_DIR, {
+      index: false,
+      setHeaders: (res) => {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      },
+    })
+  );
+  app.get("*", (req: Request, res: Response) => {
+    if (req.path.startsWith("/api/")) {
+      res.status(404).json({ ok: false, error: `Route not found: ${req.path}` });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.sendFile(path.join(DIST_DIR, "index.html"));
+  });
+} else {
+  app.get("/", (_req: Request, res: Response) => {
+    res.type("html").send(`<!doctype html>
+<html><body style="font-family:system-ui;background:#0f172a;color:#e2e8f0;padding:32px">
+<h2>Rikkei LMS Session Unlocker — API Bridge Running</h2>
+<p>Frontend dev server: <a style="color:#38bdf8" href="http://127.0.0.1:5173">http://127.0.0.1:5173</a></p>
+<p>Hoặc chạy <code>npm run build</code> rồi mở lại trang này.</p>
+</body></html>`);
+  });
+}
+
+app.listen(PORT, HOST, () => {
+  console.log(`[lms-web-server] Bound to http://${HOST}:${PORT}`);
+  console.log(`[lms-web-server] Direct API client: ${API_CLIENT_PATH}`);
+  console.log(`[lms-web-server] API .env target:   ${API_ENV_PATH}`);
+});

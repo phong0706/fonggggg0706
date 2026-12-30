@@ -1,0 +1,26 @@
+# Production Backend Container (Node 22 + Python 3 + pytest)
+# Ready for Render Free Web Service / Railway / Fly.io
+FROM node:22-slim
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 python3-pytest ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Copy LMS API client (untouched) and web backend
+COPY api ./api
+COPY web/package.json web/package-lock.json ./web/
+
+WORKDIR /app/web
+RUN npm ci --include=dev
+
+COPY web ./
+RUN npm run build
+
+ENV NODE_ENV=production
+ENV HOST=0.0.0.0
+ENV PYTHON_BIN=python3
+EXPOSE 3456
+
+CMD ["npm", "run", "start"]
