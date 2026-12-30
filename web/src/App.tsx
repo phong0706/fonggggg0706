@@ -408,30 +408,74 @@ export default function App() {
     [config, appendTraces, showToast]
   );
 
-  const handleVerify = useCallback(async () => {
-    if (!config.accessToken.trim()) {
-      setActiveTab("settings");
-      showToast("info", "Hãy dán Rikkei LMS Token ở mục Cài Đặt.");
-      return;
-    }
-    setVerifying(true);
-    try {
-      const res = await verifyToken(config);
-      appendTraces(res.traces);
-      if (res.ok && res.profile) {
-        setProfile(res.profile);
-        showToast("success", `Đã xác thực: ${res.profile.fullName}`);
-        await handleLoadCourses(config);
-      } else {
-        setProfile(null);
-        showToast("error", res.error || "Token không hợp lệ hoặc đã hết hạn.");
+  const handleVerifyWithConfig = useCallback(
+    async (targetConfig: ConnectionConfig) => {
+      if (!targetConfig.accessToken.trim()) {
+        setActiveTab("settings");
+        showToast("info", "Hãy dán Rikkei LMS Token ở mục Cài Đặt.");
+        return;
       }
-    } catch (err) {
-      showToast("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      setVerifying(false);
+      setVerifying(true);
+      try {
+        const res = await verifyToken(targetConfig);
+        appendTraces(res.traces);
+        if (res.ok && res.profile) {
+          setProfile(res.profile);
+          showToast("success", `Đã xác thực: ${res.profile.fullName}`);
+          await handleLoadCourses(targetConfig);
+        } else {
+          setProfile(null);
+          showToast("error", res.error || "Token không hợp lệ hoặc đã hết hạn.");
+        }
+      } catch (err) {
+        showToast("error", err instanceof Error ? err.message : String(err));
+      } finally {
+        setVerifying(false);
+      }
+    },
+    [appendTraces, handleLoadCourses, showToast]
+  );
+
+  const handleVerify = useCallback(async () => {
+    await handleVerifyWithConfig(config);
+  }, [config, handleVerifyWithConfig]);
+
+  const handleQuickApplyLmsTokens = useCallback(
+    async (accessToken: string, refreshToken?: string) => {
+      const cleanAccess = accessToken.replace(/^Bearer\s+/i, "").trim();
+      const cleanRefresh = (refreshToken ?? "").trim();
+      if (!cleanAccess) return;
+      const nextConfig: ConnectionConfig = {
+        ...config,
+        accessToken: cleanAccess,
+        refreshToken: cleanRefresh || config.refreshToken,
+      };
+      setConfig(nextConfig);
+      await handleVerifyWithConfig(nextConfig);
+    },
+    [config, handleVerifyWithConfig]
+  );
+
+  // Auto-import LMS token from #import-lms=<base64> hash (1-click bookmarklet, client-only)
+  useEffect(() => {
+    const hash = window.location.hash || "";
+    if (!hash.startsWith("#import-lms=")) return;
+    const rawEncoded = hash.slice("#import-lms=".length).trim();
+    // Immediately wipe token from browser address bar
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (!rawEncoded) return;
+    try {
+      const b64 = rawEncoded.replace(/-/g, "+").replace(/_/g, "/");
+      const jsonStr = decodeURIComponent(escape(atob(b64)));
+      const parsed = JSON.parse(jsonStr) as { accessToken?: string; refreshToken?: string };
+      if (parsed.accessToken) {
+        void handleQuickApplyLmsTokens(parsed.accessToken, parsed.refreshToken);
+      }
+    } catch {
+      showToast("error", "Không đọc được mã token import từ Bookmarklet.");
     }
-  }, [appendTraces, config, handleLoadCourses, showToast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Auto-verify once on startup if token already saved in localStorage
   const autoVerifiedRef = useRef(false);
@@ -1269,6 +1313,7 @@ export default function App() {
               refreshing={refreshing}
               savingEnv={savingEnv}
               onVerify={handleVerify}
+              onQuickApplyLmsTokens={handleQuickApplyLmsTokens}
               onRefreshToken={handleRefreshToken}
               onLoadEnv={handleLoadEnv}
               onSaveEnv={handleSaveEnv}

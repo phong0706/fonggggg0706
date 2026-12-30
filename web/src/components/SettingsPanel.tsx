@@ -1,7 +1,12 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bookmark,
   Bot,
+  Check,
   CheckCircle2,
+  ClipboardPaste,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderSync,
@@ -11,8 +16,10 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
+  Zap,
 } from "lucide-react";
 import {
   fetchAiModelsApi,
@@ -40,6 +47,7 @@ interface SettingsPanelProps {
   refreshing: boolean;
   savingEnv: boolean;
   onVerify: () => void;
+  onQuickApplyLmsTokens: (accessToken: string, refreshToken?: string) => void;
   onRefreshToken: () => void;
   onLoadEnv: () => void;
   onSaveEnv: () => void;
@@ -83,6 +91,7 @@ export function SettingsPanel({
   refreshing,
   savingEnv,
   onVerify,
+  onQuickApplyLmsTokens,
   onRefreshToken,
   onLoadEnv,
   onSaveEnv,
@@ -107,6 +116,164 @@ export function SettingsPanel({
 
   const [verifyingGh, setVerifyingGh] = useState(false);
   const [ghStatus, setGhStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [copiedBookmarklet, setCopiedBookmarklet] = useState(false);
+  const [copiedSyncCode, setCopiedSyncCode] = useState(false);
+  const [showSyncImport, setShowSyncImport] = useState(false);
+  const [syncImportInput, setSyncImportInput] = useState("");
+  const [quickTokenMsg, setQuickTokenMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const bookmarkletRef = useRef<HTMLAnchorElement | null>(null);
+
+  const appOrigin =
+    typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3456";
+
+  // Safe, user-initiated bookmarklet scoped strictly to rikkei.edu.vn
+  // Checks document.cookie (lms_access_token / lms_refresh_token), localStorage, and sessionStorage
+  const bookmarkletCode = useMemo(() => {
+    const target = `${appOrigin}/#import-lms=`;
+    return (
+      `javascript:(()=>{` +
+      `if(!location.hostname.includes('rikkei.edu.vn')){alert('Hãy mở trang lms-student.rikkei.edu.vn đã đăng nhập trước!');return;}` +
+      `let at='',rt='';` +
+      `const isJwt=(s)=>typeof s==='string'&&/^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(s.trim());` +
+      `const tryPick=(o)=>{if(!o||typeof o!=='object')return;` +
+      `for(const [k,v] of Object.entries(o)){` +
+      `if(typeof v==='string'){` +
+      `const cl=v.replace(/^Bearer\\s+/i,'').replace(/^"|"$/g,'').trim();` +
+      `if(!at&&(/access/i.test(k)||k==='token'||k==='jwt')&&isJwt(cl))at=cl;` +
+      `if(!rt&&/refresh/i.test(k)&&cl.length>15)rt=cl;` +
+      `}else if(v&&typeof v==='object'){tryPick(v);}}};` +
+      `for(const part of (document.cookie||'').split(';')){` +
+      `const eq=part.indexOf('=');if(eq<0)continue;` +
+      `const k=part.slice(0,eq).trim(),v=decodeURIComponent(part.slice(eq+1).trim()).replace(/^"|"$/g,'');` +
+      `if(!at&&(/lms_access_token|access.?token|^token$/i.test(k)||isJwt(v))&&isJwt(v))at=v;` +
+      `if(!rt&&/lms_refresh_token|refresh.?token/i.test(k)&&v.length>15)rt=v;}` +
+      `for(const st of [localStorage,sessionStorage]){` +
+      `for(let i=0;i<st.length;i++){` +
+      `const k=st.key(i)||'',v=(st.getItem(k)||'').trim();` +
+      `const cl=v.replace(/^Bearer\\s+/i,'').replace(/^"|"$/g,'').trim();` +
+      `if(!at&&isJwt(cl)&&(/access|token|auth|jwt/i.test(k)||!rt))at=cl;` +
+      `if(!rt&&/refresh/i.test(k)&&cl.length>15)rt=cl;` +
+      `if(v.startsWith('{')){try{tryPick(JSON.parse(v));}catch{}}}}` +
+      `if(!at){alert('Không đọc được Token từ Cookie/Storage (có thể cookie lms_access_token là HttpOnly). Hãy mở F12 -> Application -> Cookies -> copy giá trị lms_access_token!');return;}` +
+      `const b64=btoa(unescape(encodeURIComponent(JSON.stringify({accessToken:at,refreshToken:rt})))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');` +
+      `window.open('${target}'+b64,'_blank');` +
+      `})();`
+    );
+  }, [appOrigin]);
+
+  useEffect(() => {
+    if (bookmarkletRef.current) {
+      bookmarkletRef.current.setAttribute("href", bookmarkletCode);
+    }
+  }, [bookmarkletCode]);
+
+  const consoleCopySnippet = useMemo(
+    () =>
+      `(()=>{let a='',r='';const isJwt=s=>typeof s==='string'&&/^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(s.trim());for(const p of (document.cookie||'').split(';')){const e=p.indexOf('=');if(e<0)continue;const k=p.slice(0,e).trim(),v=decodeURIComponent(p.slice(e+1).trim()).replace(/^"|"$/g,'');if(!a&&isJwt(v))a=v;if(!r&&/refresh/i.test(k)&&v.length>15)r=v;}for(const st of [localStorage,sessionStorage]){for(let i=0;i<st.length;i++){const k=st.key(i)||'',v=(st.getItem(k)||'').trim(),c=v.replace(/^"|"$/g,'');if(!a&&isJwt(c))a=c;if(!r&&/refresh/i.test(k)&&c.length>15)r=c;if(v.startsWith('{')){try{const j=JSON.parse(v),p=j.state||j.data||j;if(!a&&(p.accessToken||p.access_token))a=p.accessToken||p.access_token;if(!r&&(p.refreshToken||p.refresh_token))r=p.refreshToken||p.refresh_token;}catch{}}}}copy(JSON.stringify({accessToken:a,refreshToken:r}));console.log('Đã copy Token!',{hasAccess:!!a,hasRefresh:!!r});})()`,
+    []
+  );
+
+  const handleSmartTokenInput = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      onChangeConfig({ ...config, accessToken: "" });
+      return;
+    }
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as {
+          accessToken?: string;
+          access_token?: string;
+          refreshToken?: string;
+          refresh_token?: string;
+        };
+        const at = (parsed.accessToken || parsed.access_token || "").replace(/^Bearer\s+/i, "").trim();
+        const rt = (parsed.refreshToken || parsed.refresh_token || "").trim();
+        if (at) {
+          setQuickTokenMsg({
+            ok: true,
+            text: rt
+              ? "Đã tự tách Access Token + Refresh Token và đang xác thực..."
+              : "Đã tự tách Access Token và đang xác thực...",
+          });
+          onQuickApplyLmsTokens(at, rt);
+          return;
+        }
+      } catch {
+        // Fallback to plain token
+      }
+    }
+    onChangeConfig({
+      ...config,
+      accessToken: trimmed.replace(/^Bearer\s+/i, "").trim(),
+    });
+  };
+
+  const handleCopySyncCode = async () => {
+    try {
+      const payload = {
+        v: 1,
+        lms: {
+          accessToken: config.accessToken.trim(),
+          refreshToken: config.refreshToken.trim(),
+        },
+        gh: {
+          token: githubConfig.token.trim(),
+          defaultRepo: githubConfig.defaultRepo.trim(),
+          defaultBranch: githubConfig.defaultBranch.trim(),
+          defaultFolder: githubConfig.defaultFolder.trim(),
+        },
+        ai: {
+          provider: aiConfig.provider,
+          apiKey: aiConfig.apiKey.trim(),
+          baseUrl: aiConfig.baseUrl.trim(),
+          model: aiConfig.model.trim(),
+        },
+      };
+      const encoded =
+        "RKSYNC:" + btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+      await navigator.clipboard.writeText(encoded);
+      setCopiedSyncCode(true);
+      setQuickTokenMsg({
+        ok: true,
+        text: "Đã copy mã đồng bộ RKSYNC (LMS + GitHub + AI) — dán vào điện thoại để nạp 1 giây!",
+      });
+      setTimeout(() => setCopiedSyncCode(false), 2200);
+    } catch {
+      setQuickTokenMsg({ ok: false, text: "Trình duyệt chặn clipboard. Hãy thử lại." });
+    }
+  };
+
+  const handleApplySyncCode = () => {
+    const raw = syncImportInput.trim();
+    if (!raw) return;
+    try {
+      const clean = raw.startsWith("RKSYNC:") ? raw.slice("RKSYNC:".length).trim() : raw;
+      const decoded = JSON.parse(decodeURIComponent(escape(atob(clean)))) as {
+        lms?: { accessToken?: string; refreshToken?: string };
+        gh?: Partial<GithubConfig>;
+        ai?: Partial<AiConfig>;
+      };
+      if (decoded.ai?.apiKey) {
+        onChangeAiConfig({ ...aiConfig, ...decoded.ai });
+      }
+      if (decoded.gh?.token) {
+        onChangeGithubConfig({ ...githubConfig, ...decoded.gh });
+      }
+      if (decoded.lms?.accessToken) {
+        onQuickApplyLmsTokens(decoded.lms.accessToken, decoded.lms.refreshToken);
+      }
+      setSyncImportInput("");
+      setShowSyncImport(false);
+      setQuickTokenMsg({
+        ok: true,
+        text: "Đã đồng bộ xong toàn bộ cấu hình (LMS + GitHub + AI)!",
+      });
+    } catch {
+      setQuickTokenMsg({ ok: false, text: "Mã đồng bộ RKSYNC không hợp lệ." });
+    }
+  };
 
   const switchProvider = (provider: AiProvider) => {
     onChangeAiConfig({
@@ -196,6 +363,59 @@ export function SettingsPanel({
 
   return (
     <div className="settings-page">
+      {/* Quick Device Sync Bar (PC <-> Mobile) */}
+      <section
+        className="clean-card"
+        style={{
+          marginBottom: 14,
+          borderColor: "rgba(249, 115, 22, 0.32)",
+          background:
+            "linear-gradient(125deg, rgba(249, 115, 22, 0.08) 0%, rgba(15, 20, 30, 0.92) 55%)",
+        }}
+      >
+        <div className="clean-card-head" style={{ flexWrap: "wrap", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Smartphone size={16} style={{ color: "var(--accent)" }} />
+            <span className="clean-card-title">Đồng bộ nhanh Máy tính ↔ Điện thoại</span>
+          </div>
+          <div className="btn-group">
+            <button type="button" className="btn btn-xs btn-primary" onClick={handleCopySyncCode}>
+              {copiedSyncCode ? <Check size={12} /> : <Copy size={12} />}
+              {copiedSyncCode ? "Đã copy mã RKSYNC" : "Copy Mã Đồng Bộ (LMS + Git + AI)"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setShowSyncImport((v) => !v)}
+            >
+              <ClipboardPaste size={12} />
+              Dán Mã Đồng Bộ
+            </button>
+          </div>
+        </div>
+        {showSyncImport && (
+          <div className="clean-card-body" style={{ paddingTop: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                type="password"
+                className="input mono"
+                placeholder="Dán chuỗi RKSYNC:... đã copy từ máy tính..."
+                value={syncImportInput}
+                onChange={(e) => setSyncImportInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={handleApplySyncCode}
+                disabled={!syncImportInput.trim()}
+              >
+                Nạp ngay
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
       <div className="settings-grid">
         {/* Card 1: Rikkei LMS Token */}
         <section className="clean-card">
@@ -215,11 +435,108 @@ export function SettingsPanel({
           </div>
 
           <form className="clean-card-body" onSubmit={(e) => e.preventDefault()} autoComplete="off">
+            {/* 1-Click Fast Get Token Box */}
+            <div
+              style={{
+                padding: "10px 12px",
+                borderRadius: 10,
+                background: "rgba(249, 115, 22, 0.08)",
+                border: "1px dashed rgba(249, 115, 22, 0.42)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: "#fb923c",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Zap size={13} /> Lấy Token LMS nhanh (1-Click)
+                </span>
+                <a
+                  href="https://lms-student.rikkei.edu.vn"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-xs"
+                  style={{ textDecoration: "none" }}
+                >
+                  <ExternalLink size={11} /> Mở Rikkei LMS
+                </a>
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                Kéo nút cam bên dưới thả lên <b>Thanh dấu trang (Bookmarks Bar)</b> của Chrome. Mỗi
+                lần đang mở trang Rikkei LMS đã đăng nhập, bấm 1 cái là tự động nạp cả{" "}
+                <b>Access Token + Refresh Token</b> về đây.
+              </div>
+              <div className="btn-group">
+                <a
+                  ref={bookmarkletRef}
+                  href="#bookmarklet"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setQuickTokenMsg({
+                      ok: true,
+                      text: "Hãy KÉO THẢ nút '⚡ Lấy Token LMS' này lên Thanh dấu trang Chrome (Ctrl+Shift+B để hiện thanh dấu trang)!",
+                    });
+                  }}
+                  draggable
+                  className="btn btn-xs btn-primary"
+                  style={{ cursor: "grab", textDecoration: "none" }}
+                  title="Kéo thả nút này lên Thanh dấu trang (Bookmarks Bar) của Chrome"
+                >
+                  <Bookmark size={12} /> ⚡ Lấy Token LMS (Kéo lên Bookmarks)
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(consoleCopySnippet);
+                      setCopiedBookmarklet(true);
+                      setQuickTokenMsg({
+                        ok: true,
+                        text: "Đã copy lệnh 1 dòng — dán vào Console (F12) ở tab Rikkei LMS rồi dán kết quả vào ô Access Token bên dưới!",
+                      });
+                      setTimeout(() => setCopiedBookmarklet(false), 2000);
+                    } catch {
+                      setQuickTokenMsg({ ok: false, text: "Không copy được vào clipboard." });
+                    }
+                  }}
+                >
+                  {copiedBookmarklet ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedBookmarklet ? "Đã copy lệnh" : "Copy lệnh nhanh"}
+                </button>
+              </div>
+              {quickTokenMsg && (
+                <div
+                  className={`alert ${quickTokenMsg.ok ? "alert-success" : "alert-error"}`}
+                  style={{ padding: "6px 10px", fontSize: 11.5 }}
+                >
+                  {quickTokenMsg.text}
+                </div>
+              )}
+            </div>
+
             <div className="field">
               <label className="field-label" htmlFor="lms-access-token">
-                <span>Access Token (JWT)</span>
+                <span>Access Token (JWT hoặc dán JSON token)</span>
                 <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  Lưu trong trình duyệt
+                  Hỗ trợ tự tách Access + Refresh
                 </span>
               </label>
               <div className="input-wrap">
@@ -229,14 +546,9 @@ export function SettingsPanel({
                   autoComplete="off"
                   type={showLmsToken ? "text" : "password"}
                   className="input mono has-suffix"
-                  placeholder="Dán JWT Access Token từ Rikkei LMS..."
+                  placeholder="Dán JWT Access Token hoặc JSON {accessToken, refreshToken}..."
                   value={config.accessToken}
-                  onChange={(e) =>
-                    onChangeConfig({
-                      ...config,
-                      accessToken: e.target.value.replace(/^Bearer\s+/i, "").trim(),
-                    })
-                  }
+                  onChange={(e) => handleSmartTokenInput(e.target.value)}
                 />
                 <button
                   type="button"
