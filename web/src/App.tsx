@@ -10,6 +10,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   Users,
   X,
@@ -41,6 +42,7 @@ import {
 import { CourseSidebar } from "./components/CourseSidebar";
 import { GlobalSearchModal } from "./components/GlobalSearchModal";
 import { HomeworkWorkspace } from "./components/HomeworkWorkspace";
+import { IntroLandingPage } from "./components/IntroLandingPage";
 import { LogDrawer } from "./components/LogDrawer";
 import { QuizModal } from "./components/QuizModal";
 import { SessionWorkspace } from "./components/SessionWorkspace";
@@ -169,10 +171,69 @@ function getDefaultParsedTemplates() {
   };
 }
 
-type AppTab = "home" | "unlock" | "classquiz" | "homework" | "settings" | "guide";
+type AppTab = "intro" | "home" | "unlock" | "classquiz" | "homework" | "settings" | "guide";
+
+const TAB_TO_PATH: Record<AppTab, string> = {
+  intro: "/intro",
+  home: "/",
+  unlock: "/unlock",
+  classquiz: "/class-quiz",
+  homework: "/homework",
+  guide: "/guide",
+  settings: "/settings",
+};
+
+const PATH_TO_TAB: Record<string, AppTab> = {
+  "/": "home",
+  "/home": "home",
+  "/intro": "intro",
+  "/gioi-thieu": "intro",
+  "/unlock": "unlock",
+  "/class-quiz": "classquiz",
+  "/classquiz": "classquiz",
+  "/homework": "homework",
+  "/guide": "guide",
+  "/huong-dan": "guide",
+  "/settings": "settings",
+  "/cai-dat": "settings",
+};
+
+const NAV_STORAGE_KEYS = {
+  activeTab: "rikkei_active_tab_v1",
+  selectedCourseId: "rikkei_selected_course_id_v1",
+  splashSeen: "rikkei_splash_seen_v1",
+};
+
+function getInitialTab(): AppTab {
+  if (typeof window === "undefined") return "home";
+  const rawPath = window.location.pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  if (rawPath !== "/" && PATH_TO_TAB[rawPath]) {
+    return PATH_TO_TAB[rawPath];
+  }
+  try {
+    const saved = localStorage.getItem(NAV_STORAGE_KEYS.activeTab) as AppTab | null;
+    if (saved && saved in TAB_TO_PATH) return saved;
+  } catch {
+    // ignore
+  }
+  return "home";
+}
+
+function getInitialCourseId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get("course")?.trim();
+    if (fromQuery) return fromQuery;
+    const saved = localStorage.getItem(NAV_STORAGE_KEYS.selectedCourseId)?.trim();
+    return saved || null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>("home");
+  const [activeTab, setActiveTab] = useState<AppTab>(() => getInitialTab());
   const [config, setConfig] = useState<ConnectionConfig>(() =>
     readStorage(STORAGE_KEYS.config, DEFAULT_CONFIG)
   );
@@ -238,7 +299,7 @@ export default function App() {
       // ignore
     }
   }, [courses]);
-  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(() => getInitialCourseId());
   const [courseResources, setCourseResources] = useState<CourseResourceItem[]>([]);
   const [loadingResources, setLoadingResources] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
@@ -305,20 +366,81 @@ export default function App() {
 
   const [logs, setLogs] = useState<ApiTraceEntry[]>([]);
   const [fx8dEnabled, setFx8dEnabled] = useState(true);
-  const [showIntroSplash, setShowIntroSplash] = useState(true);
+  const [showIntroSplash, setShowIntroSplash] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(NAV_STORAGE_KEYS.splashSeen) !== "1";
+    } catch {
+      return true;
+    }
+  });
   const [introExiting, setIntroExiting] = useState(false);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const initialCourseRestoredRef = useRef(false);
+
+  // Sync activeTab & selectedCourseId to URL + localStorage so F5 ALWAYS restores the exact feature & course!
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_STORAGE_KEYS.activeTab, activeTab);
+      if (selectedCourseId) {
+        localStorage.setItem(NAV_STORAGE_KEYS.selectedCourseId, selectedCourseId);
+      } else {
+        localStorage.removeItem(NAV_STORAGE_KEYS.selectedCourseId);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (typeof window === "undefined") return;
+    const basePath = TAB_TO_PATH[activeTab] || "/";
+    const keepCourseInUrl =
+      selectedCourseId && (activeTab === "unlock" || activeTab === "classquiz" || activeTab === "homework");
+    const params = new URLSearchParams(window.location.search);
+    if (keepCourseInUrl) params.set("course", selectedCourseId);
+    else params.delete("course");
+    const qs = params.toString();
+    const nextUrl = `${basePath}${qs ? `?${qs}` : ""}${window.location.hash.startsWith("#import-lms=") ? "" : window.location.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl && !window.location.hash.startsWith("#import-lms=")) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [activeTab, selectedCourseId]);
+
+  // Support browser Back / Forward buttons cleanly
+  useEffect(() => {
+    const onPopState = () => {
+      const rawPath = window.location.pathname.replace(/\/+$/, "").toLowerCase() || "/";
+      const matched = PATH_TO_TAB[rawPath];
+      if (matched) setActiveTab(matched);
+      const fromQuery = new URLSearchParams(window.location.search).get("course");
+      if (fromQuery) setSelectedCourseId(fromQuery);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => {
+    if (!showIntroSplash) return;
     const tExit = setTimeout(() => setIntroExiting(true), 1700);
-    const tHide = setTimeout(() => setShowIntroSplash(false), 2150);
+    const tHide = setTimeout(() => {
+      try {
+        sessionStorage.setItem(NAV_STORAGE_KEYS.splashSeen, "1");
+      } catch {
+        // ignore
+      }
+      setShowIntroSplash(false);
+    }, 2150);
     return () => {
       clearTimeout(tExit);
       clearTimeout(tHide);
     };
-  }, []);
+  }, [showIntroSplash]);
 
   const dismissIntro = () => {
+    try {
+      sessionStorage.setItem(NAV_STORAGE_KEYS.splashSeen, "1");
+    } catch {
+      // ignore
+    }
     setIntroExiting(true);
     setTimeout(() => setShowIntroSplash(false), 260);
   };
@@ -733,9 +855,14 @@ export default function App() {
   );
 
   const handleSelectCourse = useCallback(
-    async (courseId: string): Promise<NormalizedSession[] | null> => {
+    async (
+      courseId: string,
+      opts?: { preserveTab?: boolean }
+    ): Promise<NormalizedSession[] | null> => {
       setSelectedCourseId(courseId);
-      setActiveTab((prev) => (prev === "home" ? "unlock" : prev));
+      if (!opts?.preserveTab) {
+        setActiveTab((prev) => (prev === "home" ? "unlock" : prev));
+      }
       setHomeworkSessionTarget(null);
       setCourseResources([]);
       setLoadingCourseDetail(true);
@@ -760,6 +887,16 @@ export default function App() {
     },
     [appendTraces, config, showToast]
   );
+
+  // Auto-restore selected course sessions & resources on F5 reload once token is available
+  // ALWAYS preserve the current tab so F5 on Trang Chủ / Giới Thiệu never jumps to Unlock!
+  useEffect(() => {
+    if (initialCourseRestoredRef.current) return;
+    if (!selectedCourseId || !config.accessToken.trim()) return;
+    initialCourseRestoredRef.current = true;
+    void handleSelectCourse(selectedCourseId, { preserveTab: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.accessToken, selectedCourseId]);
 
   const handleLoadSessionDetail = useCallback(
     async (
@@ -1208,7 +1345,7 @@ export default function App() {
 
   return (
     <div ref={shellRef} className={`app-shell ${fx8dEnabled ? "fx-8d" : ""}`}>
-      {/* 3D Cartoon Claymorphism Opening Intro Splash */}
+      {/* Cinematic Mecha Glass Welcome Splash */}
       {showIntroSplash && (
         <div
           className={`intro-splash ${introExiting ? "is-exiting" : ""}`}
@@ -1216,18 +1353,44 @@ export default function App() {
           role="dialog"
           aria-label="Màn hình mở đầu"
         >
+          <div className="intro-ambient-ring ring-a" aria-hidden="true" />
+          <div className="intro-ambient-ring ring-b" aria-hidden="true" />
+
           <div className="intro-splash-card" onClick={(e) => e.stopPropagation()}>
-            <Mascot3D size={126} />
+            <div className="intro-mascot-halo">
+              <Mascot3D size={118} />
+            </div>
+
             <div className="intro-badge">
-              <Zap size={13} /> RIKKEI LMS 3D · ✦ Fong0706
+              <span className="intro-badge-dot" />
+              RIKKEI LMS STUDIO · ✦ Fong0706
             </div>
-            <h1 className="intro-headline">HỌC ĐÉO HỌC LẠI CHEAT</h1>
-            <div className="intro-progress-track">
-              <div className="intro-progress-bar" />
+
+            <h1 className="intro-headline">Welcome to the website !</h1>
+
+            <p className="intro-subline">
+              Unlock tiến độ · Radar Quiz · VS Code Mini · GitHub PAT
+            </p>
+
+            <div className="intro-progress-wrap">
+              <div className="intro-progress-track">
+                <div className="intro-progress-bar" />
+              </div>
+              <span className="intro-progress-label mono">SYSTEM READY</span>
             </div>
-            <button type="button" className="btn btn-primary btn-sm intro-enter-btn" onClick={dismissIntro}>
-              Vào chiến →
+
+            <button
+              type="button"
+              className="intro-enter-btn"
+              onClick={dismissIntro}
+            >
+              <span>Bắt đầu ngay</span>
+              <span className="intro-enter-arrow">→</span>
             </button>
+
+            <div className="intro-skip-hint">
+              Nhấn bất kỳ đâu để bỏ qua
+            </div>
           </div>
         </div>
       )}
@@ -1268,10 +1431,18 @@ export default function App() {
         <nav className="top-nav-tabs">
           <button
             type="button"
+            className={`top-nav-tab ${activeTab === "intro" ? "active" : ""}`}
+            onClick={() => setActiveTab("intro")}
+          >
+            <Sparkles size={13} />
+            Giới Thiệu
+          </button>
+          <button
+            type="button"
             className={`top-nav-tab ${activeTab === "home" ? "active" : ""}`}
             onClick={handleGoHome}
           >
-            <Home size={14} />
+            <Home size={13} />
             Trang Chủ
           </button>
           <button
@@ -1279,31 +1450,31 @@ export default function App() {
             className={`top-nav-tab ${activeTab === "unlock" ? "active" : ""}`}
             onClick={() => setActiveTab("unlock")}
           >
-            <Zap size={14} />
-            Unlock Tiến Độ
+            <Zap size={13} />
+            Unlock
           </button>
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "classquiz" ? "active" : ""}`}
             onClick={() => setActiveTab("classquiz")}
           >
-            <Radio size={14} />
-            Quiz Đầu/Cuối Giờ
+            <Radio size={13} />
+            Quiz Lớp
           </button>
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "homework" ? "active" : ""}`}
             onClick={() => setActiveTab("homework")}
           >
-            <FileCode2 size={14} />
-            Bài Tập & GitHub
+            <FileCode2 size={13} />
+            Bài Tập
           </button>
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "guide" ? "active" : ""}`}
             onClick={() => setActiveTab("guide")}
           >
-            <BookOpen size={14} />
+            <BookOpen size={13} />
             Hướng Dẫn
           </button>
           <button
@@ -1311,7 +1482,7 @@ export default function App() {
             className={`top-nav-tab ${activeTab === "settings" ? "active" : ""}`}
             onClick={() => setActiveTab("settings")}
           >
-            <Settings size={14} />
+            <Settings size={13} />
             Cài Đặt
             {(!profile || !isAiReady || !githubUser) && <span className="dot-warn" />}
           </button>
@@ -1411,8 +1582,8 @@ export default function App() {
       )}
 
       {/* Main 2-Column Workspace */}
-      <div className={`clean-body ${activeTab === "settings" || activeTab === "guide" ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-        {activeTab !== "settings" && activeTab !== "guide" && (
+      <div className={`clean-body ${activeTab === "settings" || activeTab === "guide" || activeTab === "intro" ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+        {activeTab !== "settings" && activeTab !== "guide" && activeTab !== "intro" && (
           <CourseSidebar
             courses={courses}
             selectedCourseId={selectedCourseId}
@@ -1525,6 +1696,13 @@ export default function App() {
               onOpenSettings={() => setActiveTab("settings")}
               onTraces={appendTraces}
               onToast={showToast}
+            />
+          )}
+
+          {activeTab === "intro" && (
+            <IntroLandingPage
+              liveUserStats={liveUserStats}
+              onNavigate={(tab) => setActiveTab(tab)}
             />
           )}
 

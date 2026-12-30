@@ -664,7 +664,7 @@ export function SessionWorkspace({
                 <section className="bento-hero-3d">
                   <div className="bento-hero-text">
                     <div className="bento-hero-pill">
-                      <Zap size={12} /> HỌC ĐÉO HỌC LẠI CHEAT · ✦ Fong0706
+                      <Zap size={12} /> Welcome to the website ! · ✦ Fong0706
                     </div>
                     <h1 className="bento-hero-title">
                       {profile ? `Chào ${profile.fullName}!` : "Rikkei LMS 3D Studio"}
