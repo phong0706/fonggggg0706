@@ -2858,8 +2858,8 @@ export async function analyzeTeacherReviewWithAi(
     { ...config, fastMode: true },
     systemPrompt,
     userPrompt,
-    14_000,
-    { preferStrongerModel: config.fastMode === false, maxOutputTokens: 1400 }
+    22_000,
+    { preferStrongerModel: config.fastMode === false, maxOutputTokens: 3200 }
   );
 
   let parsed: Record<string, unknown> = {};
@@ -2876,7 +2876,7 @@ export async function analyzeTeacherReviewWithAi(
   const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
   const issues: ReviewIssueFinding[] = rawIssues
     .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
-    .slice(0, 8)
+    .slice(0, 15)
     .map((it) => {
       const sev = String(it.severity ?? "error").toLowerCase();
       const severity: ReviewIssueFinding["severity"] =

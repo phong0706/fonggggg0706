@@ -348,30 +348,42 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
   }
 
   const rawFiles = Array.isArray(body.codeFiles) ? body.codeFiles : [];
+  const feedbackMentionsMd = /\.md|phan_?tich|readme|báo cáo|mô tả/i.test(teacherFeedback);
   const numberedCodeBlock =
     rawFiles.length > 0
       ? rawFiles
           .filter((f) => f && typeof f.content === "string" && f.content.trim().length > 0)
-          .slice(0, 6)
+          .filter((f) => feedbackMentionsMd || !/\.md$/i.test(String(f.path || "")))
+          .slice(0, 10)
           .map((f) => {
-            const lines = f.content.replace(/\r\n/g, "\n").split("\n").slice(0, 200);
-            return `--- FILE: ${f.path} ---\n${lines.map((ln, i) => `L${i + 1}: ${ln}`).join("\n")}\n--- END ---`;
+            const isTest = isReadOnlyTestPath(f.path);
+            const lines = f.content.replace(/\r\n/g, "\n").split("\n").slice(0, 350);
+            const tag = isTest
+              ? `${f.path} [READ-ONLY TEST SPEC — đối chiếu TỪNG assertion với code bài làm, KHÔNG gợi ý sửa file này]`
+              : f.path;
+            return `--- FILE: ${tag} ---\n${lines.map((ln, i) => `L${i + 1}: ${ln}`).join("\n")}\n--- END ${f.path} ---`;
           })
           .join("\n\n")
       : "(Chưa có code đính kèm — phân tích dựa theo nhận xét & đề bài.)";
 
   const systemPrompt = [
-    "You are a fast Vietnamese programming tutor reviewing student code against teacher feedback.",
-    'Return ONLY valid JSON: {"summary":"...","rootCause":"...","issues":[{"file":"...","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"...","reason":"...","suggestedFix":"..."}]}',
-    "Rules: concise Vietnamese, max 6 issues, exact L1/L2 line numbers, NEVER suggest editing test files.",
-  ].join(" ");
+    "You are a strict, exhaustive senior code reviewer auditing student code to 100% pass standard.",
+    'Return ONLY valid JSON: {"summary":"...","rootCause":"...","issues":[{"file":"exact_filename","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"exact wrong line(s)","reason":"Clear Vietnamese explanation of WHY it fails","suggestedFix":"Exact concrete code fix"}]}',
+    "EXHAUSTIVE 6-POINT AUDIT CHECKLIST (DO NOT MISS ANY BUG!):",
+    "1. Check EVERY point in Teacher Feedback / Auto-grader report.",
+    "2. Check EVERY requirement in Assignment Description (function signatures, return types, exact output string/Vietnamese accents, edge cases: empty/negative/duplicate/invalid input & ValueError).",
+    "3. Cross-check EVERY assertion and time/complexity test in the READ-ONLY TEST SPEC (e.g. O(log n) bisect vs O(n) loop for 100k items).",
+    "4. Check syntax errors, NameError, IndexError, KeyError, off-by-one, wrong sort order, mutating input list.",
+    "5. Check incomplete code (TODO, pass, NotImplementedError, missing menu options or missing CLI branches).",
+    "6. List ALL distinct bugs found (up to 15 issues, ordered critical errors first) with exact L1/L2 line numbers and exact suggestedFix. NEVER suggest editing test files.",
+  ].join("\n");
 
   const userPrompt = [
     `Bài tập: ${body.title || "Bài tập lập trình"}`,
     body.statusLabel ? `Trạng thái: ${body.statusLabel}` : "",
-    `## NHẬN XÉT:\n${teacherFeedback.slice(0, 2000)}`,
-    body.description ? `## TÓM TẮT ĐỀ:\n${String(body.description).slice(0, 1200)}` : "",
-    `## CODE HIỆN TẠI:\n${numberedCodeBlock}`,
+    `## NHẬN XÉT GIẢNG VIÊN / BÁO CÁO CHẤM:\n${teacherFeedback.slice(0, 3500)}`,
+    body.description ? `## ĐỀ BÀI ĐẦY ĐỦ:\n${String(body.description).slice(0, 4500)}` : "",
+    `## TOÀN BỘ CODE HIỆN TẠI (ĐÃ ĐÁNH SỐ DÒNG):\n${numberedCodeBlock}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -415,9 +427,9 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                generationConfig: buildFastGeminiGenCfg(m, 1400, true),
+                generationConfig: buildFastGeminiGenCfg(m, 3200, true),
               }),
-              signal: AbortSignal.timeout(18000),
+              signal: AbortSignal.timeout(22000),
             }
           );
           const d = await r.json().catch(() => null);
@@ -445,7 +457,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
           model = "llama-3.3-70b-versatile";
         } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
           if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-          model = "grok-3-mini";
+          model = "grok-4.3";
         } else {
           if (!baseUrl) baseUrl = "https://api.openai.com/v1";
           model = "gpt-5-mini";
@@ -459,14 +471,14 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
           body: JSON.stringify({
             model,
             temperature: 0.1,
-            max_tokens: 1400,
+            max_tokens: 3200,
             response_format: { type: "json_object" },
             messages: [
               { role: "system", content: systemPrompt },
               { role: "user", content: userPrompt },
             ],
           }),
-          signal: AbortSignal.timeout(18000),
+          signal: AbortSignal.timeout(22000),
         });
         const d = await r.json().catch(() => null);
         if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`);
@@ -482,7 +494,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
       const issues = rawIssues
         .filter((x) => x && typeof x === "object")
-        .slice(0, 8)
+        .slice(0, 15)
         .map((it) => {
           const sev = String(it.severity || "error").toLowerCase();
           const lineStart = Math.max(1, Number(it.lineStart) || 1);
