@@ -194,6 +194,9 @@ export function HomeworkWorkspace({
 
   const [selectedHwId, setSelectedHwId] = useState<string | null>(null);
   const selectedHwIdRef = useRef<string | null>(null);
+  const selectedSessionIdRef = useRef<string | null>(initialSessionId);
+  const sessionsRef = useRef<NormalizedSession[]>(sessions);
+  sessionsRef.current = sessions;
   const sessionReqSeqRef = useRef(0);
   const [customStripInput, setCustomStripInput] = useState("");
   const [extraAiNote, setExtraAiNote] = useState("");
@@ -418,6 +421,7 @@ export function HomeworkWorkspace({
   const loadSessionHomework = useCallback(
     async (sid: string, forceRefresh = false) => {
       const seq = ++sessionReqSeqRef.current;
+      selectedSessionIdRef.current = sid;
       setSelectedSessionId(sid);
       const cached = !forceRefresh ? HW_SESSION_CLIENT_CACHE.get(sid) : null;
       if (cached && cached.expiresAt > Date.now()) {
@@ -488,6 +492,13 @@ export function HomeworkWorkspace({
     async (forceRefresh = false) => {
       if (!courseId || !config.accessToken.trim()) return;
 
+      const pickPreferred = (list: CourseHomeworkSessionSummary[]) =>
+        initialSessionId && list.some((s) => s.sessionId === initialSessionId)
+          ? initialSessionId
+          : list.find((s) => !s.closed && s.submittedCount < s.totalCount)?.sessionId ??
+            list[0]?.sessionId ??
+            null;
+
       const memCached = !forceRefresh ? HW_SCAN_CLIENT_CACHE.get(courseId) : null;
       const diskCached =
         !forceRefresh && !memCached ? readScanSessionStorage(courseId) : null;
@@ -500,27 +511,24 @@ export function HomeworkWorkspace({
           sessions: hitSessions,
         });
         setHwSessions(hitSessions);
-        const preferred =
-          initialSessionId && hitSessions.some((s) => s.sessionId === initialSessionId)
-            ? initialSessionId
-            : hitSessions.find((s) => !s.closed && s.submittedCount < s.totalCount)
-                ?.sessionId ??
-              hitSessions[0]?.sessionId ??
-              null;
-        if (preferred) {
-          await loadSessionHomework(preferred, false);
+        const currentSid = selectedSessionIdRef.current;
+        const alreadyValid =
+          currentSid && hitSessions.some((s) => s.sessionId === currentSid);
+        if (!alreadyValid) {
+          const preferred = pickPreferred(hitSessions);
+          if (preferred) {
+            await loadSessionHomework(preferred, false);
+          }
         }
         return;
       }
 
-      // Cold start: immediately start loading the latest unlocked session in parallel with scan
-      // so the user sees an assignment right away instead of waiting for all 20+ sessions to scan!
       const fallbackUnlocked = !initialSessionId
-        ? [...sessions]
+        ? [...sessionsRef.current]
             .filter((s) => !s.locked)
             .sort((a, b) => b.position - a.position)[0]?.id ?? null
         : null;
-      if (fallbackUnlocked && !selectedSessionId) {
+      if (fallbackUnlocked && !selectedSessionIdRef.current) {
         void loadSessionHomework(fallbackUnlocked, false);
       }
 
@@ -535,18 +543,17 @@ export function HomeworkWorkspace({
           });
           writeScanSessionStorage(courseId, res.sessionsWithHomework);
           setHwSessions(res.sessionsWithHomework);
-          const preferred =
-            initialSessionId &&
-            res.sessionsWithHomework.some((s) => s.sessionId === initialSessionId)
-              ? initialSessionId
-              : res.sessionsWithHomework.find((s) => !s.closed && s.submittedCount < s.totalCount)
-                  ?.sessionId ??
-                res.sessionsWithHomework[0]?.sessionId ??
-                null;
-          if (preferred && preferred !== initialSessionId && preferred !== fallbackUnlocked) {
-            await loadSessionHomework(preferred, forceRefresh);
-          } else if (preferred && !initialSessionId && !fallbackUnlocked) {
-            await loadSessionHomework(preferred, forceRefresh);
+          const currentSid = selectedSessionIdRef.current;
+          const keepCurrent =
+            !forceRefresh &&
+            currentSid &&
+            currentSid !== fallbackUnlocked &&
+            res.sessionsWithHomework.some((s) => s.sessionId === currentSid);
+          if (!keepCurrent) {
+            const preferred = pickPreferred(res.sessionsWithHomework);
+            if (preferred && (forceRefresh || preferred !== currentSid)) {
+              await loadSessionHomework(preferred, forceRefresh);
+            }
           }
         }
       } catch (err) {
@@ -555,8 +562,24 @@ export function HomeworkWorkspace({
         setScanning(false);
       }
     },
-    [config, courseId, initialSessionId, loadSessionHomework, onToast, onTraces, selectedSessionId, sessions]
+    [config, courseId, initialSessionId, loadSessionHomework, onToast, onTraces]
   );
+
+  // Reset stale session/homework state immediately when switching to a different course
+  const prevCourseIdRef = useRef<string | null>(courseId);
+  useEffect(() => {
+    if (prevCourseIdRef.current !== courseId) {
+      prevCourseIdRef.current = courseId;
+      selectedSessionIdRef.current = initialSessionId ?? null;
+      setHwSessions([]);
+      setSelectedSessionId(initialSessionId ?? null);
+      setItems([]);
+      setSubmissions([]);
+      setTeacherReviews([]);
+      setSessionTeacherNote(null);
+      setSelectedHwId(null);
+    }
+  }, [courseId, initialSessionId]);
 
   useEffect(() => {
     if (initialSessionId) {

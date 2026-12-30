@@ -2720,11 +2720,26 @@ app.get("/api/lms/class-quizzes/live", async (req: Request, res: Response) => {
   });
 });
 
+const classQuizByCourseCache = new Map<
+  string,
+  { expiresAt: number; payload: { ok: true; courseId: string; classInfo: unknown; items: unknown[] } }
+>();
+const CLASS_QUIZ_COURSE_CACHE_TTL_MS = 120_000;
+
 app.get("/api/lms/class-quizzes/by-course/:courseId", async (req: Request, res: Response) => {
   const courseId = String(req.params.courseId);
-  const client = createLmsClient(req, { delayMs: 30, maxRequests: 500 });
+  const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 500 });
   if (!client.hasCredentials()) {
     res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
+    return;
+  }
+
+  const rawAuthToken = String(req.headers["x-lms-access-token"] || "").slice(-24);
+  const cacheKey = `${courseId}:${rawAuthToken}`;
+  const cached = !forceRefresh ? classQuizByCourseCache.get(cacheKey) : null;
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ ...cached.payload, cached: true, traces: [] });
     return;
   }
 
@@ -2778,7 +2793,7 @@ app.get("/api/lms/class-quizzes/by-course/:courseId", async (req: Request, res: 
 
   const targetSessions = sessions.filter((s) => !s.locked);
   const allItems: Array<Record<string, unknown>> = [];
-  const BATCH = 6;
+  const BATCH = 24;
 
   for (let i = 0; i < targetSessions.length; i += BATCH) {
     const slice = targetSessions.slice(i, i + BATCH);
@@ -2819,11 +2834,19 @@ app.get("/api/lms/class-quizzes/by-course/:courseId", async (req: Request, res: 
     return Number(b.sessionPosition ?? 0) - Number(a.sessionPosition ?? 0);
   });
 
-  res.json({
-    ok: true,
+  const responsePayload = {
+    ok: true as const,
     courseId,
     classInfo: matchedClass,
     items: allItems,
+  };
+  classQuizByCourseCache.set(cacheKey, {
+    expiresAt: Date.now() + CLASS_QUIZ_COURSE_CACHE_TTL_MS,
+    payload: responsePayload,
+  });
+
+  res.json({
+    ...responsePayload,
     traces,
   });
 });
@@ -3545,7 +3568,7 @@ app.get("/api/lms/courses/:courseId/homeworks-scan", async (req: Request, res: R
     sessionResultStatus: string | null;
   }> = [];
 
-  const BATCH = 16;
+  const BATCH = 24;
   for (let i = 0; i < candidateSessions.length; i += BATCH) {
     const slice = candidateSessions.slice(i, i + BATCH);
     const batchRes = await Promise.all(

@@ -978,15 +978,21 @@ export async function fetchLiveClassQuizzes(config: ConnectionConfig) {
   });
 }
 
-export async function fetchCourseClassQuizzes(config: ConnectionConfig, courseId: string) {
+export async function fetchCourseClassQuizzes(
+  config: ConnectionConfig,
+  courseId: string,
+  forceRefresh = false
+) {
+  const qs = forceRefresh ? "?refresh=1" : "";
   return fetchJson<{
     ok: boolean;
     courseId?: string;
     classInfo?: { classId: string; className: string; classCode: string } | null;
     items?: ClassQuizHistoryItem[];
+    cached?: boolean;
     error?: string;
     traces?: ApiTraceEntry[];
-  }>(`/api/lms/class-quizzes/by-course/${encodeURIComponent(courseId)}`, {
+  }>(`/api/lms/class-quizzes/by-course/${encodeURIComponent(courseId)}${qs}`, {
     headers: buildAuthHeaders(config),
   });
 }

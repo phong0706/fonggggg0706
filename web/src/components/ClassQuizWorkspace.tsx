@@ -43,6 +43,16 @@ function formatKindLabel(kind?: string): { text: string; badge: string } {
   return { text: kind || "Quiz lớp", badge: "" };
 }
 
+const CLASS_QUIZ_COURSE_CACHE = new Map<
+  string,
+  {
+    expiresAt: number;
+    classInfo: { classId: string; className: string } | null;
+    items: ClassQuizHistoryItem[];
+  }
+>();
+const CLASS_QUIZ_CACHE_TTL_MS = 180_000;
+
 export function ClassQuizWorkspace({
   config,
   course,
@@ -106,7 +116,7 @@ export function ClassQuizWorkspace({
           onToast("success", msg);
           // Refresh live + history
           void handleCheckLive(true);
-          if (courseId) void handleLoadCourseHistory(courseId);
+          if (courseId) void handleLoadCourseHistory(courseId, true);
         } else {
           onToast("error", res.error || "Không giải/nộp được Quiz lớp.");
         }
@@ -170,15 +180,28 @@ export function ClassQuizWorkspace({
   );
 
   const handleLoadCourseHistory = useCallback(
-    async (cid: string) => {
+    async (cid: string, forceRefresh = false) => {
       if (!config.accessToken.trim()) return;
+      const cached = !forceRefresh ? CLASS_QUIZ_COURSE_CACHE.get(cid) : null;
+      if (cached && cached.expiresAt > Date.now()) {
+        setClassInfo(cached.classInfo);
+        setHistoryItems(cached.items);
+        return;
+      }
       setLoadingHistory(true);
       try {
-        const res = await fetchCourseClassQuizzes(config, cid);
+        const res = await fetchCourseClassQuizzes(config, cid, forceRefresh);
         onTraces(res.traces);
         if (res.ok) {
-          setClassInfo(res.classInfo ?? null);
-          setHistoryItems(res.items ?? []);
+          const info = res.classInfo ?? null;
+          const items = res.items ?? [];
+          CLASS_QUIZ_COURSE_CACHE.set(cid, {
+            expiresAt: Date.now() + CLASS_QUIZ_CACHE_TTL_MS,
+            classInfo: info,
+            items,
+          });
+          setClassInfo(info);
+          setHistoryItems(items);
         }
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
@@ -366,7 +389,7 @@ export function ClassQuizWorkspace({
             <button
               type="button"
               className="btn btn-xs"
-              onClick={() => handleLoadCourseHistory(courseId)}
+              onClick={() => handleLoadCourseHistory(courseId, true)}
               disabled={loadingHistory}
             >
               {loadingHistory ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
