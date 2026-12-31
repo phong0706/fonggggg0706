@@ -131,14 +131,13 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     defaultModel: "auto-fastest",
     presets: [
       "auto-fastest",
-      "openai/gpt-oss-20b",
       "qwen/qwen3.8-27b",
+      "openai/gpt-oss-20b",
       "openai/gpt-oss-120b",
-      "llama-3.1-8b-instant",
     ],
     getKeyUrl: "https://console.groq.com/keys",
     getKeyLabel: "Lấy Groq Key",
-    note: "Gợi ý nhanh ~150-250ms: GPT-OSS-20B (~1000 tok/s) / Qwen3.8-27B (TTFT ~0.15s) · bài khó tự nâng GPT-OSS-120B (Streaming + Keep-Alive).",
+    note: "Đo thực tế: Qwen3.8-27B (~442ms) & GPT-OSS-20B (~448ms) nhanh nhất · GPT-OSS-120B (~709ms) mạnh nhất cho sửa bug khó.",
   },
   {
     id: "cerebras",
@@ -151,14 +150,13 @@ const AI_SLOTS_META: AiSlotMeta[] = [
     defaultModel: "auto-fastest",
     presets: [
       "auto-fastest",
-      "llama3.1-8b",
-      "qwen-3.8-27b",
       "gpt-oss-120b",
       "inkling-2-small",
+      "qwen-3.8-27b",
     ],
     getKeyUrl: "https://cloud.cerebras.ai/",
     getKeyLabel: "Lấy Cerebras Key",
-    note: "Siêu tốc Wafer-Scale (~1.850–3.000 tok/s): Llama3.1-8B / Qwen-3.8-27B cho gợi ý nhanh & debug · GPT-OSS-120B (~3.000 tok/s) cho giải thuật/sửa test khó.",
+    note: "Đo thực tế: GPT-OSS-120B (~579ms, ~3.000 tok/s) vừa nhanh nhất vừa mạnh nhất để sửa code & phân tích · Inkling-2-Small (~580ms) · Qwen-3.8-27B (~979ms).",
   },
   {
     id: "openai",
@@ -519,7 +517,7 @@ export function SettingsPanel({
     primarySlotId: AiSlotId,
     slotsSnapshot: Record<AiSlotId, AiSlotData>
   ): AiFallbackProvider[] => {
-    const order: AiSlotId[] = ["groq", "gemini", "grok", "openai"];
+    const order: AiSlotId[] = ["cerebras", "groq", "gemini", "grok", "openai"];
     const out: AiFallbackProvider[] = [];
     for (const sid of order) {
       if (sid === primarySlotId) continue;

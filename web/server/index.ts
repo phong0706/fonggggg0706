@@ -1272,7 +1272,7 @@ app.post("/api/ai/benchmark-cerebras", async (req: Request, res: Response) => {
   const models: string[] =
     Array.isArray(req.body?.models) && req.body.models.length > 0
       ? req.body.models.map((m: unknown) => String(m || "").trim()).filter(Boolean).slice(0, 10)
-      : ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+      : ["gpt-oss-120b", "inkling-2-small", "qwen-3.8-27b"];
 
   const results = await Promise.all(
     models.map(async (m) => {

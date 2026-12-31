@@ -428,14 +428,14 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
 
   if (apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com")) {
     if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
-    models = isAuto || /^gpt-4|^gemini-/i.test(reqModel)
-      ? ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]
-      : [reqModel, "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
+    models = isAuto || /^gpt-4|^gemini-|^llama-3\.1-8b/i.test(reqModel)
+      ? ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+      : [reqModel, "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
   } else if (apiKey.startsWith("csk-") || baseUrl.includes("api.cerebras.ai")) {
     if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
-    models = isAuto || /^gpt-4|^gemini-/i.test(reqModel)
-      ? ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"]
-      : [reqModel, "llama3.1-8b", "qwen-3.8-27b"];
+    models = isAuto || /^gpt-4|^gemini-|^llama3\.1-8b/i.test(reqModel)
+      ? ["gpt-oss-120b", "inkling-2-small", "qwen-3.8-27b"]
+      : [reqModel, "gpt-oss-120b", "inkling-2-small"];
   } else if (apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai")) {
     if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
     models = pickGrokFastModels(reqModel).slice(0, 3);
@@ -722,16 +722,13 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       : "(Chưa có code đính kèm — phân tích dựa theo nhận xét & đề bài.)";
 
   const systemPrompt = [
-    "You are a thorough, strict senior code reviewer auditing student homework to 100% PASS standard.",
-    'Return ONLY valid JSON: {"summary":"...","rootCause":"...","issues":[{"file":"exact_filename","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"exact wrong line or missing requirement","reason":"Clear Vietnamese explanation","suggestedFix":"Exact concrete code/file fix"}]}',
-    "COMPLETENESS RULES (CRITICAL — DO NOT GIVE A SHALLOW 1-ITEM SUMMARY!):",
-    "1. NEVER collapse multiple bugs or missing files into 1 single generic issue on README.md!",
-    "2. Create a SEPARATE issue entry for EVERY distinct problem:",
-    "   - Each missing required file mentioned in the review or assignment (e.g. missing `kho_trang_suc.py`, missing functions in `main.py`, missing `PHAN_TICH.md`, missing `kiem_tra.py`).",
-    "   - Each wrong/unrelated leftover file from another exercise (e.g. `loc_gia.py` submitted by mistake — state clearly to remove it).",
-    "   - EVERY failing assertion, performance/complexity issue (O(log n) vs O(n)), output format/Vietnamese accent mismatch, edge case, syntax/runtime bug, or incomplete TODO/pass.",
-    "   - EVERY numbered point raised in Teacher Feedback / Auto-grader report.",
-    "3. Return ALL concrete issues found (typically 3–12 detailed items ordered critical errors first) with exact filenames, L1/L2 line numbers, and concrete Vietnamese `suggestedFix`. NEVER suggest editing or deleting locked test files.",
+    "Bạn là chuyên gia review code khó tính, chấm bài lập trình đạt chuẩn 100% PASS.",
+    "BẮT BUỘC NGÔN NGỮ: Toàn bộ các trường `summary`, `rootCause`, `reason`, `suggestedFix` PHẢI viết bằng TIẾNG VIỆT tự nhiên, có dấu đầy đủ (tuyệt đối KHÔNG viết tiếng Anh, chỉ giữ nguyên tên file/hàm/biến trong code).",
+    'Chỉ trả về JSON hợp lệ duy nhất: {"summary":"Tóm tắt ngắn gọn bằng tiếng Việt","rootCause":"Nguyên nhân gốc bằng tiếng Việt","issues":[{"file":"tên_file_chính_xác","lineStart":1,"lineEnd":1,"severity":"error","codeSnippet":"dòng code sai hoặc mô tả mục bị thiếu","reason":"Giải thích rõ bằng tiếng Việt tại sao sai","suggestedFix":"Hướng dẫn cách sửa cụ thể bằng tiếng Việt"}]}',
+    "QUY TẮC PHÂN TÍCH ĐẦY ĐỦ:",
+    "1. KHÔNG gộp nhiều lỗi/file thiếu vào 1 dòng chung trên README.md.",
+    "2. Tách thành từng mục riêng trong `issues` cho MỖI vấn đề: từng file còn thiếu (vd: kho_trang_suc.py, main.py, PHAN_TICH.md, kiem_tra.py), từng file nộp nhầm cần xóa, từng lỗi logic/hiệu năng O(log n)/định dạng in ra/cú pháp, và từng ý trong nhận xét giảng viên.",
+    "3. Trả về đầy đủ 3–12 mục lỗi cụ thể, sắp xếp lỗi nghiêm trọng lên đầu. TUYỆT ĐỐI không gợi ý sửa hoặc xóa file test đã khóa.",
   ].join("\n");
 
   const userPrompt = [
@@ -826,35 +823,41 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
 
     if (provider === "gemini" || apiKey.startsWith("AIza")) {
       const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-      const gModels = pickGeminiFastModels(cand.model).slice(0, 3);
+      const gModels = pickGeminiFastModels(cand.model).slice(0, 4);
       let gErr = "Gemini thất bại";
       for (const m of gModels) {
-        const r = await fetch(
-          `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig: buildFastGeminiGenCfg(m, 2800, true),
-            }),
-            signal: AbortSignal.timeout(10000),
+        try {
+          const r = await fetch(
+            `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+                generationConfig: buildFastGeminiGenCfg(m, 2048, true),
+              }),
+              signal: AbortSignal.timeout(9000),
+            }
+          );
+          const d = await r.json().catch(() => null);
+          if (!r.ok) {
+            gErr = d?.error?.message || `Gemini HTTP ${r.status}`;
+            if (r.status === 404 || r.status === 429 || r.status === 503) {
+              setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+            }
+            continue;
           }
-        );
-        const d = await r.json().catch(() => null);
-        if (!r.ok) {
-          gErr = d?.error?.message || `Gemini HTTP ${r.status}`;
-          if (r.status === 404 || r.status === 429 || r.status === 503) {
-            setCooldown(`gm:${m}`, r.status === 404 ? 15 * 60_000 : 60_000);
+          const parts = d?.candidates?.[0]?.content?.parts || [];
+          rawText = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("");
+          if (rawText.trim()) {
+            usedModel = m;
+            break;
           }
+        } catch (mErr) {
+          gErr = mErr instanceof Error ? mErr.message : String(mErr);
+          setCooldown(`gm:${m}`, 60_000);
           continue;
-        }
-        const parts = d?.candidates?.[0]?.content?.parts || [];
-        rawText = parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("");
-        if (rawText.trim()) {
-          usedModel = m;
-          break;
         }
       }
       if (!rawText.trim()) throw new Error(gErr);
@@ -873,45 +876,56 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
         tryModels = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
       } else if (isCerebrasCand) {
         if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
-        tryModels = ["qwen-3.8-27b", "gpt-oss-120b", "llama3.1-8b", "inkling-2-small"];
+        tryModels = ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"];
       } else if (isGrokCand) {
         if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-        tryModels = pickGrokFastModels(cand.model).slice(0, 2);
+        tryModels = pickGrokFastModels(cand.model).slice(0, 3);
       } else {
         if (!baseUrl) baseUrl = "https://api.openai.com/v1";
       }
       let oErr = "AI thất bại";
-      const safeUserPrompt = isGroqCand ? userPrompt.slice(0, 11000) : userPrompt;
-      const safeMaxTokens = isGroqCand ? 2200 : 2800;
+      let promptCap = isGroqCand ? 10500 : 28000;
+      let maxTok = isGroqCand ? 2000 : 2400;
       for (const model of tryModels) {
-        const r = await fetch(`${baseUrl}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            max_tokens: safeMaxTokens,
-            response_format: { type: "json_object" },
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: safeUserPrompt },
-            ],
-          }),
-          signal: AbortSignal.timeout(10000),
-        });
-        const d = await r.json().catch(() => null);
-        if (!r.ok) {
-          oErr = d?.error?.message || `HTTP ${r.status}`;
-          if (r.status === 401 || r.status === 402 || r.status === 403) break;
+        try {
+          const safeUserPrompt = userPrompt.length > promptCap ? userPrompt.slice(0, promptCap) : userPrompt;
+          const r = await fetch(`${baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model,
+              temperature: 0.1,
+              max_tokens: maxTok,
+              response_format: { type: "json_object" },
+              messages: [
+                { role: "system", content: systemPrompt },
+                { role: "user", content: safeUserPrompt },
+              ],
+            }),
+            signal: AbortSignal.timeout(9000),
+          });
+          const d = await r.json().catch(() => null);
+          if (!r.ok) {
+            oErr = d?.error?.message || `HTTP ${r.status}`;
+            if (r.status === 413 || /too large|tokens per minute|tpm/i.test(oErr)) {
+              promptCap = Math.max(5500, Math.floor(promptCap * 0.65));
+              maxTok = Math.max(1400, Math.floor(maxTok * 0.75));
+              continue;
+            }
+            if (r.status === 401 || r.status === 402 || r.status === 403) break;
+            continue;
+          }
+          rawText = d?.choices?.[0]?.message?.content || "";
+          if (rawText.trim()) {
+            usedModel = model;
+            break;
+          }
+        } catch (mErr) {
+          oErr = mErr instanceof Error ? mErr.message : String(mErr);
           continue;
-        }
-        rawText = d?.choices?.[0]?.message?.content || "";
-        if (rawText.trim()) {
-          usedModel = model;
-          break;
         }
       }
       if (!rawText.trim()) throw new Error(oErr);
@@ -1221,16 +1235,16 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
   ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
 
-  const isGroq = (c) =>
-    String(c.apiKey || "").trim().startsWith("gsk_") ||
-    String(c.baseUrl || "").includes("api.groq.com");
-  // In FIX MODE (fixing failing unit tests / algorithmic performance / CLI scripts),
-  // prioritize stronger reasoning models (Gemini 2.5 Flash/Pro with thinking, GPT-5, Grok) BEFORE Groq!
-  const candidates = filterReadyCandidates(
-    isFixMode
-      ? [...rawCands.filter((c) => !isGroq(c)), ...rawCands.filter(isGroq)]
-      : [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))]
-  );
+  const isFastHighSpeed = (c) => {
+    const k = String(c.apiKey || "").trim();
+    const b = String(c.baseUrl || "").toLowerCase();
+    return k.startsWith("csk_") || k.startsWith("csk-") || b.includes("api.cerebras.ai") || k.startsWith("gsk_") || b.includes("api.groq.com");
+  };
+  // Always prioritize fastest ultra-low-latency providers first (Cerebras / Groq), then Gemini / Grok / OpenAI!
+  const candidates = filterReadyCandidates([
+    ...rawCands.filter(isFastHighSpeed),
+    ...rawCands.filter((c) => !isFastHighSpeed(c)),
+  ]);
 
   const cfFirst = shouldTryCloudflareFirst(aiConfig);
   if (cfFirst || candidates.length === 0) {
@@ -1281,20 +1295,19 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     }
   }
 
-  const errors = [];
-  for (const cand of candidates) {
-    try {
-      const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
-      const provider = cand.provider || (apiKey.startsWith("AIza") ? "gemini" : "openai");
-      let rawText = "";
-      let usedModel = "";
+  const runSolveCandidate = async (cand) => {
+    const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+    const provider = cand.provider || (apiKey.startsWith("AIza") ? "gemini" : "openai");
+    let rawText = "";
+    let usedModel = "";
 
-      if (provider === "gemini" || apiKey.startsWith("AIza")) {
-        const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-        // Try up to 5 Gemini models so 503 High Demand on 1-2 models seamlessly hops to a healthy model!
-        const models = (isFixMode ? pickGeminiStrongModels(cand.model) : pickGeminiFastModels(cand.model)).slice(0, 5);
-        let gErr = "Gemini thất bại";
-        for (const m of models) {
+    if (provider === "gemini" || apiKey.startsWith("AIza")) {
+      const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+      // Speed-first order: fastest healthy Gemini models first, rotating up to 5 on any error/timeout!
+      const models = pickGeminiFastModels(cand.model).slice(0, 5);
+      let gErr = "Gemini thất bại";
+      for (const m of models) {
+        try {
           const r = await fetch(
             `${base}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`,
             {
@@ -1303,11 +1316,9 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                generationConfig: isFixMode
-                  ? buildStrongGeminiGenCfg(m, 8192)
-                  : buildFastGeminiGenCfg(m, 6500, false),
+                generationConfig: buildFastGeminiGenCfg(m, 4096, false),
               }),
-              signal: AbortSignal.timeout(isFixMode ? 30000 : 24000),
+              signal: AbortSignal.timeout(14000),
             }
           );
           const d = await r.json().catch(() => null);
@@ -1324,41 +1335,45 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
             usedModel = m;
             break;
           }
+        } catch (mErr) {
+          gErr = mErr instanceof Error ? mErr.message : String(mErr);
+          setCooldown(`gm:${m}`, 60_000);
+          continue;
         }
-        if (!rawText.trim()) throw new Error(gErr);
+      }
+      if (!rawText.trim()) throw new Error(gErr);
+    } else {
+      let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
+      const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
+      const isGroqCand = apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com");
+      const isCerebrasCand = apiKey.startsWith("csk-") || baseUrl.includes("api.cerebras.ai");
+      const isGrokCand = apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai");
+      if (isOpenAiDefault && !isGroqCand && !isCerebrasCand && !isGrokCand && !apiKey.startsWith("sk-")) {
+        throw new Error("API Key ở mục ChatGPT không đúng định dạng OpenAI (sk-...).");
+      }
+      let tryModels = ["gpt-5-mini"];
+      if (isGroqCand) {
+        if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
+        tryModels = isFixMode
+          ? ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+          : ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
+      } else if (isCerebrasCand) {
+        if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
+        tryModels = ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"];
+      } else if (isGrokCand) {
+        if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
+        tryModels = pickGrokFastModels(cand.model).slice(0, 3);
       } else {
-        let baseUrl = String(cand.baseUrl || "").trim().replace(/\/+$/, "");
-        const isOpenAiDefault = !baseUrl || /^https:\/\/api\.openai\.com\/v1$/i.test(baseUrl);
-        const isGroqCand = apiKey.startsWith("gsk_") || baseUrl.includes("api.groq.com");
-        const isCerebrasCand = apiKey.startsWith("csk-") || baseUrl.includes("api.cerebras.ai");
-        const isGrokCand = apiKey.startsWith("xai-") || baseUrl.includes("api.x.ai");
-        if (isOpenAiDefault && !isGroqCand && !isCerebrasCand && !isGrokCand && !apiKey.startsWith("sk-")) {
-          throw new Error("API Key ở mục ChatGPT không đúng định dạng OpenAI (sk-...).");
-        }
-        let tryModels = ["gpt-5-mini"];
-        if (isGroqCand) {
-          if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
-          tryModels = isFixMode
-            ? ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
-            : ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"];
-        } else if (isCerebrasCand) {
-          if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
-          tryModels = isFixMode
-            ? ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small", "llama3.1-8b"]
-            : ["qwen-3.8-27b", "gpt-oss-120b", "llama3.1-8b", "inkling-2-small"];
-        } else if (isGrokCand) {
-          if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-          tryModels = (isFixMode ? pickGrokStrongModels(cand.model) : pickGrokFastModels(cand.model)).slice(0, 3);
-        } else {
-          if (!baseUrl) baseUrl = "https://api.openai.com/v1";
-        }
+        if (!baseUrl) baseUrl = "https://api.openai.com/v1";
+      }
 
-        // Adaptive budget for Groq 8K TPM free tier (auto-shrinks further if 413 Request Too Large!)
-        let promptCap = isGroqCand ? 11500 : 40000;
-        let maxTok = isGroqCand ? 3200 : 7000;
-        let oErr = "AI thất bại";
+      // Adaptive budget for Groq 8K TPM free tier (auto-shrinks further on 413!)
+      let promptCap = isGroqCand ? 10500 : 32000;
+      let maxTok = isGroqCand ? 3000 : 4096;
+      let oErr = "AI thất bại";
 
-        for (const model of tryModels) {
+      for (const model of tryModels) {
+        try {
           const clippedPrompt =
             userPrompt.length > promptCap
               ? `${userPrompt.slice(0, Math.floor(promptCap * 0.7))}\n...(rút gọn để vừa hạn mức 8K TPM)...\n${userPrompt.slice(-Math.floor(promptCap * 0.3))}`
@@ -1378,14 +1393,14 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
                 { role: "user", content: clippedPrompt },
               ],
             }),
-            signal: AbortSignal.timeout(28000),
+            signal: AbortSignal.timeout(14000),
           });
           const d = await r.json().catch(() => null);
           if (!r.ok) {
             oErr = d?.error?.message || `HTTP ${r.status}`;
             if (r.status === 413 || /too large|tokens per minute|tpm/i.test(oErr)) {
-              promptCap = Math.max(6000, Math.floor(promptCap * 0.65));
-              maxTok = Math.max(2200, Math.floor(maxTok * 0.75));
+              promptCap = Math.max(5500, Math.floor(promptCap * 0.65));
+              maxTok = Math.max(2000, Math.floor(maxTok * 0.75));
               continue;
             }
             if (r.status === 401 || r.status === 402 || r.status === 403) break;
@@ -1396,43 +1411,81 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
             usedModel = model;
             break;
           }
+        } catch (mErr) {
+          oErr = mErr instanceof Error ? mErr.message : String(mErr);
+          continue;
         }
-        if (!rawText.trim()) throw new Error(oErr);
       }
+      if (!rawText.trim()) throw new Error(oErr);
+    }
 
-      const files = [];
-      const fileRe = /===FILE:\s*([^\r\n=]+?)===\r?\n([\s\S]*?)\r?\n?===END_FILE===/gi;
-      let m;
-      while ((m = fileRe.exec(rawText)) !== null) {
-        const cleanPath = m[1].trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
-        if (!cleanPath || cleanPath.includes("..") || isReadOnlyTestPath(cleanPath)) continue;
-        const cleanContent = m[2].replace(/^```[a-zA-Z0-9_-]*\r?\n/, "").replace(/\r?\n```$/, "");
-        files.push({ path: cleanPath, content: cleanContent });
+    const files = [];
+    const fileRe = /===FILE:\s*([^\r\n=]+?)===\r?\n([\s\S]*?)\r?\n?===END_FILE===/gi;
+    let m;
+    while ((m = fileRe.exec(rawText)) !== null) {
+      const cleanPath = m[1].trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+      if (!cleanPath || cleanPath.includes("..") || isReadOnlyTestPath(cleanPath)) continue;
+      const cleanContent = m[2].replace(/^```[a-zA-Z0-9_-]*\r?\n/, "").replace(/\r?\n```$/, "");
+      files.push({ path: cleanPath, content: cleanContent });
+    }
+    if (files.length === 0) {
+      throw new Error("AI không trả về đúng khối ===FILE:...=== — tự động chuyển AI kế tiếp.");
+    }
+    const sumMatch = rawText.match(/===SUMMARY===\r?\n([\s\S]*?)\r?\n?===END_SUMMARY===/i);
+    const summary = sumMatch?.[1]?.trim() || `Đã cập nhật ${files.length} tệp code.`;
+    const pLabel = formatFallbackProviderLabel(cand);
+    return {
+      files,
+      summary,
+      provider,
+      usedModel: cfFirst ? `Fallback: ${pLabel} · ${usedModel}` : usedModel,
+      activeProviderLabel: cfFirst ? `Fallback: ${pLabel}` : pLabel,
+    };
+  };
+
+  // Race top 2 ready providers in PARALLEL so the fastest available model wins immediately!
+  const errors = [];
+  const primaryBatch = candidates.slice(0, 2);
+  const restBatch = candidates.slice(2);
+
+  try {
+    const winner = await Promise.any(
+      primaryBatch.map((cand) =>
+        runSolveCandidate(cand).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          markCandidateFailed(cand, msg);
+          errors.push(msg);
+          throw err;
+        })
+      )
+    );
+    res.setHeader("Cache-Control", "no-store, private");
+    res.status(200).json({
+      ok: true,
+      ...winner,
+      commitMessage: `Update ${body.title || "homework"}`,
+      removedPolicyLines,
+      durationMs: Date.now() - startedAt,
+    });
+    return;
+  } catch {
+    for (const cand of restBatch) {
+      try {
+        const winner = await runSolveCandidate(cand);
+        res.setHeader("Cache-Control", "no-store, private");
+        res.status(200).json({
+          ok: true,
+          ...winner,
+          commitMessage: `Update ${body.title || "homework"}`,
+          removedPolicyLines,
+          durationMs: Date.now() - startedAt,
+        });
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        markCandidateFailed(cand, msg);
+        errors.push(msg);
       }
-
-      if (files.length === 0) {
-        throw new Error("AI không trả về đúng khối ===FILE:...=== — đang thử AI kế tiếp.");
-      }
-
-      const sumMatch = rawText.match(/===SUMMARY===\r?\n([\s\S]*?)\r?\n?===END_SUMMARY===/i);
-      const summary = sumMatch?.[1]?.trim() || `Đã cập nhật ${files.length} tệp code.`;
-
-      res.setHeader("Cache-Control", "no-store, private");
-      res.status(200).json({
-        ok: true,
-        files,
-        summary,
-        commitMessage: `Update ${body.title || "homework"}`,
-        removedPolicyLines,
-        provider,
-        usedModel,
-        durationMs: Date.now() - startedAt,
-      });
-      return;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      markCandidateFailed(cand, msg);
-      errors.push(msg);
     }
   }
 
@@ -1893,7 +1946,7 @@ async function handleDirectBenchmarkCerebras(bodyBuffer, res) {
   const models =
     Array.isArray(body.models) && body.models.length > 0
       ? body.models.map((m) => String(m || "").trim()).filter(Boolean).slice(0, 10)
-      : ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+      : ["gpt-oss-120b", "inkling-2-small", "qwen-3.8-27b"];
 
   const results = await Promise.all(
     models.map(async (m) => {

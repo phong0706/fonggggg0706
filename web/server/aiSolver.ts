@@ -54,10 +54,6 @@ async function callCloudflareDefaultAi(
     throw new DefaultAiLimitError(DEFAULT_AI_LIMIT_MSG, 503);
   }
   const startedAt = Date.now();
-  const timeoutSignal = AbortSignal.timeout(CF_DEFAULT_TIMEOUT_MS);
-  const combinedSignal = options?.signal
-    ? AbortSignal.any([options.signal, timeoutSignal])
-    : timeoutSignal;
   const controller = new AbortController();
   const totalTimer = setTimeout(() => controller.abort(new Error("timeout_30s")), CF_DEFAULT_TIMEOUT_MS);
   const firstTokenTimer = setTimeout(
@@ -77,7 +73,6 @@ async function callCloudflareDefaultAi(
       },
       body: JSON.stringify({
         model: CF_DEFAULT_MODEL,
-        temperature: 0.1,
         temperature: 0,
         max_tokens: options?.maxOutputTokens ?? 2800,
         stream: true,
@@ -87,10 +82,8 @@ async function callCloudflareDefaultAi(
           { role: "user", content: userPrompt },
         ],
       }),
-      signal: combinedSignal,
       signal: controller.signal,
     });
-    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (!res.ok) {
       clearTimeout(firstTokenTimer);
       clearTimeout(totalTimer);
@@ -108,11 +101,6 @@ async function callCloudflareDefaultAi(
         res.status === 429 ? 429 : 503
       );
     }
-    const choices = Array.isArray(data?.choices) ? data?.choices : [];
-    const c0 = choices[0] as Record<string, unknown> | undefined;
-    const msgObj = c0?.message as Record<string, unknown> | undefined;
-    const resultObj = data?.result as Record<string, unknown> | undefined;
-    const text = String(msgObj?.content || resultObj?.response || "").trim();
 
     let ttftMs = 0;
     const cacheHit =
@@ -184,7 +172,6 @@ async function callCloudflareDefaultAi(
     );
     return {
       text,
-      usedModel: `${CF_DEFAULT_MODEL} (Cloudflare mặc định)`,
       usedModel: `Cloudflare (Mặc định) · ${CF_DEFAULT_MODEL}`,
       attemptedModels: [
         {
@@ -470,8 +457,8 @@ function resolveOpenAiCompatibleTarget(
       baseUrl = "https://api.groq.com/openai/v1";
     }
     const ordered = preferStrongerModel
-      ? ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
-      : ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant", "openai/gpt-oss-120b"];
+      ? ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+      : ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
     const primary = isIncompatibleModel ? ordered[0] : model;
     return {
       baseUrl,
@@ -487,10 +474,10 @@ function resolveOpenAiCompatibleTarget(
     }
     const isCerebrasIncompatible =
       isAuto ||
-      /^gpt-4|^gpt-5|^gemini-|^grok-|^o1|^o3/i.test(model);
+      /^gpt-4|^gpt-5|^gemini-|^grok-|^o1|^o3|^llama3\.1-8b/i.test(model);
     const ordered = preferStrongerModel
-      ? ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small", "llama3.1-8b"]
-      : ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+      ? ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"]
+      : ["gpt-oss-120b", "inkling-2-small", "qwen-3.8-27b"];
     const primary = isCerebrasIncompatible ? ordered[0] : model;
     return {
       baseUrl,
@@ -859,16 +846,11 @@ async function callProviderJson(
   }
 
   if (fallbacks.length === 0) {
-    const hasPersonalKey =
-      config.provider === "ollama"
-        ? Boolean(config.baseUrl?.trim())
-        : Boolean(config.apiKey?.trim());
-    if (!hasPersonalKey) {
-      if (!hasPrimaryKey) {
-        return callCloudflareDefaultAi(systemPrompt, userPrompt, options);
-      }
-      return callSingleProviderJson(config, systemPrompt, userPrompt, timeoutMs, options);
+    if (!hasPrimaryKey) {
+      return callCloudflareDefaultAi(systemPrompt, userPrompt, options);
     }
+    return callSingleProviderJson(config, systemPrompt, userPrompt, timeoutMs, options);
+  }
 
     // Build ordered queue: primary + fallbacks, prioritizing non-cooling providers first!
     const allCandidates: Array<{ label: string; cfg: AiConfig }> = [
@@ -3085,29 +3067,29 @@ async function callProviderJson(
       : "";
 
     const systemPrompt = [
-      "You are a senior programming tutor analyzing a student's homework that failed or received teacher feedback.",
-      "Write ALL explanations in concise, clear Vietnamese so the student immediately understands WHAT line is wrong and WHY.",
-      "Return ONLY valid JSON matching this exact schema (no markdown fences):",
+      "Bạn là giảng viên lập trình giàu kinh nghiệm, chuyên phân tích bài làm bị đánh chưa hoàn thành / có nhận xét cần sửa.",
+      "BẮT BUỘC NGÔN NGỮ: Toàn bộ các trường `summary`, `rootCause`, `reason`, `suggestedFix` PHẢI viết bằng TIẾNG VIỆT có dấu rõ ràng (tuyệt đối KHÔNG viết tiếng Anh, chỉ giữ nguyên tên file/hàm/biến trong code).",
+      "Chỉ trả về JSON hợp lệ duy nhất đúng cấu trúc sau (không bọc ```json):",
       `{
-  "summary": "1-2 sentence summary of why the submission was marked incomplete/wrong",
-  "rootCause": "Short core root cause phrase",
+  "summary": "Tóm tắt 1-2 câu bằng tiếng Việt vì sao bài chưa đạt",
+  "rootCause": "Nguyên nhân gốc ngắn gọn bằng tiếng Việt",
   "issues": [
     {
-      "file": "exact filename from the provided files (or 'main.py' if no files provided)",
+      "file": "tên file chính xác",
       "lineStart": 12,
       "lineEnd": 15,
       "severity": "error",
-      "codeSnippet": "exact short snippet of the wrong line(s)",
-      "reason": "Clear Vietnamese explanation of WHY this code is wrong relative to teacher feedback & requirements",
-      "suggestedFix": "Concrete fix instruction or corrected short snippet"
+      "codeSnippet": "đoạn code sai hoặc mục còn thiếu",
+      "reason": "Giải thích rõ bằng tiếng Việt tại sao sai so với nhận xét giảng viên & đề bài",
+      "suggestedFix": "Cách sửa cụ thể bằng tiếng Việt"
     }
   ]
 }`,
-      "Rules:",
-      "- Use the exact line numbers from the L1:, L2:, ... prefixes.",
-      "- `severity` must be one of: \"error\", \"warning\", \"suggestion\".",
-      "- List the most critical errors first (max 8 items).",
-      "- NEVER suggest editing test files (test_*.py, *_test.py, kiem_tra*.py).",
+      "Quy tắc:",
+      "- Ghi đúng số dòng theo tiền tố L1:, L2:, ...",
+      "- `severity` là một trong: \"error\", \"warning\", \"suggestion\".",
+      "- Tách riêng từng file thiếu / file nộp nhầm / lỗi logic (3–12 mục), xếp lỗi nghiêm trọng lên đầu.",
+      "- TUYỆT ĐỐI không gợi ý sửa hoặc xóa file test đã khóa (test_*.*, *_test.*, kiem_tra*.*).",
     ].join("\n");
 
     const userPrompt = [

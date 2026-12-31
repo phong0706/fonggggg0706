@@ -1601,7 +1601,7 @@ export default function App() {
           )}
           {isAiReady && (
             <span
-              className="badge badge-accent topbar-hide-xl"
+              className="badge badge-accent"
               title={
                 lastAiProviderLabel
                   ? `Request gần nhất chạy bằng: ${lastAiProviderLabel}`

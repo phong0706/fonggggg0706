@@ -1520,10 +1520,10 @@ export async function codeCompleteWithAiApi(
             ? "https://api.cerebras.ai/v1/chat/completions"
             : "https://api.groq.com/openai/v1/chat/completions";
           usedModel = isCerebras
-            ? chosen && chosen !== "auto-fastest" && chosen !== "auto" && /llama|qwen|gpt-oss|inkling/i.test(chosen)
+            ? chosen && chosen !== "auto-fastest" && chosen !== "auto" && /qwen|gpt-oss|inkling/i.test(chosen)
               ? chosen
-              : "llama3.1-8b"
-            : chosen && chosen !== "auto-fastest" && chosen !== "auto" && /gpt-oss|qwen|llama/i.test(chosen)
+              : "gpt-oss-120b"
+            : chosen && chosen !== "auto-fastest" && chosen !== "auto" && /gpt-oss|qwen/i.test(chosen)
               ? chosen
               : "openai/gpt-oss-20b";
           const r = await fetch(endpoint, {
@@ -1827,10 +1827,9 @@ export async function benchmarkGroqModelsApi(params: {
     params.models && params.models.length > 0
       ? params.models
       : [
-          "openai/gpt-oss-20b",
           "qwen/qwen3.8-27b",
+          "openai/gpt-oss-20b",
           "openai/gpt-oss-120b",
-          "llama-3.1-8b-instant",
         ];
 
   const results = await Promise.all(
@@ -1909,7 +1908,7 @@ export async function benchmarkCerebrasModelsApi(params: {
     const models =
       params.models && params.models.length > 0
         ? params.models
-        : ["llama3.1-8b", "qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+        : ["gpt-oss-120b", "inkling-2-small", "qwen-3.8-27b"];
     try {
       const results = await Promise.all(
         models.map(async (m) => {
