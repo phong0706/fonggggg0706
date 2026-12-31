@@ -364,37 +364,41 @@ export function SettingsPanel({
   const appOrigin =
     typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3456";
 
-  // Safe, user-initiated bookmarklet scoped strictly to rikkei.edu.vn
-  // Checks document.cookie (lms_access_token / lms_refresh_token), localStorage, and sessionStorage
+  // Safe, user-initiated bookmarklet scoped strictly to rikkei.edu.vn (Windows + macOS Safari/Chrome compatible)
+  // Handles: malformed % cookies, Bearer-prefixed cookies, Safari ITP storage errors, nested JSON, and popup blockers!
   const bookmarkletCode = useMemo(() => {
     const target = `${appOrigin}/#import-lms=`;
     return (
       `javascript:(()=>{` +
       `if(!location.hostname.includes('rikkei.edu.vn')){alert('Hãy mở trang lms-student.rikkei.edu.vn đã đăng nhập trước!');return;}` +
       `let at='',rt='';` +
-      `const isJwt=(s)=>typeof s==='string'&&/^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(s.trim());` +
-      `const tryPick=(o)=>{if(!o||typeof o!=='object')return;` +
+      `const sd=(s)=>{try{return decodeURIComponent(s);}catch{return s;}};` +
+      `const cl=(s)=>typeof s==='string'?s.replace(/^Bearer\\s+/i,'').replace(/^["']|["']$/g,'').trim():'';` +
+      `const isJwt=(s)=>typeof s==='string'&&/^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(s);` +
+      `const tryPick=(o,d)=>{if(!o||typeof o!=='object'||d>5)return;` +
       `for(const [k,v] of Object.entries(o)){` +
       `if(typeof v==='string'){` +
-      `const cl=v.replace(/^Bearer\\s+/i,'').replace(/^"|"$/g,'').trim();` +
-      `if(!at&&(/access/i.test(k)||k==='token'||k==='jwt')&&isJwt(cl))at=cl;` +
-      `if(!rt&&/refresh/i.test(k)&&cl.length>15)rt=cl;` +
-      `}else if(v&&typeof v==='object'){tryPick(v);}}};` +
-      `for(const part of (document.cookie||'').split(';')){` +
+      `const c=cl(v);` +
+      `if(!at&&(/access|token|jwt/i.test(k)||!rt)&&isJwt(c))at=c;` +
+      `if(!rt&&/refresh/i.test(k)&&c.length>15)rt=c;` +
+      `}else if(v&&typeof v==='object'){tryPick(v,d+1);}}};` +
+      `try{for(const part of (document.cookie||'').split(';')){` +
       `const eq=part.indexOf('=');if(eq<0)continue;` +
-      `const k=part.slice(0,eq).trim(),v=decodeURIComponent(part.slice(eq+1).trim()).replace(/^"|"$/g,'');` +
+      `const k=part.slice(0,eq).trim(),v=cl(sd(part.slice(eq+1).trim()));` +
       `if(!at&&(/lms_access_token|access.?token|^token$/i.test(k)||isJwt(v))&&isJwt(v))at=v;` +
-      `if(!rt&&/lms_refresh_token|refresh.?token/i.test(k)&&v.length>15)rt=v;}` +
-      `for(const st of [localStorage,sessionStorage]){` +
+      `if(!rt&&/lms_refresh_token|refresh.?token/i.test(k)&&v.length>15)rt=v;}}catch{}` +
+      `for(const getSt of [()=>localStorage,()=>sessionStorage]){` +
+      `try{const st=getSt();if(!st)continue;` +
       `for(let i=0;i<st.length;i++){` +
-      `const k=st.key(i)||'',v=(st.getItem(k)||'').trim();` +
-      `const cl=v.replace(/^Bearer\\s+/i,'').replace(/^"|"$/g,'').trim();` +
-      `if(!at&&isJwt(cl)&&(/access|token|auth|jwt/i.test(k)||!rt))at=cl;` +
-      `if(!rt&&/refresh/i.test(k)&&cl.length>15)rt=cl;` +
-      `if(v.startsWith('{')){try{tryPick(JSON.parse(v));}catch{}}}}` +
-      `if(!at){alert('Không đọc được Token từ Cookie/Storage (có thể cookie lms_access_token là HttpOnly). Hãy mở F12 -> Application -> Cookies -> copy giá trị lms_access_token!');return;}` +
+      `const k=st.key(i)||'',raw=(st.getItem(k)||'').trim(),c=cl(raw);` +
+      `if(!at&&isJwt(c)&&(/access|token|auth|jwt/i.test(k)||!rt))at=c;` +
+      `if(!rt&&/refresh/i.test(k)&&c.length>15)rt=c;` +
+      `if(raw.startsWith('{')){try{tryPick(JSON.parse(raw),0);}catch{}}}}catch{}}` +
+      `if(!at){alert('Không đọc được Token từ Cookie/Storage (có thể cookie lms_access_token là HttpOnly). Trên MacBook: nhấn Cmd+Option+I (Windows: F12) -> Application/Storage -> Cookies -> copy giá trị lms_access_token!');return;}` +
       `const b64=btoa(unescape(encodeURIComponent(JSON.stringify({accessToken:at,refreshToken:rt})))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');` +
-      `window.open('${target}'+b64,'_blank');` +
+      `const u='${target}'+b64;` +
+      `const w=window.open(u,'_blank');` +
+      `if(!w||w.closed||typeof w.closed==='undefined'){location.href=u;}` +
       `})();`
     );
   }, [appOrigin]);
@@ -407,7 +411,7 @@ export function SettingsPanel({
 
   const consoleCopySnippet = useMemo(
     () =>
-      `(()=>{let a='',r='';const isJwt=s=>typeof s==='string'&&/^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(s.trim());for(const p of (document.cookie||'').split(';')){const e=p.indexOf('=');if(e<0)continue;const k=p.slice(0,e).trim(),v=decodeURIComponent(p.slice(e+1).trim()).replace(/^"|"$/g,'');if(!a&&isJwt(v))a=v;if(!r&&/refresh/i.test(k)&&v.length>15)r=v;}for(const st of [localStorage,sessionStorage]){for(let i=0;i<st.length;i++){const k=st.key(i)||'',v=(st.getItem(k)||'').trim(),c=v.replace(/^"|"$/g,'');if(!a&&isJwt(c))a=c;if(!r&&/refresh/i.test(k)&&c.length>15)r=c;if(v.startsWith('{')){try{const j=JSON.parse(v),p=j.state||j.data||j;if(!a&&(p.accessToken||p.access_token))a=p.accessToken||p.access_token;if(!r&&(p.refreshToken||p.refresh_token))r=p.refreshToken||p.refresh_token;}catch{}}}}copy(JSON.stringify({accessToken:a,refreshToken:r}));console.log('Đã copy Token!',{hasAccess:!!a,hasRefresh:!!r});})()`,
+      `(()=>{let a='',r='';const sd=s=>{try{return decodeURIComponent(s)}catch{return s}},cl=s=>typeof s==='string'?s.replace(/^Bearer\\s+/i,'').replace(/^["']|["']$/g,'').trim():'',isJwt=s=>typeof s==='string'&&/^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(s);try{for(const p of (document.cookie||'').split(';')){const e=p.indexOf('=');if(e<0)continue;const k=p.slice(0,e).trim(),v=cl(sd(p.slice(e+1).trim()));if(!a&&isJwt(v))a=v;if(!r&&/refresh/i.test(k)&&v.length>15)r=v;}}catch{}for(const gs of [()=>localStorage,()=>sessionStorage]){try{const st=gs();for(let i=0;i<st.length;i++){const k=st.key(i)||'',raw=(st.getItem(k)||'').trim(),c=cl(raw);if(!a&&isJwt(c))a=c;if(!r&&/refresh/i.test(k)&&c.length>15)r=c;if(raw.startsWith('{')){try{const j=JSON.parse(raw),p=j.state||j.data||j;if(!a&&(p.accessToken||p.access_token))a=cl(p.accessToken||p.access_token);if(!r&&(p.refreshToken||p.refresh_token))r=cl(p.refreshToken||p.refresh_token);}catch{}}}}catch{}}const out=JSON.stringify({accessToken:a,refreshToken:r});try{copy(out);}catch{}console.log('Đã lấy Token!',{hasAccess:!!a,hasRefresh:!!r,out});})()`,
     []
   );
 
@@ -811,13 +815,17 @@ export function SettingsPanel({
                     e.preventDefault();
                     setQuickTokenMsg({
                       ok: true,
-                      text: "Hãy KÉO THẢ nút '⚡ Lấy Token LMS' này lên Thanh dấu trang Chrome (Ctrl+Shift+B để hiện thanh dấu trang)!",
+                      text: "Hãy KÉO THẢ nút '⚡ Lấy Token LMS' lên Thanh dấu trang (MacBook: Cmd+Shift+B · Windows: Ctrl+Shift+B)!",
                     });
+                  }}
+                  onDragStart={(e) => {
+                    e.dataTransfer?.setData("text/uri-list", bookmarkletCode);
+                    e.dataTransfer?.setData("text/plain", bookmarkletCode);
                   }}
                   draggable
                   className="btn btn-xs btn-primary"
                   style={{ cursor: "grab", textDecoration: "none" }}
-                  title="Kéo thả nút này lên Thanh dấu trang (Bookmarks Bar) của Chrome"
+                  title="Kéo thả nút này lên Thanh dấu trang (Bookmarks Bar) — hỗ trợ cả Safari/Chrome trên MacBook & Windows"
                 >
                   <Bookmark size={12} /> ⚡ Lấy Token LMS (Kéo lên Bookmarks)
                 </a>

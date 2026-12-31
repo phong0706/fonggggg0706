@@ -192,10 +192,41 @@ function formatFallbackProviderLabel(cand) {
   const key = String(cand?.apiKey || "").trim();
   const base = String(cand?.baseUrl || "").toLowerCase();
   if (key.startsWith("gsk_") || base.includes("api.groq.com")) return "Groq";
-  if (key.startsWith("csk-") || base.includes("api.cerebras.ai")) return "Cerebras";
+  if (key.startsWith("csk-") || key.startsWith("csk_") || base.includes("api.cerebras.ai")) return "Cerebras";
   if (key.startsWith("xai-") || base.includes("api.x.ai")) return "Grok";
   if (cand?.provider === "gemini" || key.startsWith("AIza")) return "Gemini";
   return "OpenAI";
+}
+
+function isFastLowLatencyCandidate(cand) {
+  const key = String(cand?.apiKey || "").trim();
+  const base = String(cand?.baseUrl || "").toLowerCase();
+  return (
+    key.startsWith("csk-") ||
+    key.startsWith("csk_") ||
+    base.includes("api.cerebras.ai") ||
+    key.startsWith("gsk_") ||
+    base.includes("api.groq.com")
+  );
+}
+
+function isValidCandidateKey(cand) {
+  if (!cand || !cand.provider || cand.provider === "ollama") return false;
+  const key = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
+  if (!key) return false;
+  const base = String(cand.baseUrl || "").trim().toLowerCase().replace(/\/+$/, "");
+  const isDefaultOpenAi = !base || base === "https://api.openai.com/v1";
+  if (isDefaultOpenAi && cand.provider !== "gemini") {
+    return (
+      key.startsWith("sk-") ||
+      key.startsWith("gsk_") ||
+      key.startsWith("csk-") ||
+      key.startsWith("csk_") ||
+      key.startsWith("xai-") ||
+      key.startsWith("AIza")
+    );
+  }
+  return true;
 }
 
 function sendDefaultAiLimitError(res, err) {
@@ -315,15 +346,16 @@ function pickGrokStrongModels(reqModel) {
 function pickGeminiFastModels(reqModel) {
   const clean = String(reqModel || "").trim().replace(/^models\//i, "");
   const isAuto = !clean || clean === "auto-fastest" || clean === "auto";
+  // Ordered strictly by live Chrome QA latency & reliability (624ms -> 867ms -> 888ms)
   const baseList = [
     "gemini-3.1-flash-lite",
-    "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-4-hydrogen",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
   ];
   const full = isAuto ? baseList : [clean, ...baseList];
   const unique = [...new Set(full)];
@@ -334,13 +366,15 @@ function pickGeminiFastModels(reqModel) {
 function pickGeminiStrongModels(reqModel) {
   const clean = String(reqModel || "").trim().replace(/^models\//i, "");
   const isAuto = !clean || clean === "auto-fastest" || clean === "auto";
+  // Fast reliable models first so thinking-timeout models never stall normal requests
   const baseList = [
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
-    "gemini-3-flash-preview",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
     "gemini-2.5-pro",
   ];
   const full = isAuto || /lite/i.test(clean) ? baseList : [clean, ...baseList];
@@ -521,13 +555,13 @@ async function handleDirectCodeComplete(bodyBuffer, res) {
   const rawCands = [
     aiConfig,
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
-  ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
+  ].filter(isValidCandidateKey);
 
-  // Prioritize Groq first for ultra-fast inline completion (~0.2s), skipping cooling/dead keys!
-  const isGroq = (c) =>
-    String(c.apiKey || "").trim().startsWith("gsk_") ||
-    String(c.baseUrl || "").includes("api.groq.com");
-  const prioritized = [...rawCands.filter(isGroq), ...rawCands.filter((c) => !isGroq(c))];
+  // Prioritize ultra-fast Cerebras/Groq first, skipping cooling/dead/invalid keys!
+  const prioritized = [
+    ...rawCands.filter(isFastLowLatencyCandidate),
+    ...rawCands.filter((c) => !isFastLowLatencyCandidate(c)),
+  ];
   const candidates = filterReadyCandidates(prioritized);
 
   const errors = [];
@@ -744,15 +778,18 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
   const rawCands = [
     aiConfig,
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
-  ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
+  ].filter(isValidCandidateKey);
 
-  const isGroq = (c) =>
-    String(c.apiKey || "").trim().startsWith("gsk_") ||
-    String(c.baseUrl || "").includes("api.groq.com");
+  // Prioritize Cerebras & Groq (442–580ms TTFT) ahead of Gemini/Grok/OpenAI for fastest accurate review!
   const candidates = filterReadyCandidates([
-    ...rawCands.filter(isGroq),
-    ...rawCands.filter((c) => !isGroq(c)),
+    ...rawCands.filter(isFastLowLatencyCandidate),
+    ...rawCands.filter((c) => !isFastLowLatencyCandidate(c)),
   ]);
+
+  const expectIssues =
+    /fail|chưa hoàn thành|cần sửa|lỗi|không đạt|0\/|thiếu|sai|reject|incomplete/i.test(
+      `${body.statusLabel || ""} ${teacherFeedback}`
+    );
 
   const cfFirst = shouldTryCloudflareFirst(aiConfig);
   if (cfFirst || candidates.length === 0) {
@@ -767,8 +804,15 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
         firstBrace >= 0 && lastBrace > firstBrace
           ? out.text.slice(firstBrace, lastBrace + 1)
           : out.text;
-      let parsed = {};
-      try { parsed = JSON.parse(jsonStr); } catch {}
+      let parsed = null;
+      try {
+        parsed = JSON.parse(jsonStr);
+      } catch {
+        throw new Error("Cloudflare trả JSON không hợp lệ — tự động chuyển AI dự phòng.");
+      }
+      if (!parsed || typeof parsed !== "object") {
+        throw new Error("Cloudflare trả dữ liệu rỗng — tự động chuyển AI dự phòng.");
+      }
       const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
       const issues = rawIssues
         .filter((x) => x && typeof x === "object")
@@ -787,6 +831,9 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
           };
         })
         .filter((it) => it.reason || it.suggestedFix);
+      if (issues.length === 0 && expectIssues && candidates.length > 0) {
+        throw new Error("Cloudflare trả 0 lỗi trên bài FAIL — tự động chuyển AI dự phòng.");
+      }
       res.setHeader("Cache-Control", "no-store, private");
       res.status(200).json({
         ok: true,
@@ -808,11 +855,6 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
       // Fall through to user/configured fallback providers!
     }
   }
-
-  const expectIssues =
-    /fail|chưa hoàn thành|cần sửa|lỗi|không đạt|0\/|thiếu|sai|reject|incomplete/i.test(
-      `${body.statusLabel || ""} ${teacherFeedback}`
-    );
 
   let lastValidEmptyResult = null;
   const runCandidate = async (cand) => {
@@ -897,7 +939,7 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
             },
             body: JSON.stringify({
               model,
-              temperature: 0.1,
+              temperature: 0,
               max_tokens: maxTok,
               response_format: { type: "json_object" },
               messages: [
@@ -1233,17 +1275,12 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   const rawCands = [
     aiConfig,
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
-  ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
+  ].filter(isValidCandidateKey);
 
-  const isFastHighSpeed = (c) => {
-    const k = String(c.apiKey || "").trim();
-    const b = String(c.baseUrl || "").toLowerCase();
-    return k.startsWith("csk_") || k.startsWith("csk-") || b.includes("api.cerebras.ai") || k.startsWith("gsk_") || b.includes("api.groq.com");
-  };
-  // Always prioritize fastest ultra-low-latency providers first (Cerebras / Groq), then Gemini / Grok / OpenAI!
+  // Always prioritize valid fastest ultra-low-latency providers first (Cerebras / Groq), then Gemini / Grok / OpenAI!
   const candidates = filterReadyCandidates([
-    ...rawCands.filter(isFastHighSpeed),
-    ...rawCands.filter((c) => !isFastHighSpeed(c)),
+    ...rawCands.filter(isFastLowLatencyCandidate),
+    ...rawCands.filter((c) => !isFastLowLatencyCandidate(c)),
   ]);
 
   const cfFirst = shouldTryCloudflareFirst(aiConfig);
@@ -1386,7 +1423,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
             },
             body: JSON.stringify({
               model,
-              temperature: 0.1,
+              temperature: 0,
               max_tokens: maxTok,
               messages: [
                 { role: "system", content: systemPrompt },
@@ -1430,6 +1467,30 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     }
     if (files.length === 0) {
       throw new Error("AI không trả về đúng khối ===FILE:...=== — tự động chuyển AI kế tiếp.");
+    }
+    // Quality gate: reject incomplete stubs (# TODO / NotImplementedError) in fix mode so a better AI wins!
+    if (isFixMode) {
+      const hasStub = files.some(
+        (f) =>
+          !/\.md$/i.test(f.path) &&
+          (/\braise\s+NotImplementedError\b/i.test(f.content) ||
+            /(?:#|\/\/)\s*TODO\s*:/i.test(f.content))
+      );
+      if (hasStub && candidates.length > 1) {
+        throw new Error("AI trả về code còn TODO/NotImplementedError — tự động chuyển AI kế tiếp.");
+      }
+      // Reject if AI skipped required target code files (e.g. returned only 1 of 2 files)
+      if (editableFileNames.length > 1) {
+        const returnedBases = new Set(
+          files.map((f) => f.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "")
+        );
+        const missingCount = editableFileNames.filter(
+          (reqPath) => !returnedBases.has(reqPath.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "")
+        ).length;
+        if (missingCount > 0 && missingCount === editableFileNames.length) {
+          throw new Error("AI không trả về file bài làm bắt buộc — tự động chuyển AI kế tiếp.");
+        }
+      }
     }
     const sumMatch = rawText.match(/===SUMMARY===\r?\n([\s\S]*?)\r?\n?===END_SUMMARY===/i);
     const summary = sumMatch?.[1]?.trim() || `Đã cập nhật ${files.length} tệp code.`;

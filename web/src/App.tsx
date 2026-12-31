@@ -711,7 +711,9 @@ export default function App() {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
     if (!rawEncoded) return;
     try {
-      const b64 = rawEncoded.replace(/-/g, "+").replace(/_/g, "/");
+      const normalizedB64 = rawEncoded.replace(/-/g, "+").replace(/_/g, "/");
+      const padLen = (4 - (normalizedB64.length % 4)) % 4;
+      const b64 = normalizedB64 + "=".repeat(padLen);
       const jsonStr = decodeURIComponent(escape(atob(b64)));
       const parsed = JSON.parse(jsonStr) as { accessToken?: string; refreshToken?: string };
       if (parsed.accessToken) {
