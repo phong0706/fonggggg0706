@@ -27,6 +27,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import type { TodayClassSummaryResponse } from "../api";
 import type {
   CourseMeta,
   CourseResourceItem,
@@ -51,6 +52,10 @@ import {
 interface SessionWorkspaceProps {
   forceHome?: boolean;
   liveUserStats?: LiveUserStats;
+  todayClass?: TodayClassSummaryResponse | null;
+  loadingTodayClass?: boolean;
+  onRefreshTodayClass?: () => void;
+  onJumpToCourseTab?: (courseId: string, tab: "unlock" | "classquiz" | "homework") => void;
   profile?: StudentProfile | null;
   courses?: NormalizedCourse[];
   onSelectCourse?: (courseId: string) => void;
@@ -115,6 +120,10 @@ function formatDuration(sec?: number): string | null {
 
 export function SessionWorkspace({
   forceHome = false,
+  todayClass,
+  loadingTodayClass = false,
+  onRefreshTodayClass,
+  onJumpToCourseTab,
   profile,
   courses = [],
   onQuickStartAllActive,
@@ -942,6 +951,102 @@ export function SessionWorkspace({
                     </div>
                   )}
                 </header>
+
+                {/* 1B. Smart "Hôm nay học gì?" + Live Class Quiz Radar (auto-detected from Access Token!) */}
+                {profile && (todayClass?.items?.length || loadingTodayClass) ? (
+                  <section className="swiss-today-card spatial-card" aria-label="Lịch học & Quiz hôm nay">
+                    <div className="swiss-today-top">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span className="swiss-today-kicker">
+                          <span className="swiss-status-dot dot-online has-ping" aria-hidden="true" />
+                          {todayClass?.isScheduledToday ? "Lịch học hôm nay" : "Lớp đang theo học"}
+                        </span>
+                        {todayClass?.todayLabel && (
+                          <span className="swiss-today-date mono">{todayClass.todayLabel}</span>
+                        )}
+                      </div>
+                      {onRefreshTodayClass && (
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost"
+                          onClick={onRefreshTodayClass}
+                          disabled={loadingTodayClass}
+                          title="Quét lại buổi mới mở & Quiz Lớp đang mở"
+                        >
+                          <RefreshCw size={12} className={loadingTodayClass ? "spin" : ""} />
+                          Quét buổi &amp; Quiz
+                        </button>
+                      )}
+                    </div>
+
+                    {loadingTodayClass && !todayClass?.items?.length ? (
+                      <div style={{ fontSize: 12.5, color: "#94a3b8", display: "flex", alignItems: "center", gap: 8 }}>
+                        <Loader2 size={14} className="spin" /> Đang quét lịch học, buổi mới mở &amp; Quiz Lớp từ token...
+                      </div>
+                    ) : (
+                      <div className="swiss-today-list">
+                        {(todayClass?.items ?? []).map((item, idx) => (
+                          <div key={`${item.courseId}-${item.classId}-${idx}`} className="swiss-today-row">
+                            <div className="swiss-today-info">
+                              <div className="swiss-today-course">
+                                <strong>{item.courseName}</strong>
+                                {item.timeRange && (
+                                  <span className="swiss-today-meta mono">{item.timeRange}</span>
+                                )}
+                                {item.room && <span className="swiss-today-meta">{item.room}</span>}
+                                {item.activeQuiz && (
+                                  <span className="swiss-today-quiz-live">
+                                    ● Quiz đang mở ({item.activeQuiz.questionCount} câu)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="swiss-today-session">
+                                {item.latestSession ? (
+                                  <>
+                                    Buổi mới nhất: <strong>S{item.latestSession.position} · {item.latestSession.name}</strong>{" "}
+                                    <span className="mono" style={{ color: "#94a3b8" }}>
+                                      ({item.latestSession.completedLessons}/{item.latestSession.totalLessons} bài)
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span>{item.progressLabel || item.className || "Đang hoạt động"}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="swiss-today-actions">
+                              {onJumpToCourseTab && item.courseId && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className={`btn btn-xs ${item.activeQuiz ? "btn-primary" : ""}`}
+                                    onClick={() => onJumpToCourseTab(item.courseId, "classquiz")}
+                                  >
+                                    <Radio size={12} /> {item.activeQuiz ? "Vào làm Quiz ngay" : "Quiz Lớp"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-xs"
+                                    onClick={() => onJumpToCourseTab(item.courseId, "unlock")}
+                                  >
+                                    <Zap size={12} /> Unlock
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-xs"
+                                    onClick={() => onJumpToCourseTab(item.courseId, "homework")}
+                                  >
+                                    <FileCode2 size={12} /> Bài Tập
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                ) : null}
 
                 {/* 2. Dismissible Dual-LMS Extension Spotlight Strip (with Mandatory Pre-Login Notice) */}
                 {onOpenGuide && !dismissedExtBanner && (

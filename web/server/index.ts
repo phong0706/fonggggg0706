@@ -77,6 +77,7 @@ import {
 } from "./courseSync.ts";
 import {
   globalAccountGovernorRegistry,
+  globalVerifiedQuestionBank,
   initFastHttpTransport,
 } from "./syncOptimizer.ts";
 import { globalSyncMetrics, hashAccountKey } from "./syncResilience.ts";
@@ -3212,6 +3213,163 @@ function extractActiveClasses(rawClasses: unknown[]): Array<{
   return out;
 }
 
+// ============================================================================
+// Smart "Today's Class & Active Quiz Radar" from Access Token (Timetable + Sessions + Live Quiz)
+// ============================================================================
+app.get("/api/lms/today-class", async (req: Request, res: Response) => {
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 30 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token LMS." });
+    return;
+  }
+
+  try {
+    // Compute Vietnam (UTC+7) day-of-week & date cleanly
+    const nowVn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const jsDay = nowVn.getUTCDay(); // 0=Sun, 1=Mon ... 6=Sat
+    const vnIsoDate = nowVn.toISOString().slice(0, 10);
+    const dayNames = ["Chủ Nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
+    const todayLabel = `${dayNames[jsDay]}, ${String(nowVn.getUTCDate()).padStart(2, "0")}/${String(
+      nowVn.getUTCMonth() + 1
+    ).padStart(2, "0")}`;
+
+    const [timetables, myClasses] = await Promise.all([
+      client.getMyTimetables().catch(() => []),
+      client.getMyClasses().catch(() => []),
+    ]);
+
+    // Match timetable rows for today (supports both JS 0..6 and VN 2..8 dayOfWeek conventions)
+    const todaySlots = timetables.filter((t) => {
+      const inRange =
+        (!t.startDate || vnIsoDate >= String(t.startDate).slice(0, 10)) &&
+        (!t.endDate || vnIsoDate <= String(t.endDate).slice(0, 10));
+      if (!inRange) return false;
+      const dow = Number(t.dayOfWeek);
+      if (dow === jsDay) return true;
+      if (jsDay === 0 && (dow === 7 || dow === 8)) return true;
+      if (jsDay >= 1 && dow === jsDay + 1) return true;
+      return false;
+    });
+
+    const isScheduledToday = todaySlots.length > 0;
+    const rawTargets = isScheduledToday
+      ? todaySlots.slice(0, 3).map((t) => ({
+          courseId: t.course?.id || "",
+          courseName: t.course?.name || t.class?.name || "Môn học hôm nay",
+          classId: t.class?.id || "",
+          className: t.class?.name || "",
+          timeRange:
+            t.startTime && t.endTime ? `${t.startTime.slice(0, 5)} – ${t.endTime.slice(0, 5)}` : null,
+          room: t.room || (t.mode === "ONLINE" ? "Online" : ""),
+          onlineUrl: t.onlineUrl || null,
+          teacherName: t.teacherName || null,
+          progressLabel: t.progressLabel || null,
+        }))
+      : (Array.isArray(myClasses) ? myClasses : [])
+          .slice(0, 2)
+          .map((c: unknown) => {
+            const obj = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+            const courseObj = (obj.course && typeof obj.course === "object"
+              ? obj.course
+              : {}) as Record<string, unknown>;
+            return {
+              courseId: String(courseObj.id ?? obj.courseId ?? ""),
+              courseName: String(courseObj.name ?? obj.name ?? "Môn đang học"),
+              classId: String(obj.id ?? obj.classId ?? ""),
+              className: String(obj.name ?? obj.className ?? ""),
+              timeRange: null as string | null,
+              room: "",
+              onlineUrl: null as string | null,
+              teacherName: null as string | null,
+              progressLabel: null as string | null,
+            };
+          })
+          .filter((x) => Boolean(x.courseId));
+
+    const enriched = await Promise.all(
+      rawTargets.map(async (item) => {
+        let latestSession: {
+          id: string;
+          position: number;
+          name: string;
+          completed: boolean;
+          completedLessons: number;
+          totalLessons: number;
+        } | null = null;
+        let activeQuiz: {
+          quizSessionId: string;
+          title: string;
+          questionCount: number;
+        } | null = null;
+
+        const [progRes, quizRes] = await Promise.allSettled([
+          item.courseId ? client.getCourseProgressDetail(item.courseId) : Promise.resolve(null),
+          item.classId ? client.getCurrentClassQuizSession({ classId: item.classId }) : Promise.resolve(null),
+        ]);
+
+        if (progRes.status === "fulfilled" && progRes.value) {
+          const sessions = normalizeCourseSessions(item.courseId, {
+            sessionsList: [],
+            progressDetail: progRes.value,
+          });
+          // Latest unlocked incomplete session (or highest unlocked session if all completed)
+          const unlocked = sessions.filter((s) => !s.locked);
+          const latestPending = [...unlocked].reverse().find((s) => !s.completed);
+          const pick = latestPending ?? unlocked[unlocked.length - 1] ?? null;
+          if (pick) {
+            latestSession = {
+              id: pick.id,
+              position: pick.position,
+              name: pick.name,
+              completed: Boolean(pick.completed),
+              completedLessons: pick.lessons.filter((l) => l.completed).length,
+              totalLessons: pick.lessons.length || pick.totalLessons || 0,
+            };
+          }
+        }
+
+        if (quizRes.status === "fulfilled" && quizRes.value && typeof quizRes.value === "object") {
+          const qData = quizRes.value as Record<string, unknown>;
+          const qObj =
+            qData.quiz && typeof qData.quiz === "object"
+              ? (qData.quiz as Record<string, unknown>)
+              : null;
+          const sObj =
+            qData.session && typeof qData.session === "object"
+              ? (qData.session as Record<string, unknown>)
+              : null;
+          const qSessId = String(sObj?.id ?? qData.quizSessionId ?? "");
+          if (qSessId) {
+            activeQuiz = {
+              quizSessionId: qSessId,
+              title: String(qObj?.title ?? "Quiz Lớp đang mở"),
+              questionCount: Array.isArray(qObj?.questions) ? qObj!.questions.length : 0,
+            };
+          }
+        }
+
+        return {
+          ...item,
+          latestSession,
+          activeQuiz,
+        };
+      })
+    );
+
+    res.json({
+      ok: true,
+      todayLabel,
+      isScheduledToday,
+      items: enriched,
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
 app.get("/api/lms/class-quizzes/live", async (req: Request, res: Response) => {
   const client = createLmsClient(req, { delayMs: 0, maxRequests: 200 });
   if (!client.hasCredentials()) {
@@ -3508,14 +3666,89 @@ app.post("/api/lms/class-quizzes/ai-solve-submit", async (req: Request, res: Res
       }),
   };
 
-  // 4. Solve with AI (fast & accurate)
+  // 4. Precision Class Quiz Solver:
+  //    (a) Check Verified Anonymous Question-Hash Bank first (0ms verified answers!)
+  //    (b) Solve remaining questions with STRONGEST reasoning model (`fastMode: false, highAccuracy: true`)
+  //    (c) If ANY question is missing, run targeted Pass 2 ONLY on missing questions!
+  const normalizedQuizQuestions = quizInput.questions ?? [];
+  const bankMatchedAnswers: QuizAnswerPayload[] = [];
+  const remainingQuestions: QuizQuestionInput[] = [];
+  for (const q of normalizedQuizQuestions) {
+    const bankHit = globalVerifiedQuestionBank.lookup(q);
+    if (bankHit) bankMatchedAnswers.push(bankHit);
+    else remainingQuestions.push(q);
+  }
+
   let solved: Awaited<ReturnType<typeof solveQuizWithAi>>;
   try {
-    solved = await solveQuizWithAi(aiConfig as AiConfig, quizInput, {
-      courseName: typeof courseName === "string" ? courseName : undefined,
-      lessonName: quizInput.title,
-      highAccuracy: true,
-    });
+    if (remainingQuestions.length === 0) {
+      solved = {
+        usedModel: "Verified-Bank-Cache (0ms)",
+        attemptedModels: [],
+        solvedCount: bankMatchedAnswers.length,
+        totalQuestions: normalizedQuizQuestions.length,
+        missingQuestionIds: [],
+        answers: bankMatchedAnswers,
+        reasons: {},
+        durationMs: 0,
+      } as unknown as Awaited<ReturnType<typeof solveQuizWithAi>>;
+    } else {
+      const strongAiConfig: AiConfig = { ...(aiConfig as AiConfig), fastMode: false };
+      const pass1 = await solveQuizWithAi(
+        strongAiConfig,
+        { ...quizInput, questions: remainingQuestions },
+        {
+          courseName: typeof courseName === "string" ? courseName : undefined,
+          lessonName: quizInput.title,
+          highAccuracy: true,
+        }
+      );
+
+      let mergedAnswers = [...bankMatchedAnswers, ...pass1.answers];
+      let missingIds = [...pass1.missingQuestionIds];
+      let usedModel = pass1.usedModel;
+      let totalDurMs = pass1.durationMs ?? 0;
+      const mergedReasons = { ...(pass1.reasons ?? {}) };
+
+      // Targeted Pass 2 ONLY for missing questions so we NEVER submit an incomplete Class Quiz!
+      if (missingIds.length > 0) {
+        const missingSet = new Set(missingIds);
+        const retryQs = remainingQuestions.filter((q) => missingSet.has(String(q.id ?? q._id ?? "")));
+        if (retryQs.length > 0) {
+          try {
+            const pass2 = await solveQuizWithAi(
+              strongAiConfig,
+              { ...quizInput, questions: retryQs },
+              {
+                courseName: typeof courseName === "string" ? courseName : undefined,
+                lessonName: `${quizInput.title} (Bổ sung câu thiếu)`,
+                highAccuracy: true,
+              }
+            );
+            const ansMap = new Map(mergedAnswers.map((a) => [a.questionId, a]));
+            for (const a2 of pass2.answers) ansMap.set(a2.questionId, a2);
+            mergedAnswers = Array.from(ansMap.values());
+            missingIds = pass2.missingQuestionIds;
+            usedModel = `${usedModel} + ${pass2.usedModel}`;
+            totalDurMs += pass2.durationMs ?? 0;
+            Object.assign(mergedReasons, pass2.reasons ?? {});
+          } catch {
+            // Keep Pass 1 answers if Pass 2 fails
+          }
+        }
+      }
+
+      solved = {
+        ...pass1,
+        usedModel,
+        solvedCount: mergedAnswers.length,
+        totalQuestions: normalizedQuizQuestions.length,
+        missingQuestionIds: missingIds,
+        answers: mergedAnswers,
+        reasons: mergedReasons,
+        durationMs: totalDurMs,
+      };
+    }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(502).json({ ok: false, error: msg, traces });
@@ -3539,17 +3772,34 @@ app.post("/api/lms/class-quizzes/ai-solve-submit", async (req: Request, res: Res
     },
   });
 
-  // Format exact Rikkei LMS Class Quiz Submit DTO: { quizSessionId, answers: [{ questionId, selectedOptionIds }] }
+  // Preserve ALL question answer formats (single/multi choice, ordering, fill-in-blank, matching, text)
   const submitAnswers = solved.answers.map((a) => ({
     questionId: a.questionId,
     selectedOptionIds: a.selectedOptionIds ?? [],
+    ...(a.orderedBlockIds?.length ? { orderedBlockIds: a.orderedBlockIds } : {}),
+    ...(a.blankAnswers?.length ? { blankAnswers: a.blankAnswers } : {}),
+    ...(a.matchedPairs?.length ? { matchedPairs: a.matchedPairs } : {}),
     ...(a.textAnswer ? { textAnswer: a.textAnswer } : {}),
   }));
 
-  if (!autoSubmit) {
+  const submitPayload = {
+    quizSessionId: resolvedQuizSessionId,
+    answers: submitAnswers,
+  };
+
+  // Always save Draft first so answers are safely persisted even if network drops before Submit!
+  await client.saveClassQuizDraft(submitPayload).catch(() => {});
+
+  // HARD SAFETY GUARD: NEVER burn a 1-attempt live Class Quiz if AI still missed questions!
+  if (!autoSubmit || solved.missingQuestionIds.length > 0) {
     res.json({
       ok: true,
       submitted: false,
+      draftSaved: true,
+      warning:
+        solved.missingQuestionIds.length > 0
+          ? `Đã lưu nháp an toàn (chưa nộp) vì AI còn thiếu ${solved.missingQuestionIds.length}/${solved.totalQuestions} câu — tránh mất lượt làm Quiz Lớp.`
+          : undefined,
       quizSessionId: resolvedQuizSessionId,
       quizTitle: quizInput.title,
       usedModel: solved.usedModel,
@@ -3565,10 +3815,6 @@ app.post("/api/lms/class-quizzes/ai-solve-submit", async (req: Request, res: Res
   }
 
   // 5. Submit directly to POST /v1/student/class-quiz-sessions/submit
-  const submitPayload = {
-    quizSessionId: resolvedQuizSessionId,
-    answers: submitAnswers,
-  };
   const submitCall = await traceCall(
     {
       label: `Class Quiz · Submit (${submitAnswers.length} câu)`,

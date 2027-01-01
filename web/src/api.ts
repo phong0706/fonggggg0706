@@ -2025,3 +2025,45 @@ export async function benchmarkGrokModelsApi(params: {
     body: JSON.stringify(params),
   });
 }
+
+export interface TodayClassEntry {
+  courseId: string;
+  courseName: string;
+  classId: string;
+  className: string;
+  timeRange: string | null;
+  room: string;
+  onlineUrl: string | null;
+  teacherName: string | null;
+  progressLabel: string | null;
+  latestSession: {
+    id: string;
+    position: number;
+    name: string;
+    completed: boolean;
+    completedLessons: number;
+    totalLessons: number;
+  } | null;
+  activeQuiz: {
+    quizSessionId: string;
+    title: string;
+    questionCount: number;
+  } | null;
+}
+
+export interface TodayClassSummaryResponse {
+  ok: boolean;
+  todayLabel?: string;
+  isScheduledToday?: boolean;
+  items?: TodayClassEntry[];
+  error?: string;
+}
+
+export async function fetchTodayClassSummary(
+  config: ConnectionConfig
+): Promise<TodayClassSummaryResponse> {
+  return fetchJson<TodayClassSummaryResponse>("/api/lms/today-class", {
+    method: "GET",
+    headers: buildAuthHeaders(config),
+  });
+}

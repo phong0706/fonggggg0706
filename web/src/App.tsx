@@ -25,6 +25,7 @@ import {
   fetchCourseResources,
   fetchCourses,
   fetchSessionDetail,
+  fetchTodayClassSummary,
   getHealth,
   getPresenceStreamUrl,
   listGithubReposApi,
@@ -45,6 +46,7 @@ import {
   streamUnlockSession,
   verifyGithubTokenApi,
   verifyToken,
+  type TodayClassSummaryResponse,
 } from "./api";
 import { CourseSidebar } from "./components/CourseSidebar";
 import { GlobalSearchModal } from "./components/GlobalSearchModal";
@@ -282,6 +284,25 @@ export default function App() {
   });
   const [defaultAiLimitAlert, setDefaultAiLimitAlert] = useState<string | null>(null);
   const [lastAiProviderLabel, setLastAiProviderLabel] = useState<string | null>(null);
+  const [todayClass, setTodayClass] = useState<TodayClassSummaryResponse | null>(null);
+  const [loadingTodayClass, setLoadingTodayClass] = useState(false);
+
+  const handleLoadTodayClass = useCallback(async (overrideCfg?: ConnectionConfig) => {
+    const activeCfg = overrideCfg ?? config;
+    if (!activeCfg.accessToken.trim()) {
+      setTodayClass(null);
+      return;
+    }
+    setLoadingTodayClass(true);
+    try {
+      const res = await fetchTodayClassSummary(activeCfg);
+      if (res.ok) setTodayClass(res);
+    } catch {
+      // non-fatal
+    } finally {
+      setLoadingTodayClass(false);
+    }
+  }, [config]);
 
   const hasPersonalAiKey =
     aiConfig.provider === "ollama"
@@ -797,6 +818,16 @@ export default function App() {
       handleVerify();
     }
   }, [config.accessToken, handleVerify]);
+
+  // Auto-fetch Today's Class + Live Quiz Radar whenever user logs in
+  useEffect(() => {
+    if (profile && config.accessToken.trim()) {
+      void handleLoadTodayClass(config);
+    } else {
+      setTodayClass(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile, config.accessToken]);
 
   const handleRefreshToken = async () => {
     setRefreshing(true);
@@ -2315,6 +2346,13 @@ export default function App() {
                 <SessionWorkspace
                   forceHome={activeTab === "home"}
                   liveUserStats={liveUserStats}
+                  todayClass={todayClass}
+                  loadingTodayClass={loadingTodayClass}
+                  onRefreshTodayClass={() => void handleLoadTodayClass()}
+                  onJumpToCourseTab={(cid, targetTab) => {
+                    handleSelectCourse(cid);
+                    setActiveTab(targetTab);
+                  }}
                   profile={profile}
                   courses={courses}
                   onSelectCourse={handleSelectCourse}
