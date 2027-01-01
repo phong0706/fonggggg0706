@@ -2414,7 +2414,11 @@ export default function App() {
       })()}
 
       {/* Slim Collapsible Footer Log (collapsed by default!) */}
-      <LogDrawer logs={logs} onClearLogs={() => setLogs([])} />
+      <LogDrawer
+        logs={logs}
+        onClearLogs={() => setLogs([])}
+        isSyncRunning={anyUnlockRunning}
+      />
 
       <GlobalSearchModal
         open={globalSearchOpen}

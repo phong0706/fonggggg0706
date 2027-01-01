@@ -839,6 +839,7 @@ export async function streamCourseAutoSync(
         payloadTemplates: params.payloadTemplates,
         aiConfig: params.aiConfig ?? null,
         useAiForQuiz: params.useAiForQuiz,
+        debugSequential: Boolean(params.syncConfig.debugSequential),
       }),
       signal,
     }

@@ -212,6 +212,7 @@ export interface CourseSyncConfig {
   autoWatchEnabled: boolean;
   autoWatchIntervalSec: number;
   autoRunOnNewSession: boolean;
+  debugSequential?: boolean;
 }
 
 export interface LiveLessonActivity {

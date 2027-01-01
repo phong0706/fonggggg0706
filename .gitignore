@@ -40,3 +40,7 @@ desktop.ini
 *.bak
 Gemini-4-Neon.md
 web/server/.presence-stats.json
+
+# Runtime local sync checkpoints (anonymized)
+.sync-checkpoints.json
+web/.sync-checkpoints.json

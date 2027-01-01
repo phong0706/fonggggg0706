@@ -467,6 +467,23 @@ export function SessionWorkspace({
                 Chờ chốt video (ngưỡng 3×)
               </label>
 
+              <label
+                className="check-pill"
+                title="Chế độ Debug an toàn: chạy tuần tự 1 buổi × 1 bài để dễ lần dấu khi gặp môn lỗi lạ"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(syncConfig.debugSequential)}
+                  onChange={() =>
+                    onChangeSyncConfig({
+                      ...syncConfig,
+                      debugSequential: !syncConfig.debugSequential,
+                    })
+                  }
+                />
+                Debug 1 luồng
+              </label>
+
               {!isAiReady && (
                 <button
                   type="button"

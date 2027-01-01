@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   AlertCircle,
   CheckCircle2,
   ChevronDown,
@@ -9,11 +10,27 @@ import {
   TerminalSquare,
   Trash2,
 } from "lucide-react";
+import { resolveApiUrl } from "../api";
 import type { ApiTraceEntry } from "../types";
+
+interface TelemetrySnapshot {
+  lessonsPerMin: number;
+  questionCacheHitRatePct: number;
+  apiErrorRatePct: number;
+  api429Count: number;
+  api5xxCount: number;
+  apiLatencyMs: { p50: number; p95: number };
+  aiTtftByProvider: Record<string, { p50Ms: number; p95Ms: number; samples: number }>;
+  aiCircuitBreakers: Record<
+    string,
+    { open: boolean; cooldownSec: number; consecutiveFailures: number; totalTrips: number }
+  >;
+}
 
 interface LogDrawerProps {
   logs: ApiTraceEntry[];
   onClearLogs: () => void;
+  isSyncRunning?: boolean;
 }
 
 type DrawerSize = "collapsed" | "open" | "tall";
@@ -27,12 +44,38 @@ function extractSafeStepSummary(response: unknown): string | null {
   return null;
 }
 
-export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
+export function LogDrawer({ logs, onClearLogs, isSyncRunning = false }: LogDrawerProps) {
   const [size, setSize] = useState<DrawerSize>("collapsed");
-  const [filter, setFilter] = useState<"all" | "ok" | "error">("all");
+  const [filter, setFilter] = useState<"all" | "ok" | "error" | "dlq">("all");
+  const [laneFilter, setLaneFilter] = useState<string>("ALL");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [copiedErr, setCopiedErr] = useState(false);
+  const [metrics, setMetrics] = useState<TelemetrySnapshot | null>(null);
+
+  // Poll lightweight real-time telemetry ONLY while drawer is open or a sync is actively running
+  useEffect(() => {
+    if (size === "collapsed" && !isSyncRunning) return;
+    let alive = true;
+    const loadMetrics = async () => {
+      try {
+        const res = await fetch(resolveApiUrl("/api/lms/telemetry/metrics"));
+        if (!res.ok) return;
+        const json = (await res.json()) as { ok?: boolean; metrics?: TelemetrySnapshot };
+        if (alive && json?.ok && json.metrics) {
+          setMetrics(json.metrics);
+        }
+      } catch {
+        // ignore transient telemetry polling errors
+      }
+    };
+    void loadMetrics();
+    const timer = setInterval(loadMetrics, 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [size, isSyncRunning]);
 
   const okCount = useMemo(() => logs.filter((l) => l.ok).length, [logs]);
   const errCount = logs.length - okCount;
@@ -42,13 +85,15 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
     return logs.filter((item) => {
       if (filter === "ok" && !item.ok) return false;
       if (filter === "error" && item.ok) return false;
+      if (filter === "dlq" && !item.label.includes("·DLQ]")) return false;
+      if (laneFilter !== "ALL" && !item.label.includes(`·${laneFilter}]`)) return false;
       if (!q) return true;
       return (
         item.label.toLowerCase().includes(q) ||
         (item.error ?? "").toLowerCase().includes(q)
       );
     });
-  }, [logs, filter, search]);
+  }, [logs, filter, laneFilter, search]);
 
   const selected = useMemo(
     () => filtered.find((l) => l.id === selectedId) ?? filtered[0] ?? null,
@@ -95,6 +140,21 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
                 onChange={(e) => setSearch(e.target.value)}
                 style={{ width: 170, padding: "3px 8px", fontSize: 11.5 }}
               />
+              <select
+                aria-label="Lọc theo làn xử lý"
+                className="select"
+                value={laneFilter}
+                onChange={(e) => setLaneFilter(e.target.value)}
+                style={{ width: 92, padding: "2px 6px", fontSize: 11 }}
+              >
+                <option value="ALL">Mọi làn</option>
+                <option value="FAST">FAST</option>
+                <option value="CRIT">CRIT</option>
+                <option value="READ">READ</option>
+                <option value="LPT">LPT</option>
+                <option value="SEQ">SEQ</option>
+                <option value="DLQ">DLQ</option>
+              </select>
               <button
                 type="button"
                 className={`btn btn-xs ${filter === "all" ? "btn-primary" : ""}`}
@@ -115,6 +175,14 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
                 onClick={() => setFilter("error")}
               >
                 Lỗi
+              </button>
+              <button
+                type="button"
+                className={`btn btn-xs ${filter === "dlq" ? "btn-primary" : ""}`}
+                onClick={() => setFilter("dlq")}
+                title="Chỉ hiện các bài được thử lại qua hàng đợi DLQ"
+              >
+                DLQ
               </button>
               <button
                 type="button"
@@ -139,6 +207,61 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
           <span className="footer-sig">✦ Signature · Fong0706</span>
         </div>
       </div>
+
+      {size !== "collapsed" && metrics && (
+        <div
+          className="mono"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+            padding: "6px 14px",
+            fontSize: 11,
+            borderBottom: "1px solid rgba(255, 255, 255, 0.07)",
+            background: "rgba(13, 16, 24, 0.85)",
+            color: "#cbd5e1",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#818cf8", fontWeight: 600 }}>
+            <Activity size={12} /> Telemetry
+          </span>
+          <span>
+            Tốc độ: <strong style={{ color: "#6ee7b7" }}>{metrics.lessonsPerMin}</strong> bài/phút
+          </span>
+          <span>
+            Cache Q-Bank: <strong style={{ color: "#c7d2fe" }}>{metrics.questionCacheHitRatePct}%</strong>
+          </span>
+          <span>
+            Lỗi 429/5xx:{" "}
+            <strong style={{ color: metrics.apiErrorRatePct > 2 ? "#f87171" : "#6ee7b7" }}>
+              {metrics.apiErrorRatePct}%
+            </strong>
+          </span>
+          <span>
+            API p50/p95:{" "}
+            <strong style={{ color: "#f8fafc" }}>
+              {metrics.apiLatencyMs.p50}/{metrics.apiLatencyMs.p95}ms
+            </strong>
+          </span>
+          {Object.entries(metrics.aiTtftByProvider).map(([prov, stat]) => {
+            const cb = metrics.aiCircuitBreakers[prov];
+            return (
+              <span
+                key={prov}
+                className="badge"
+                style={{
+                  fontSize: 10.5,
+                  borderColor: cb?.open ? "rgba(248,113,113,0.45)" : "rgba(52,211,153,0.3)",
+                  color: cb?.open ? "#fca5a5" : "#a7f3d0",
+                }}
+              >
+                {prov}: {cb?.open ? `Cách ly ${cb.cooldownSec}s` : `TTFT ${stat.p50Ms}ms`}
+              </span>
+            );
+          })}
+        </div>
+      )}
 
       {size !== "collapsed" && (
         <div className="log-split">

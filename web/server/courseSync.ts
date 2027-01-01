@@ -27,6 +27,26 @@ import {
   completeFlashcardDeck,
   extractFlashcardDeckId,
 } from "./flashcardHelper.ts";
+import {
+  AdaptiveRateGovernor,
+  MetadataCoalescer,
+  globalAccountGovernorRegistry,
+  globalVerifiedQuestionBank,
+  initFastHttpTransport,
+  prioritizeLessonsForExecution,
+} from "./syncOptimizer.ts";
+import {
+  DeadLetterQueue,
+  NegativeAnswerCache,
+  computeBackoffWithJitterMs,
+  globalCheckpointStore,
+  globalSyncMetrics,
+  hashAccountKey,
+} from "./syncResilience.ts";
+import { AccountAnomalyGuard, redactSensitiveString } from "./securityHardening.ts";
+
+// #6 Initialize shared HTTP/2 + Keep-Alive connection pool once at module load
+void initFastHttpTransport();
 
 export interface SyncTraceEntry {
   id: string;
@@ -68,6 +88,9 @@ export interface CourseSyncOptions {
   };
   aiConfig: AiConfig | null;
   useAiForQuiz: boolean;
+  sharedGovernor?: AdaptiveRateGovernor;
+  accountKey?: string;
+  debugSequential?: boolean;
 }
 
 type TraceResult<T> =
@@ -128,6 +151,8 @@ async function traceCall<T>(
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
       const data = await fn();
+      const durationMs = Date.now() - startedAt;
+      globalSyncMetrics.recordApiCall(200, durationMs);
       return {
         ok: true,
         data,
@@ -140,7 +165,7 @@ async function traceCall<T>(
           requestBody: meta.requestBody,
           status: 200,
           ok: true,
-          durationMs: Date.now() - startedAt,
+          durationMs,
           response: data,
         },
       };
@@ -149,16 +174,19 @@ async function traceCall<T>(
       const message = err instanceof Error ? err.message : String(err);
       const shouldRetry = attempt < maxRetries && isTransientNetworkOrRateError(status, message);
       if (shouldRetry) {
-        const backoffMs = (attempt === 0 ? 1200 : 2800) + Math.floor(Math.random() * 450);
+        const backoffMs = computeBackoffWithJitterMs(attempt, 900, 10_000);
         await new Promise((r) => setTimeout(r, backoffMs));
         continue;
       }
 
       const durationMs = Date.now() - startedAt;
+      globalSyncMetrics.recordApiCall(status, durationMs);
+      const safeMessage = redactSensitiveString(message);
+      globalSyncMetrics.recordApiCall(status, durationMs);
       if (err instanceof RikkeiApiError) {
         return {
           ok: false,
-          error: err.message,
+          error: safeMessage,
           status: err.status,
           payload: err.payload,
           trace: {
@@ -172,7 +200,7 @@ async function traceCall<T>(
             ok: false,
             durationMs,
             response: err.payload,
-            error: err.message,
+            error: safeMessage,
             messageCode: err.messageCode,
           },
         };
@@ -180,7 +208,7 @@ async function traceCall<T>(
 
       return {
         ok: false,
-        error: message,
+        error: safeMessage,
         status: 0,
         trace: {
           id,
@@ -192,7 +220,7 @@ async function traceCall<T>(
           status: 0,
           ok: false,
           durationMs,
-          error: message,
+          error: safeMessage,
         },
       };
     }
@@ -882,6 +910,17 @@ export async function completeLessonVideo(params: {
     });
   }
 
+  // #13 Check Verified Anonymous Question-Hash Bank (0ms instant hit on repeated video Qs!)
+  for (const q of videoQuestions) {
+    const qId = q._id || q.id;
+    if (!qId || answerByQ.has(qId)) continue;
+    const bankHit = globalVerifiedQuestionBank.lookup(q);
+    globalSyncMetrics.recordCacheLookup(Boolean(bankHit));
+    if (bankHit) {
+      answerByQ.set(qId, bankHit);
+    }
+  }
+
   // Solve any still-unanswered video questions via AI (or seed first option for instant auto-fix)
   const unansweredVideoQs = videoQuestions.filter((q) => {
     const qId = q._id || q.id || "";
@@ -1053,6 +1092,21 @@ export async function completeLessonVideo(params: {
 
       if (videoQuestions.length > 0 && qResults.length > 0) {
         allVideoQsVerifiedCorrect = wrongResults.length === 0;
+        // #13 Record server-verified correct video answers into anonymous Question-Hash Bank
+        for (const r of qResults) {
+          if (r.isCorrect === true && r.selectedOptionIds?.length) {
+            const qDef = questionById.get(r.questionId);
+            if (qDef) {
+              globalVerifiedQuestionBank.recordVerified(qDef, {
+                questionId: r.questionId,
+                selectedOptionIds: r.selectedOptionIds,
+                orderedBlockIds: [],
+                blankAnswers: [],
+                matchedPairs: [],
+              });
+            }
+          }
+        }
       }
 
       // CRITICAL FIX: Immediately detect & auto-correct wrong in-video question answers in ~150ms!
@@ -1121,7 +1175,7 @@ export async function completeLessonVideo(params: {
         vidRes.trace.messageCode
       );
       if (kind === "needs_open" && attemptNum === 1) {
-        await client.openLesson(lessonId).catch(() => {});
+        await client.openLesson(lessonId).catch(() => { });
         continue;
       }
       if (kind === "skip_cleanly") {
@@ -1196,9 +1250,8 @@ export async function completeLessonVideo(params: {
           maxWaitSec: targetWatchSec,
           nextRetryInSec: remSecDisplay,
           attempt: attemptNum,
-          message: `${labelPrefix} · Video ${durationTime}s${
-            videoQuestions.length > 0 && allVideoQsVerifiedCorrect ? " (câu hỏi ✓)" : ""
-          } · Chờ đúng ngưỡng 3×: ${curElapsedSec}s/${targetWatchSec}s (còn ${remSecDisplay}s)...`,
+          message: `${labelPrefix} · Video ${durationTime}s${videoQuestions.length > 0 && allVideoQsVerifiedCorrect ? " (câu hỏi ✓)" : ""
+            } · Chờ đúng ngưỡng 3×: ${curElapsedSec}s/${targetWatchSec}s (còn ${remSecDisplay}s)...`,
         });
         const tickMs = Math.min(5000, remMs);
         await abortableSleep(tickMs, isAborted);
@@ -1263,14 +1316,17 @@ export async function runCourseAutoSync(
     });
   }
 
+  const runId = crypto.randomBytes(3).toString("hex");
+  const isDebugSequential = opts.debugSequential === true;
   const isAborted = () => (externalStream ? externalStream.isAborted() : localAborted);
   const sendEvent = (event: Record<string, unknown>) => {
+    const tagged = { runId, ...event };
     if (externalStream) {
-      externalStream.sendEvent({ courseId: opts.courseId, ...event });
+      externalStream.sendEvent({ courseId: opts.courseId, ...tagged });
       return;
     }
     if (res.writableEnded) return;
-    res.write(`${JSON.stringify(event)}\n`);
+    res.write(`${JSON.stringify(tagged)}\n`);
   };
 
   // Alias kept so inner closures check live abort state cleanly
@@ -1329,13 +1385,13 @@ export async function runCourseAutoSync(
       ),
       needSessionsList
         ? traceCall(
-            {
-              label: `Sync Sessions & Flashcards (${opts.courseId})`,
-              method: "GET",
-              endpoint: API_ENDPOINTS.STUDENT.SESSIONS_BY_COURSE(opts.courseId),
-            },
-            () => client.getSessionsByCourse(opts.courseId)
-          )
+          {
+            label: `Sync Sessions & Flashcards (${opts.courseId})`,
+            method: "GET",
+            endpoint: API_ENDPOINTS.STUDENT.SESSIONS_BY_COURSE(opts.courseId),
+          },
+          () => client.getSessionsByCourse(opts.courseId)
+        )
         : Promise.resolve(null),
     ]);
 
@@ -1370,15 +1426,15 @@ export async function runCourseAutoSync(
 
     const courseMeta = pdCourse
       ? {
-          id: typeof pdCourse.id === "string" ? pdCourse.id : opts.courseId,
-          name: typeof pdCourse.name === "string" ? pdCourse.name : opts.courseName,
-          accessMode:
-            typeof pdCourse.accessMode === "string" ? pdCourse.accessMode : undefined,
-          openLearning:
-            typeof pdCourse.openLearning === "boolean"
-              ? pdCourse.openLearning
-              : undefined,
-        }
+        id: typeof pdCourse.id === "string" ? pdCourse.id : opts.courseId,
+        name: typeof pdCourse.name === "string" ? pdCourse.name : opts.courseName,
+        accessMode:
+          typeof pdCourse.accessMode === "string" ? pdCourse.accessMode : undefined,
+        openLearning:
+          typeof pdCourse.openLearning === "boolean"
+            ? pdCourse.openLearning
+            : undefined,
+      }
       : null;
 
     sendEvent({
@@ -1397,16 +1453,54 @@ export async function runCourseAutoSync(
 
   const attemptedSessionIds = new Set<string>();
   const completedFlashcardDecks = new Set<string>();
-  // Course-wide pre-open registry for Pipelined createdAt Warm-Up across waves (breaks effective 3x wall!)
+  // Course-wide pre-open registry for Pipelined createdAt Warm-Up + Checkpoint Smart Resume!
+  const rawAuthToken =
+    opts.accountKey ??
+    (isRecord(_req) && isRecord(_req.headers) && typeof _req.headers["x-rikkei-access-token"] === "string"
+      ? _req.headers["x-rikkei-access-token"]
+      : "");
+  const accountHash = hashAccountKey(rawAuthToken);
   const coursePreOpenedLessonIds = new Set<string>();
   const courseOpenedAtByLessonId = new Map<string, number>();
+
+  // Hydrate Checkpoint & Smart Resume state from previous run/restart
+  const savedCheckpoints = globalCheckpointStore.getCourseCheckpoints(accountHash, opts.courseId);
+  for (const [lId, cp] of Object.entries(savedCheckpoints)) {
+    if (typeof cp.openedAtMs === "number" && Number.isFinite(cp.openedAtMs)) {
+      coursePreOpenedLessonIds.add(lId);
+      courseOpenedAtByLessonId.set(lId, cp.openedAtMs);
+    }
+  }
+
   const warmedUpSessionIds = new Set<string>();
+  // Per-Account Rate-Limit Isolation: each hashed account gets its own AIMD governor!
+  const governor =
+    opts.sharedGovernor ??
+    globalAccountGovernorRegistry.getForAccount(accountHash, {
+      initialStaggerMs: 120,
+      minStaggerMs: 70,
+      maxStaggerMs: 550,
+      initialConcurrency: 6,
+      minConcurrency: 2,
+      maxConcurrency: 6,
+    });
+  const metadataCoalescer = new MetadataCoalescer(8_000);
+  const negativeAnswerCache = new NegativeAnswerCache();
+  // Per-Session Context Isolation + Anomaly Auto-Pause Guard (protects this account from lockouts!)
+  const anomalyGuard = new AccountAnomalyGuard();
+  const lessonDlq = new DeadLetterQueue<{
+    session: NormalizedSession;
+    lesson: NormalizedSession["lessons"][number];
+    lIdx: number;
+  }>(2);
+  const backgroundLanePromises: Promise<void>[] = [];
   let resolvedCourseName = opts.courseName;
   let cachedSessionsList: unknown = undefined;
   let sweptPriorFlashcards = false;
   let priorFlashcardsPromise: Promise<void> | null = null;
 
-  const MAX_PARALLEL_SESSIONS = 4;
+  const MAX_PARALLEL_SESSIONS = isDebugSequential ? 1 : 4;
+  const getEffectiveConcurrency = () => (isDebugSequential ? 1 : governor.getConcurrency());
   let latestState = await fetchLatestCourseState(cachedSessionsList);
   if (latestState) {
     cachedSessionsList = latestState.sessionsListRaw;
@@ -1495,7 +1589,7 @@ export async function runCourseAutoSync(
     // Gently pre-opens unlocked incomplete lessons sitting behind the active sliding window so their
     // `progress.createdAt` starts ticking at t=0 -> 0s wait when a worker picks them up!
     const triggerWarmupForSessions = (sessionsSnapshot: NormalizedSession[]) => {
-      if (!opts.steps.openLesson || checkAborted() || shouldStop) return;
+      if (isDebugSequential || !opts.steps.openLesson || checkAborted() || shouldStop) return;
       const queuedWaiting = readyQueue
         .slice(MAX_PARALLEL_SESSIONS)
         .map((q) => q.session)
@@ -1541,23 +1635,33 @@ export async function runCourseAutoSync(
             type: "status",
             message: `🚀 Pipeline Warm-Up: Đang mở trước ${lessonsToWarm.length} bài ở ${scopedWarm.length} buổi mở kế tiếp để đồng hồ 3× chạy ngầm sẵn...`,
           });
-          await runWithConcurrency(lessonsToWarm, 2, 200, async (l) => {
-            if (checkAborted() || shouldStop || coursePreOpenedLessonIds.has(l.id)) return;
-            try {
-              const openData = await client.openLesson(l.id);
-              coursePreOpenedLessonIds.add(l.id);
-              const ts =
-                isRecord(openData) && typeof openData.createdAt === "string"
-                  ? Date.parse(openData.createdAt)
-                  : NaN;
-              courseOpenedAtByLessonId.set(
-                l.id,
-                Number.isFinite(ts) ? ts : client.getServerNowMs()
-              );
-            } catch {
-              // ignore locked/transient warm-up errors; main worker handles cleanly
+          await runWithConcurrency(
+            lessonsToWarm,
+            2,
+            Math.max(120, governor.getJitteredStaggerMs()),
+            async (l) => {
+              if (checkAborted() || shouldStop || coursePreOpenedLessonIds.has(l.id)) return;
+              try {
+                const openData = await client.openLesson(l.id);
+                governor.recordSuccess();
+                coursePreOpenedLessonIds.add(l.id);
+                const ts =
+                  isRecord(openData) && typeof openData.createdAt === "string"
+                    ? Date.parse(openData.createdAt)
+                    : NaN;
+                const openedAtMs = Number.isFinite(ts) ? ts : client.getServerNowMs();
+                courseOpenedAtByLessonId.set(l.id, openedAtMs);
+                globalCheckpointStore.updateLesson(accountHash, opts.courseId, l.id, {
+                  openedAtMs,
+                });
+              } catch (err) {
+                if (err instanceof RikkeiApiError && err.status === 429) {
+                  governor.recordRateLimit();
+                }
+                // ignore locked/transient warm-up errors; main worker handles cleanly
+              }
             }
-          });
+          );
         }
       })();
     };
@@ -1619,105 +1723,92 @@ export async function runCourseAutoSync(
 
       let lessons = nextSession.lessons;
       let practices = nextSession.practices;
-    if (lessons.length === 0 || opts.steps.submitPractice) {
-      executed += 1;
-      const detailCall = await traceCall(
-        {
-          label: `S${nextSession.position} · Load Content`,
-          method: "GET",
-          endpoint: API_ENDPOINTS.STUDENT.SESSION_CONTENT(nextSession.id),
-        },
-        async () => {
-          const [lRes, cRes] = await Promise.allSettled([
-            client.getLessonsBySession(nextSession.id),
-            client.getSessionContent(nextSession.id),
-          ]);
-          return {
-            lessons: lRes.status === "fulfilled" ? lRes.value : [],
-            content: cRes.status === "fulfilled" ? cRes.value : null,
-          };
+      if (lessons.length === 0 || opts.steps.submitPractice) {
+        executed += 1;
+        const detailCall = await traceCall(
+          {
+            label: `S${nextSession.position} · Load Content`,
+            method: "GET",
+            endpoint: API_ENDPOINTS.STUDENT.SESSION_CONTENT(nextSession.id),
+          },
+          async () => {
+            const [lRes, cRes] = await Promise.allSettled([
+              client.getLessonsBySession(nextSession.id),
+              client.getSessionContent(nextSession.id),
+            ]);
+            return {
+              lessons: lRes.status === "fulfilled" ? lRes.value : [],
+              content: cRes.status === "fulfilled" ? cRes.value : null,
+            };
+          }
+        );
+        if (detailCall.ok) {
+          succeeded += 1;
+          const norm = normalizeSessionDetail(nextSession.id, {
+            lessons: detailCall.data.lessons,
+            content: detailCall.data.content,
+          });
+          if (lessons.length === 0) lessons = norm.lessons;
+          if (practices.length === 0) practices = norm.practices;
+        } else {
+          failed += 1;
         }
-      );
-      if (detailCall.ok) {
-        succeeded += 1;
-        const norm = normalizeSessionDetail(nextSession.id, {
-          lessons: detailCall.data.lessons,
-          content: detailCall.data.content,
+        sendEvent({
+          type: "step",
+          action: "session-detail",
+          sessionId: nextSession.id,
+          trace: detailCall.trace,
         });
-        if (lessons.length === 0) lessons = norm.lessons;
-        if (practices.length === 0) practices = norm.practices;
-      } else {
-        failed += 1;
       }
-      sendEvent({
-        type: "step",
-        action: "session-detail",
-        sessionId: nextSession.id,
-        trace: detailCall.trace,
-      });
-    }
 
-    // SPEED BOOST 1: Pre-open ONLY currently UNLOCKED incomplete lessons in parallel at t=0
-    // Sort by Longest-Job-First (LPT) so longest video starts ticking its 3x server clock FIRST!
-    const preOpenedLessonIds = coursePreOpenedLessonIds;
-    const openedAtByLessonId = courseOpenedAtByLessonId;
-    const unlockedPendingLessons = lessons
-      .filter(
-        (l) =>
-          l?.id &&
-          !l.completed &&
-          !l.locked &&
-          (l.status ?? "").toUpperCase() !== "LOCKED" &&
-          !preOpenedLessonIds.has(l.id)
-      )
-      .sort((a, b) => (b.durationTime ?? 0) - (a.durationTime ?? 0));
-    if (opts.steps.openLesson && unlockedPendingLessons.length > 0 && !checkAborted() && !shouldStop) {
-      await runWithConcurrency(unlockedPendingLessons, 6, 120, async (l) => {
-          executed += 1;
-          const openRes = await traceCall(
-            {
-              label: `S${nextSession.position} · Open · ${l.name}`,
-              method: "POST",
-              endpoint: API_ENDPOINTS.STUDENT.PROGRESS_OPEN_LESSON(l.id),
-            },
-            () => client.openLesson(l.id)
-          );
-          if (openRes.ok) {
-            succeeded += 1;
-            preOpenedLessonIds.add(l.id);
-            const openCreatedAt =
-              isRecord(openRes.data) && typeof openRes.data.createdAt === "string"
-                ? Date.parse(openRes.data.createdAt)
-                : NaN;
-            openedAtByLessonId.set(
-              l.id,
-              Number.isFinite(openCreatedAt) ? openCreatedAt : Date.now()
+      // SPEED BOOST 1: Pre-open ONLY currently UNLOCKED incomplete lessons in parallel at t=0
+      // Prioritized by #4 Critical-Path -> #5 Fast-Track -> #14 Reading-Only -> LPT Longest Video!
+      const preOpenedLessonIds = coursePreOpenedLessonIds;
+      const openedAtByLessonId = courseOpenedAtByLessonId;
+      const unlockedRawCandidates = lessons
+        .map((lesson, lIdx) => ({ lesson, lIdx }))
+        .filter(
+          ({ lesson }) =>
+            lesson?.id &&
+            !lesson.completed &&
+            !lesson.locked &&
+            (lesson.status ?? "").toUpperCase() !== "LOCKED" &&
+            !preOpenedLessonIds.has(lesson.id)
+        );
+      const unlockedPendingLessons = prioritizeLessonsForExecution(
+        lessons,
+        unlockedRawCandidates,
+        openedAtByLessonId,
+        client.getServerNowMs()
+      ).map((p) => p.lesson);
+      if (opts.steps.openLesson && unlockedPendingLessons.length > 0 && !checkAborted() && !shouldStop) {
+        await runWithConcurrency(
+          unlockedPendingLessons,
+          governor.getConcurrency(),
+          governor.getJitteredStaggerMs(),
+          async (l) => {
+            executed += 1;
+            const openRes = await traceCall(
+              {
+                label: `S${nextSession.position} · Open · ${l.name}`,
+                method: "POST",
+                endpoint: API_ENDPOINTS.STUDENT.PROGRESS_OPEN_LESSON(l.id),
+              },
+              () => client.openLesson(l.id)
             );
-            sendEvent({
-              type: "step",
-              action: "open",
-              sessionId: nextSession.id,
-              lessonId: l.id,
-              lessonName: l.name,
-              trace: openRes.trace,
-            });
-          } else {
-            const kind = classifyTranslateError(
-              openRes.status,
-              openRes.error,
-              openRes.trace.messageCode
-            );
-            if (kind === "skip_cleanly") {
-              skipped += 1;
-              sendEvent({
-                type: "skip",
-                sessionId: nextSession.id,
-                lessonId: l.id,
-                lessonName: l.name,
-                reason: `Bỏ qua Open (${openRes.error})`,
-              });
-            } else {
-              failed += 1;
+            if (openRes.ok) {
+              governor.recordSuccess();
+              succeeded += 1;
+              preOpenedLessonIds.add(l.id);
+              const openCreatedAt =
+                isRecord(openRes.data) && typeof openRes.data.createdAt === "string"
+                  ? Date.parse(openRes.data.createdAt)
+                  : NaN;
+              const openedAtMs = Number.isFinite(openCreatedAt)
+                ? openCreatedAt
+                : client.getServerNowMs();
+              openedAtByLessonId.set(l.id, openedAtMs);
+              globalCheckpointStore.updateLesson(accountHash, opts.courseId, l.id, { openedAtMs });
               sendEvent({
                 type: "step",
                 action: "open",
@@ -1726,100 +1817,192 @@ export async function runCourseAutoSync(
                 lessonName: l.name,
                 trace: openRes.trace,
               });
+            } else {
+              const anom = anomalyGuard.recordStatus(openRes.status);
+              if (anom.paused) {
+                shouldStop = true;
+                sendEvent({
+                  type: "status",
+                  sessionId: nextSession.id,
+                  message: `🛡️ ${anom.reason}`,
+                });
+                return;
+              }
+              const kind = classifyTranslateError(
+                openRes.status,
+                openRes.error,
+                openRes.trace.messageCode
+              );
+              if (kind === "skip_cleanly") {
+                skipped += 1;
+                sendEvent({
+                  type: "skip",
+                  sessionId: nextSession.id,
+                  lessonId: l.id,
+                  lessonName: l.name,
+                  reason: `Bỏ qua Open (${openRes.error})`,
+                });
+              } else {
+                failed += 1;
+                sendEvent({
+                  type: "step",
+                  action: "open",
+                  sessionId: nextSession.id,
+                  lessonId: l.id,
+                  lessonName: l.name,
+                  trace: openRes.trace,
+                });
+              }
             }
-          }
-        });
-    }
-
-    // SPEED BOOST 2: Kick off session-level Flashcard Deck in parallel right away!
-    let sessionFlashcardPromise: Promise<void> | null = null;
-    if (
-      opts.steps.submitFlashcard &&
-      nextSession.flashcardDeckId &&
-      !completedFlashcardDecks.has(nextSession.flashcardDeckId) &&
-      !checkAborted() &&
-      !shouldStop
-    ) {
-      const deckId = nextSession.flashcardDeckId;
-      completedFlashcardDecks.add(deckId);
-      sessionFlashcardPromise = (async () => {
-        executed += 1;
-        const fcRes = await completeFlashcardDeck(client, deckId, {
-          labelPrefix: `S${nextSession.position} · Flashcard`,
-          isAborted: checkAborted,
-        });
-        if (fcRes.ok) succeeded += 1;
-        else failed += 1;
-        const summaryTrace = fcRes.traces[fcRes.traces.length - 1];
-        if (summaryTrace) {
-          sendEvent({
-            type: "step",
-            action: "flashcard",
-            sessionId: nextSession.id,
-            flashcardDeckId: deckId,
-            knownCount: fcRes.knownAfter,
-            totalCount: fcRes.totalCount,
-            trace: summaryTrace,
           });
-        }
-      })();
-    }
-
-    // Process a single lesson with PARALLEL Reading + Quiz Pre-Solve (with Reading Context!) + Video!
-    const processSingleLesson = async (
-      lesson: NormalizedSession["lessons"][number],
-      lIdx: number
-    ): Promise<void> => {
-      if (!lesson?.id || checkAborted() || shouldStop) return;
-
-      if (lesson.completed) {
-        skipped += 1;
-        sendEvent({
-          type: "skip",
-          sessionId: nextSession.id,
-          lessonId: lesson.id,
-          lessonName: lesson.name,
-          reason: "Bài học đã hoàn thành",
-        });
-        return;
       }
 
-      // If this lesson was LOCKED when session started (e.g. Lesson 02 waiting for Lesson 01),
-      // probe POST /open now to see if previous lesson unlocked it — if still translate.Lesson locked, skip cleanly!
-      if (opts.steps.openLesson && !preOpenedLessonIds.has(lesson.id) && !checkAborted() && !shouldStop) {
-        executed += 1;
-        const lateOpenRes = await traceCall(
-          {
-            label: `S${nextSession.position} · Open · ${lesson.name}`,
-            method: "POST",
-            endpoint: API_ENDPOINTS.STUDENT.PROGRESS_OPEN_LESSON(lesson.id),
-          },
-          () => client.openLesson(lesson.id)
-        );
-        if (lateOpenRes.ok) {
-          succeeded += 1;
-          preOpenedLessonIds.add(lesson.id);
-          const openCreatedAt =
-            isRecord(lateOpenRes.data) && typeof lateOpenRes.data.createdAt === "string"
-              ? Date.parse(lateOpenRes.data.createdAt)
-              : NaN;
-          openedAtByLessonId.set(
-            lesson.id,
-            Number.isFinite(openCreatedAt) ? openCreatedAt : Date.now()
-          );
+      // SPEED BOOST 2: Kick off session-level Flashcard Deck in parallel right away!
+      let sessionFlashcardPromise: Promise<void> | null = null;
+      if (
+        opts.steps.submitFlashcard &&
+        nextSession.flashcardDeckId &&
+        !completedFlashcardDecks.has(nextSession.flashcardDeckId) &&
+        !checkAborted() &&
+        !shouldStop
+      ) {
+        const deckId = nextSession.flashcardDeckId;
+        completedFlashcardDecks.add(deckId);
+        sessionFlashcardPromise = (async () => {
+          executed += 1;
+          const fcRes = await completeFlashcardDeck(client, deckId, {
+            labelPrefix: `S${nextSession.position} · Flashcard`,
+            isAborted: checkAborted,
+          });
+          if (fcRes.ok) succeeded += 1;
+          else failed += 1;
+          const summaryTrace = fcRes.traces[fcRes.traces.length - 1];
+          if (summaryTrace) {
+            sendEvent({
+              type: "step",
+              action: "flashcard",
+              sessionId: nextSession.id,
+              flashcardDeckId: deckId,
+              knownCount: fcRes.knownAfter,
+              totalCount: fcRes.totalCount,
+              trace: summaryTrace,
+            });
+          }
+        })();
+      }
+
+      // Process a single lesson with PARALLEL Reading + Quiz Pre-Solve (with Reading Context!) + Video!
+      const processSingleLesson = async (
+        lesson: NormalizedSession["lessons"][number],
+        lIdx: number,
+        laneTag: "FAST" | "CRIT" | "READ" | "LPT" | "SEQ" | "DLQ" = "SEQ"
+      ): Promise<void> => {
+        if (!lesson?.id || checkAborted() || shouldStop) return;
+        const tracePrefix = `[${runId}·${laneTag}] S${nextSession.position}`;
+
+        if (lesson.completed) {
+          skipped += 1;
           sendEvent({
-            type: "step",
-            action: "open",
+            type: "skip",
             sessionId: nextSession.id,
             lessonId: lesson.id,
             lessonName: lesson.name,
-            trace: lateOpenRes.trace,
+            reason: "Bài học đã hoàn thành",
+          });
+          return;
+        }
+
+        // If this lesson was LOCKED when session started (e.g. Lesson 02 waiting for Lesson 01),
+        // probe POST /open now to see if previous lesson unlocked it — if still translate.Lesson locked, skip cleanly!
+        if (opts.steps.openLesson && !preOpenedLessonIds.has(lesson.id) && !checkAborted() && !shouldStop) {
+          executed += 1;
+          const lateOpenRes = await traceCall(
+            {
+              label: `S${nextSession.position} · Open · ${lesson.name}`,
+              method: "POST",
+              endpoint: API_ENDPOINTS.STUDENT.PROGRESS_OPEN_LESSON(lesson.id),
+            },
+            () => client.openLesson(lesson.id)
+          );
+          if (lateOpenRes.ok) {
+            succeeded += 1;
+            preOpenedLessonIds.add(lesson.id);
+            const openCreatedAt =
+              isRecord(lateOpenRes.data) && typeof lateOpenRes.data.createdAt === "string"
+                ? Date.parse(lateOpenRes.data.createdAt)
+                : NaN;
+            openedAtByLessonId.set(
+              lesson.id,
+              Number.isFinite(openCreatedAt) ? openCreatedAt : Date.now()
+            );
+            sendEvent({
+              type: "step",
+              action: "open",
+              sessionId: nextSession.id,
+              lessonId: lesson.id,
+              lessonName: lesson.name,
+              trace: lateOpenRes.trace,
+            });
+          } else {
+            const kind = classifyTranslateError(
+              lateOpenRes.status,
+              lateOpenRes.error,
+              lateOpenRes.trace.messageCode
+            );
+            if (kind === "skip_cleanly") {
+              skipped += 1;
+              sendEvent({
+                type: "skip",
+                sessionId: nextSession.id,
+                lessonId: lesson.id,
+                lessonName: lesson.name,
+                reason: `Bỏ qua tự động (${lateOpenRes.error})`,
+              });
+              return;
+            }
+            failed += 1;
+            sendEvent({
+              type: "step",
+              action: "open",
+              sessionId: nextSession.id,
+              lessonId: lesson.id,
+              lessonName: lesson.name,
+              trace: lateOpenRes.trace,
+            });
+            if (opts.stopOnError) shouldStop = true;
+            return;
+          }
+        }
+
+        executed += 1;
+        const studyRes = await traceCall(
+          {
+            label: `${tracePrefix} · Study Detail · ${lesson.name}`,
+            method: "GET",
+            endpoint: API_ENDPOINTS.STUDENT.PROGRESS_LESSON_FOR_STUDY(lesson.id),
+          },
+          () =>
+            metadataCoalescer.getOrFetch(
+              `study:${lesson.id}`,
+              () => client.getLessonForStudy(lesson.id),
+              5_000
+            )
+        );
+        if (studyRes.ok) {
+          succeeded += 1;
+          sendEvent({
+            type: "step",
+            action: "study",
+            sessionId: nextSession.id,
+            lessonId: lesson.id,
+            lessonName: lesson.name,
+            trace: studyRes.trace,
           });
         } else {
           const kind = classifyTranslateError(
-            lateOpenRes.status,
-            lateOpenRes.error,
-            lateOpenRes.trace.messageCode
+            studyRes.status,
+            studyRes.error,
+            studyRes.trace.messageCode
           );
           if (kind === "skip_cleanly") {
             skipped += 1;
@@ -1828,181 +2011,131 @@ export async function runCourseAutoSync(
               sessionId: nextSession.id,
               lessonId: lesson.id,
               lessonName: lesson.name,
-              reason: `Bỏ qua tự động (${lateOpenRes.error})`,
+              reason: `Bỏ qua bài học (${studyRes.error})`,
             });
             return;
           }
           failed += 1;
           sendEvent({
             type: "step",
-            action: "open",
+            action: "study",
             sessionId: nextSession.id,
             lessonId: lesson.id,
             lessonName: lesson.name,
-            trace: lateOpenRes.trace,
+            trace: studyRes.trace,
           });
           if (opts.stopOnError) shouldStop = true;
           return;
         }
-      }
 
-      executed += 1;
-      const studyRes = await traceCall(
-        {
-          label: `S${nextSession.position} · Study Detail · ${lesson.name}`,
-          method: "GET",
-          endpoint: API_ENDPOINTS.STUDENT.PROGRESS_LESSON_FOR_STUDY(lesson.id),
-        },
-        () => client.getLessonForStudy(lesson.id)
-      );
-      if (studyRes.ok) {
-        succeeded += 1;
-        sendEvent({
-          type: "step",
-          action: "study",
-          sessionId: nextSession.id,
-          lessonId: lesson.id,
-          lessonName: lesson.name,
-          trace: studyRes.trace,
-        });
-      } else {
-        const kind = classifyTranslateError(
-          studyRes.status,
-          studyRes.error,
-          studyRes.trace.messageCode
-        );
-        if (kind === "skip_cleanly") {
+        const normLesson = normalizeLesson(studyRes.data, lIdx, nextSession.id);
+        if (normLesson?.completed) {
+          skipped += 1;
+          return;
+        }
+
+        const studyObj = isRecord(studyRes.data) ? studyRes.data : {};
+        const rawLesson = isRecord(studyObj.lesson) ? studyObj.lesson : {};
+        const rawProgress = isRecord(studyObj.progress) ? studyObj.progress : {};
+        const rawProgComps = isRecord(rawProgress.components) ? rawProgress.components : {};
+        const existingVideoProgress = isRecord(rawProgComps.video) ? rawProgComps.video : null;
+        const rawVideo = isRecord(rawLesson.video) ? rawLesson.video : null;
+        const rawReading = isRecord(rawLesson.reading) ? rawLesson.reading : null;
+        const completionSettings = isRecord(rawLesson.completionSettings)
+          ? rawLesson.completionSettings
+          : {};
+        const videoSettings = isRecord(completionSettings.video)
+          ? completionSettings.video
+          : {};
+        const videoRequired =
+          videoSettings.required !== false && normLesson?.videoRequired !== false;
+        const videoMinWatchPercent =
+          typeof videoSettings.minWatchPercent === "number" && videoSettings.minWatchPercent > 0
+            ? videoSettings.minWatchPercent
+            : 80;
+        const readingSettings = isRecord(completionSettings.reading)
+          ? completionSettings.reading
+          : {};
+        const readingRequired =
+          readingSettings.required !== false && normLesson?.readingRequired !== false;
+        const readingAiGrading = readingSettings.aiGrading !== false;
+        const quizSettings = isRecord(completionSettings.quiz)
+          ? completionSettings.quiz
+          : {};
+        const quizRequired =
+          quizSettings.required !== false && normLesson?.quizRequired !== false;
+        const videoQuestions = Array.isArray(rawVideo?.questions)
+          ? (rawVideo.questions as QuizQuestionInput[])
+          : [];
+
+        const studyCreatedAtMs =
+          typeof rawProgress.createdAt === "string" ? Date.parse(rawProgress.createdAt) : NaN;
+        const progressCreatedAtMs = Number.isFinite(studyCreatedAtMs)
+          ? studyCreatedAtMs
+          : openedAtByLessonId.get(lesson.id) ?? Date.now();
+
+        const rawDurationCandidate = normLesson?.durationTime ?? lesson.durationTime;
+        const hasKnownDuration =
+          typeof rawDurationCandidate === "number" &&
+          Number.isFinite(rawDurationCandidate) &&
+          rawDurationCandidate > 0;
+        const durationTime = hasKnownDuration ? rawDurationCandidate : 600;
+        const videoUnavailable = rawLesson.videoUnavailable === true;
+        const hasUsableVideo =
+          !videoUnavailable &&
+          Boolean(
+            (rawVideo && (typeof rawVideo.url === "string" && rawVideo.url.trim())) ||
+            videoQuestions.length > 0 ||
+            (typeof rawLesson.videoUrl === "string" && rawLesson.videoUrl.trim())
+          );
+        const rawHasVideo = (normLesson?.hasVideo ?? lesson.hasVideo) && hasUsableVideo;
+        if (rawHasVideo && !videoRequired) {
           skipped += 1;
           sendEvent({
             type: "skip",
             sessionId: nextSession.id,
             lessonId: lesson.id,
             lessonName: lesson.name,
-            reason: `Bỏ qua bài học (${studyRes.error})`,
+            reason: "Video không bắt buộc (required=false) — tự bỏ qua, vẫn tính 100%",
           });
-          return;
         }
-        failed += 1;
-        sendEvent({
-          type: "step",
-          action: "study",
-          sessionId: nextSession.id,
-          lessonId: lesson.id,
-          lessonName: lesson.name,
-          trace: studyRes.trace,
-        });
-        if (opts.stopOnError) shouldStop = true;
-        return;
-      }
+        const hasVideo = rawHasVideo && videoRequired;
+        const hasReading =
+          (normLesson?.hasReading ?? lesson.hasReading) && Boolean(rawReading) && readingRequired;
+        const hasQuiz =
+          (normLesson?.hasQuiz ?? lesson.hasQuiz) &&
+          Boolean(normLesson?.quizId ?? lesson.quizId) &&
+          quizRequired;
+        let videoDone = normLesson?.videoCompleted ?? lesson.videoCompleted ?? false;
+        let readingDone = normLesson?.readingCompleted ?? lesson.readingCompleted ?? false;
+        let quizDone = normLesson?.quizCompleted ?? lesson.quizCompleted ?? false;
+        const quizId = normLesson?.quizId ?? lesson.quizId;
+        const quizAttemptsUsed = normLesson?.quizAttempts ?? 0;
+        const quizLockState = isQuizLockedNow(normLesson?.quizLockedUntil ?? lesson.quizLockedUntil);
 
-      const normLesson = normalizeLesson(studyRes.data, lIdx, nextSession.id);
-      if (normLesson?.completed) {
-        skipped += 1;
-        return;
-      }
+        if (hasQuiz && !quizDone && quizLockState.locked) {
+          skipped += 1;
+          quizFailedCount += 1;
+          sendEvent({
+            type: "skip",
+            sessionId: nextSession.id,
+            lessonId: lesson.id,
+            lessonName: lesson.name,
+            reason: `Quiz đang bị server khóa đến ${quizLockState.untilText} — bỏ qua để không tốn AI/lỗi`,
+          });
+        }
 
-      const studyObj = isRecord(studyRes.data) ? studyRes.data : {};
-      const rawLesson = isRecord(studyObj.lesson) ? studyObj.lesson : {};
-      const rawProgress = isRecord(studyObj.progress) ? studyObj.progress : {};
-      const rawProgComps = isRecord(rawProgress.components) ? rawProgress.components : {};
-      const existingVideoProgress = isRecord(rawProgComps.video) ? rawProgComps.video : null;
-      const rawVideo = isRecord(rawLesson.video) ? rawLesson.video : null;
-      const rawReading = isRecord(rawLesson.reading) ? rawLesson.reading : null;
-      const completionSettings = isRecord(rawLesson.completionSettings)
-        ? rawLesson.completionSettings
-        : {};
-      const videoSettings = isRecord(completionSettings.video)
-        ? completionSettings.video
-        : {};
-      const videoRequired =
-        videoSettings.required !== false && normLesson?.videoRequired !== false;
-      const videoMinWatchPercent =
-        typeof videoSettings.minWatchPercent === "number" && videoSettings.minWatchPercent > 0
-          ? videoSettings.minWatchPercent
-          : 80;
-      const readingSettings = isRecord(completionSettings.reading)
-        ? completionSettings.reading
-        : {};
-      const readingRequired =
-        readingSettings.required !== false && normLesson?.readingRequired !== false;
-      const readingAiGrading = readingSettings.aiGrading !== false;
-      const quizSettings = isRecord(completionSettings.quiz)
-        ? completionSettings.quiz
-        : {};
-      const quizRequired =
-        quizSettings.required !== false && normLesson?.quizRequired !== false;
-      const videoQuestions = Array.isArray(rawVideo?.questions)
-        ? (rawVideo.questions as QuizQuestionInput[])
-        : [];
-
-      const studyCreatedAtMs =
-        typeof rawProgress.createdAt === "string" ? Date.parse(rawProgress.createdAt) : NaN;
-      const progressCreatedAtMs = Number.isFinite(studyCreatedAtMs)
-        ? studyCreatedAtMs
-        : openedAtByLessonId.get(lesson.id) ?? Date.now();
-
-      const rawDurationCandidate = normLesson?.durationTime ?? lesson.durationTime;
-      const hasKnownDuration =
-        typeof rawDurationCandidate === "number" &&
-        Number.isFinite(rawDurationCandidate) &&
-        rawDurationCandidate > 0;
-      const durationTime = hasKnownDuration ? rawDurationCandidate : 600;
-      const videoUnavailable = rawLesson.videoUnavailable === true;
-      const hasUsableVideo =
-        !videoUnavailable &&
-        Boolean(
-          (rawVideo && (typeof rawVideo.url === "string" && rawVideo.url.trim())) ||
-            videoQuestions.length > 0 ||
-            (typeof rawLesson.videoUrl === "string" && rawLesson.videoUrl.trim())
-        );
-      const rawHasVideo = (normLesson?.hasVideo ?? lesson.hasVideo) && hasUsableVideo;
-      if (rawHasVideo && !videoRequired) {
-        skipped += 1;
-        sendEvent({
-          type: "skip",
-          sessionId: nextSession.id,
-          lessonId: lesson.id,
-          lessonName: lesson.name,
-          reason: "Video không bắt buộc (required=false) — tự bỏ qua, vẫn tính 100%",
-        });
-      }
-      const hasVideo = rawHasVideo && videoRequired;
-      const hasReading =
-        (normLesson?.hasReading ?? lesson.hasReading) && Boolean(rawReading) && readingRequired;
-      const hasQuiz =
-        (normLesson?.hasQuiz ?? lesson.hasQuiz) &&
-        Boolean(normLesson?.quizId ?? lesson.quizId) &&
-        quizRequired;
-      let videoDone = normLesson?.videoCompleted ?? lesson.videoCompleted ?? false;
-      let readingDone = normLesson?.readingCompleted ?? lesson.readingCompleted ?? false;
-      let quizDone = normLesson?.quizCompleted ?? lesson.quizCompleted ?? false;
-      const quizId = normLesson?.quizId ?? lesson.quizId;
-      const quizAttemptsUsed = normLesson?.quizAttempts ?? 0;
-      const quizLockState = isQuizLockedNow(normLesson?.quizLockedUntil ?? lesson.quizLockedUntil);
-
-      if (hasQuiz && !quizDone && quizLockState.locked) {
-        skipped += 1;
-        quizFailedCount += 1;
-        sendEvent({
-          type: "skip",
-          sessionId: nextSession.id,
-          lessonId: lesson.id,
-          lessonName: lesson.name,
-          reason: `Quiz đang bị server khóa đến ${quizLockState.untilText} — bỏ qua để không tốn AI/lỗi`,
-        });
-      }
-
-      // Lesson-level Flashcard if present
-      const lessonDeckId =
-        normLesson?.flashcardDeckId ??
-        lesson.flashcardDeckId ??
-        extractFlashcardDeckId(rawLesson);
-      const lessonFlashcardPromise =
-        opts.steps.submitFlashcard &&
-        lessonDeckId &&
-        !completedFlashcardDecks.has(lessonDeckId) &&
-        !checkAborted()
-          ? (async () => {
+        // Lesson-level Flashcard if present
+        const lessonDeckId =
+          normLesson?.flashcardDeckId ??
+          lesson.flashcardDeckId ??
+          extractFlashcardDeckId(rawLesson);
+        const lessonFlashcardPromise =
+          opts.steps.submitFlashcard &&
+            lessonDeckId &&
+            !completedFlashcardDecks.has(lessonDeckId) &&
+            !checkAborted()
+            ? (async () => {
               completedFlashcardDecks.add(lessonDeckId);
               executed += 1;
               const fcRes = await completeFlashcardDeck(client, lessonDeckId, {
@@ -2023,25 +2156,25 @@ export async function runCourseAutoSync(
                 });
               }
             })()
-          : Promise.resolve();
+            : Promise.resolve();
 
-      // Pre-extract lesson reading plain text so Quiz AI can see exact arrays/code/formulas!
-      const readingContextPromise =
-        rawReading && hasQuiz && !quizDone && !quizLockState.locked
-          ? extractReadingPlainText(rawReading).catch(() => "")
-          : Promise.resolve("");
+        // Pre-extract lesson reading plain text so Quiz AI can see exact arrays/code/formulas!
+        const readingContextPromise =
+          rawReading && hasQuiz && !quizDone && !quizLockState.locked
+            ? extractReadingPlainText(rawReading).catch(() => "")
+            : Promise.resolve("");
 
-      // SPEED BOOST 3: Run Reading + Quiz Pre-Solve + Video (full pipeline!) + Lesson Flashcard ALL IN PARALLEL!
-      const readingPromise =
-        opts.steps.submitReading && hasReading && !readingDone && !checkAborted() && !shouldStop
-          ? completeLessonReading({
+        // SPEED BOOST 3: Run Reading + Quiz Pre-Solve + Video (full pipeline!) + Lesson Flashcard ALL IN PARALLEL!
+        const readingPromise =
+          opts.steps.submitReading && hasReading && !readingDone && !checkAborted() && !shouldStop
+            ? completeLessonReading({
               client,
               lessonId: lesson.id,
               lessonName: lesson.name,
               sessionId: nextSession.id,
               courseId: opts.courseId,
               courseName: resolvedCourseName,
-              labelPrefix: `S${nextSession.position}`,
+              labelPrefix: tracePrefix,
               rawReading,
               readingAiGrading,
               durationTime,
@@ -2057,19 +2190,19 @@ export async function runCourseAutoSync(
               failed += r.failed;
               readingDone = r.done;
             })
-          : Promise.resolve();
+            : Promise.resolve();
 
-      // Run ENTIRE Video pipeline (AI Qs + instant Auto-Fix + exact 3x wait) IN PARALLEL with Reading & Quiz!
-      const videoFullPromise =
-        opts.steps.submitVideo && hasVideo && !videoDone && !checkAborted() && !shouldStop
-          ? completeLessonVideo({
+        // Run ENTIRE Video pipeline (AI Qs + instant Auto-Fix + exact 3x wait) IN PARALLEL with Reading & Quiz!
+        const videoFullPromise =
+          opts.steps.submitVideo && hasVideo && !videoDone && !checkAborted() && !shouldStop
+            ? completeLessonVideo({
               client,
               lessonId: lesson.id,
               lessonName: lesson.name,
               sessionId: nextSession.id,
               courseId: opts.courseId,
               courseName: resolvedCourseName,
-              labelPrefix: `S${nextSession.position}`,
+              labelPrefix: tracePrefix,
               durationTime,
               hasKnownDuration,
               minWatchPercent: videoMinWatchPercent,
@@ -2094,21 +2227,21 @@ export async function runCourseAutoSync(
               videoDone = vRes.done;
               if (vRes.shouldStop) shouldStop = true;
             })
-          : Promise.resolve();
+            : Promise.resolve();
 
-      // Pre-fetch & AI-solve Quiz in parallel with Reading & Video AI (does NOT submit yet until Reading passes!)
-      let preSolvedQuiz: Awaited<ReturnType<typeof solveQuizWithAi>> | null = null;
-      const quizPreSolvePromise =
-        opts.steps.submitQuiz &&
-        hasQuiz &&
-        !quizDone &&
-        !quizLockState.locked &&
-        aiReady &&
-        opts.aiConfig &&
-        quizId &&
-        !checkAborted() &&
-        !shouldStop
-          ? (async () => {
+        // Pre-fetch & AI-solve Quiz in parallel with Reading & Video AI (does NOT submit yet until Reading passes!)
+        let preSolvedQuiz: Awaited<ReturnType<typeof solveQuizWithAi>> | null = null;
+        const quizPreSolvePromise =
+          opts.steps.submitQuiz &&
+            hasQuiz &&
+            !quizDone &&
+            !quizLockState.locked &&
+            aiReady &&
+            opts.aiConfig &&
+            quizId &&
+            !checkAborted() &&
+            !shouldStop
+            ? (async () => {
               executed += 1;
               const [qFetch, readingContext] = await Promise.all([
                 traceCall(
@@ -2165,13 +2298,47 @@ export async function runCourseAutoSync(
               let solved: Awaited<ReturnType<typeof solveQuizWithAi>> | null = cachedSolved;
               let aiErr: string | undefined;
               let usedAiCache = Boolean(cachedSolved);
+
+              // #13 Check Verified Anonymous Question-Hash Bank before calling AI (0ms instant hit!)
+              const rawQuizQuestions =
+                isRecord(qFetch.data) && Array.isArray(qFetch.data.questions)
+                  ? (qFetch.data.questions as QuizQuestionInput[])
+                  : [];
+              if (!solved && rawQuizQuestions.length > 0) {
+                const bankAnswers: QuizAnswerPayload[] = [];
+                for (const rq of rawQuizQuestions) {
+                  const hit = globalVerifiedQuestionBank.lookup(rq);
+                  globalSyncMetrics.recordCacheLookup(Boolean(hit));
+                  if (hit) bankAnswers.push(hit);
+                }
+                if (bankAnswers.length === rawQuizQuestions.length) {
+                  solved = {
+                    usedModel: "Verified-Bank-Cache (0ms)",
+                    attemptedModels: [],
+                    solvedCount: bankAnswers.length,
+                    totalQuestions: rawQuizQuestions.length,
+                    missingQuestionIds: [],
+                    answers: bankAnswers,
+                  } as unknown as Awaited<ReturnType<typeof solveQuizWithAi>>;
+                  usedAiCache = true;
+                }
+              }
+
               if (!solved) {
+                // Inject Negative/Fail Cache hints so AI avoids repeating previously-rejected wrong answers
+                const negHints = rawQuizQuestions
+                  .map((rq) => negativeAnswerCache.buildExclusionPromptHint(String(rq._id ?? rq.id ?? "")))
+                  .filter(Boolean)
+                  .join("\n");
+                const enrichedReadingContext = [readingContext || "", negHints]
+                  .filter(Boolean)
+                  .join("\n\n");
                 try {
                   solved = await solveQuizWithAi(opts.aiConfig!, qFetch.data as QuizInput, {
                     courseName: resolvedCourseName,
                     lessonName: lesson.name,
                     highAccuracy: true,
-                    readingContext: readingContext || undefined,
+                    readingContext: enrichedReadingContext || undefined,
                   });
                 } catch (err) {
                   aiErr = err instanceof Error ? err.message : String(err);
@@ -2207,214 +2374,338 @@ export async function runCourseAutoSync(
                   durationMs: Date.now() - aiStart,
                   response: solved
                     ? {
-                        usedModel: solved.usedModel,
-                        attemptedModels: solved.attemptedModels,
-                        solvedCount: solved.solvedCount,
-                        totalQuestions: solved.totalQuestions,
-                        questionTypeSummary: solved.questionTypeSummary,
-                        missingQuestionIds: solved.missingQuestionIds,
-                        missingDetails: solved.missingDetails,
-                        usedReadingContext: Boolean(readingContext),
-                      }
+                      usedModel: solved.usedModel,
+                      attemptedModels: solved.attemptedModels,
+                      solvedCount: solved.solvedCount,
+                      totalQuestions: solved.totalQuestions,
+                      questionTypeSummary: solved.questionTypeSummary,
+                      missingQuestionIds: solved.missingQuestionIds,
+                      missingDetails: solved.missingDetails,
+                      usedReadingContext: Boolean(readingContext),
+                    }
                     : undefined,
                   error:
                     aiErr ||
                     (solved && solved.missingQuestionIds.length > 0
-                      ? `AI thiếu ${solved.missingQuestionIds.length}/${solved.totalQuestions} câu${
-                          solved.missingDetails?.length
-                            ? ` [${solved.missingDetails.map((d) => `${d.shortKey}:${d.type}/${d.kind}`).join(", ")}]`
-                            : ""
-                        } — hủy nộp để bảo vệ maxAttempts.`
+                      ? `AI thiếu ${solved.missingQuestionIds.length}/${solved.totalQuestions} câu${solved.missingDetails?.length
+                        ? ` [${solved.missingDetails.map((d) => `${d.shortKey}:${d.type}/${d.kind}`).join(", ")}]`
+                        : ""
+                      } — hủy nộp để bảo vệ maxAttempts.`
                       : undefined),
                 },
               });
             })()
-          : Promise.resolve();
+            : Promise.resolve();
 
-      // Reading + Quiz chain runs concurrently with Video pipeline & Lesson Flashcard!
-      const readingAndQuizChain = (async () => {
-        await Promise.all([readingPromise, quizPreSolvePromise]);
+        // Reading + Quiz chain runs concurrently with Video pipeline & Lesson Flashcard!
+        const readingAndQuizChain = (async () => {
+          await Promise.all([readingPromise, quizPreSolvePromise]);
 
-        // Submit Pre-Solved Quiz ONLY AFTER Reading has passed (fixes "Bài đọc chưa đạt, chưa thể làm trắc nghiệm"!)
-        if (
-          opts.steps.submitQuiz &&
-          hasQuiz &&
-          !quizDone &&
-          preSolvedQuiz &&
-          !checkAborted() &&
-          !shouldStop
-        ) {
-          if (hasReading && !readingDone) {
-            quizFailedCount += 1;
-            sendEvent({
-              type: "status",
-              sessionId: nextSession.id,
-              lessonId: lesson.id,
-              message: `S${nextSession.position} · Bài đọc chưa đạt (done=false) nên tạm hoãn nộp Quiz để tránh lỗi server.`,
-            });
-          } else {
-            executed += 1;
-            const body = { answers: (preSolvedQuiz as Awaited<ReturnType<typeof solveQuizWithAi>>).answers };
-            const qSubmit = await traceCall(
-              {
-                label: `S${nextSession.position} · Submit AI Quiz · ${lesson.name}`,
-                method: "POST",
-                endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_QUIZ(lesson.id),
-                requestBody: body,
-              },
-              () => client.submitQuizProgress(lesson.id, body)
-            );
+          // Submit Pre-Solved Quiz ONLY AFTER Reading has passed (fixes "Bài đọc chưa đạt, chưa thể làm trắc nghiệm"!)
+          if (
+            opts.steps.submitQuiz &&
+            hasQuiz &&
+            !quizDone &&
+            preSolvedQuiz &&
+            !checkAborted() &&
+            !shouldStop
+          ) {
+            if (hasReading && !readingDone) {
+              quizFailedCount += 1;
+              sendEvent({
+                type: "status",
+                sessionId: nextSession.id,
+                lessonId: lesson.id,
+                message: `S${nextSession.position} · Bài đọc chưa đạt (done=false) nên tạm hoãn nộp Quiz để tránh lỗi server.`,
+              });
+            } else {
+              executed += 1;
+              const body = { answers: (preSolvedQuiz as Awaited<ReturnType<typeof solveQuizWithAi>>).answers };
+              const qSubmit = await traceCall(
+                {
+                  label: `S${nextSession.position} · Submit AI Quiz · ${lesson.name}`,
+                  method: "POST",
+                  endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_QUIZ(lesson.id),
+                  requestBody: body,
+                },
+                () => client.submitQuizProgress(lesson.id, body)
+              );
 
-            let quizPassed = false;
-            let quizScore: number | undefined;
-            if (qSubmit.ok) {
-              succeeded += 1;
-              const rObj =
-                isRecord(qSubmit.data) && isRecord(qSubmit.data.result)
-                  ? qSubmit.data.result
-                  : null;
-              quizPassed = rObj?.passed === true;
-              quizScore = typeof rObj?.score === "number" ? rObj.score : undefined;
-              quizDone = quizPassed;
-              if (!quizPassed) {
-                quizFailedCount += 1;
-                if (quizId) {
-                  for (const k of quizAiSessionCache.keys()) {
-                    if (k.startsWith(`${opts.courseId}:${quizId}:`)) {
-                      quizAiSessionCache.delete(k);
+              let quizPassed = false;
+              let quizScore: number | undefined;
+              if (qSubmit.ok) {
+                succeeded += 1;
+                const rObj =
+                  isRecord(qSubmit.data) && isRecord(qSubmit.data.result)
+                    ? qSubmit.data.result
+                    : null;
+                quizPassed = rObj?.passed === true;
+                quizScore = typeof rObj?.score === "number" ? rObj.score : undefined;
+                quizDone = quizPassed;
+                const solvedQuizSnapshot = preSolvedQuiz as Awaited<ReturnType<typeof solveQuizWithAi>> | null;
+                if (quizPassed && solvedQuizSnapshot?.answers?.length && quizId) {
+                  // #13 Store verified passed quiz answers into anonymous Question-Hash Bank
+                  const cachedQData = await metadataCoalescer
+                    .getOrFetch(`quiz:${quizId}`, () => client.getQuizById(quizId), 30_000)
+                    .catch(() => null);
+                  const rawQs =
+                    isRecord(cachedQData) && Array.isArray(cachedQData.questions)
+                      ? (cachedQData.questions as QuizQuestionInput[])
+                      : [];
+                  const qMap = new Map<string, QuizQuestionInput>();
+                  for (const q of rawQs) {
+                    const id = q._id || q.id;
+                    if (id) qMap.set(id, q);
+                  }
+                  for (const ans of solvedQuizSnapshot.answers) {
+                    const qDef = qMap.get(ans.questionId);
+                    if (qDef) globalVerifiedQuestionBank.recordVerified(qDef, ans);
+                  }
+                }
+                if (!quizPassed) {
+                  quizFailedCount += 1;
+                  if (quizId) {
+                    for (const k of quizAiSessionCache.keys()) {
+                      if (k.startsWith(`${opts.courseId}:${quizId}:`)) {
+                        quizAiSessionCache.delete(k);
+                      }
                     }
                   }
                 }
-              }
-              sendEvent({
-                type: "step",
-                action: "quiz",
-                sessionId: nextSession.id,
-                lessonId: lesson.id,
-                lessonName: lesson.name,
-                quizPassed,
-                quizScore,
-                warning:
-                  !quizPassed
-                    ? `Quiz đạt ${quizScore ?? 0}% (chưa qua ngưỡng)`
-                    : undefined,
-                trace: qSubmit.trace,
-              });
-            } else {
-              const kind = classifyTranslateError(
-                qSubmit.status,
-                qSubmit.error,
-                qSubmit.trace.messageCode
-              );
-              if (kind === "skip_cleanly") {
-                skipped += 1;
-                sendEvent({
-                  type: "skip",
-                  sessionId: nextSession.id,
-                  lessonId: lesson.id,
-                  lessonName: lesson.name,
-                  reason: `Bỏ qua Quiz (${qSubmit.error})`,
-                });
-              } else {
-                failed += 1;
-                quizFailedCount += 1;
-                if (opts.stopOnError) shouldStop = true;
                 sendEvent({
                   type: "step",
                   action: "quiz",
                   sessionId: nextSession.id,
                   lessonId: lesson.id,
                   lessonName: lesson.name,
+                  quizPassed,
+                  quizScore,
+                  warning:
+                    !quizPassed
+                      ? `Quiz đạt ${quizScore ?? 0}% (chưa qua ngưỡng)`
+                      : undefined,
                   trace: qSubmit.trace,
                 });
+              } else {
+                const kind = classifyTranslateError(
+                  qSubmit.status,
+                  qSubmit.error,
+                  qSubmit.trace.messageCode
+                );
+                if (kind === "skip_cleanly") {
+                  skipped += 1;
+                  sendEvent({
+                    type: "skip",
+                    sessionId: nextSession.id,
+                    lessonId: lesson.id,
+                    lessonName: lesson.name,
+                    reason: `Bỏ qua Quiz (${qSubmit.error})`,
+                  });
+                } else {
+                  failed += 1;
+                  quizFailedCount += 1;
+                  if (opts.stopOnError) shouldStop = true;
+                  sendEvent({
+                    type: "step",
+                    action: "quiz",
+                    sessionId: nextSession.id,
+                    lessonId: lesson.id,
+                    lessonName: lesson.name,
+                    trace: qSubmit.trace,
+                  });
+                }
               }
             }
           }
+        })();
+
+        // Wait for ALL lesson components concurrently (total time = exact max(videoServerThreshold, reading+quiz)!)
+        await Promise.all([readingAndQuizChain, videoFullPromise, lessonFlashcardPromise]);
+
+        // Update Checkpoint + Real-Time Metrics
+        const thisLessonFullyDone =
+          (!hasVideo || videoDone) && (!hasReading || readingDone) && (!hasQuiz || quizDone);
+        globalCheckpointStore.updateLesson(accountHash, opts.courseId, lesson.id, {
+          videoDone,
+          readingDone,
+          quizDone,
+        });
+        if (thisLessonFullyDone) {
+          globalSyncMetrics.recordLessonCompleted();
         }
-      })();
 
-      // Wait for ALL lesson components concurrently (total time = exact max(videoServerThreshold, reading+quiz)!)
-      await Promise.all([readingAndQuizChain, videoFullPromise, lessonFlashcardPromise]);
-    };
+        // #3 SPECULATIVE NEXT-LESSON PROBE (for SEQUENTIAL courses):
+        // The instant lesson[i] finishes all required parts, immediately fire POST /open for lesson[i+1]
+        // without waiting for a full course-progress refresh!
+        const nextLesson = lessons[lIdx + 1];
+        if (
+          opts.steps.openLesson &&
+          thisLessonFullyDone &&
+          nextLesson?.id &&
+          !nextLesson.completed &&
+          !preOpenedLessonIds.has(nextLesson.id) &&
+          !checkAborted() &&
+          !shouldStop
+        ) {
+          void (async () => {
+            try {
+              const specOpen = await client.openLesson(nextLesson.id);
+              governor.recordSuccess();
+              preOpenedLessonIds.add(nextLesson.id);
+              const ts =
+                isRecord(specOpen) && typeof specOpen.createdAt === "string"
+                  ? Date.parse(specOpen.createdAt)
+                  : NaN;
+              openedAtByLessonId.set(
+                nextLesson.id,
+                Number.isFinite(ts) ? ts : client.getServerNowMs()
+              );
+            } catch {
+              // If still locked or transient, sequential loop will probe cleanly
+            }
+          })();
+        }
+      };
 
-    // SPEED BOOST 4: Run ALL already-unlocked incomplete lessons IN PARALLEL sorted Longest-Job-First (LPT)
-    // so the longest video occupies slot #1 from t=0 while shorter videos pack cleanly into remaining slots!
-    const processedLessonIds = new Set<string>();
-    const initialParallelBatch = lessons
-      .map((lesson, lIdx) => ({ lesson, lIdx }))
-      .filter(
-        ({ lesson }) =>
-          lesson?.id &&
-          !lesson.completed &&
-          (preOpenedLessonIds.has(lesson.id) ||
-            (!opts.steps.openLesson &&
-              !lesson.locked &&
-              (lesson.status ?? "").toUpperCase() !== "LOCKED"))
-      )
-      .sort((a, b) => (b.lesson.durationTime ?? 0) - (a.lesson.durationTime ?? 0));
+      // SPEED BOOST 4: Run ALL already-unlocked incomplete lessons IN PARALLEL prioritized by:
+      // #5 Fast-Track (createdAt already elapsed) -> #4 Critical-Path (unlocks chain) -> #14 Reading-Only -> LPT Video!
+      const processedLessonIds = new Set<string>();
+      const rawParallelCandidates = lessons
+        .map((lesson, lIdx) => ({ lesson, lIdx }))
+        .filter(
+          ({ lesson }) =>
+            lesson?.id &&
+            !lesson.completed &&
+            (preOpenedLessonIds.has(lesson.id) ||
+              (!opts.steps.openLesson &&
+                !lesson.locked &&
+                (lesson.status ?? "").toUpperCase() !== "LOCKED"))
+        );
+      const initialParallelBatch = prioritizeLessonsForExecution(
+        lessons,
+        rawParallelCandidates,
+        openedAtByLessonId,
+        client.getServerNowMs()
+      );
 
-    if (initialParallelBatch.length > 1 && !checkAborted() && !shouldStop) {
-      sendEvent({
-        type: "status",
-        sessionId: nextSession.id,
-        message: `S${nextSession.position} · Phát hiện ${initialParallelBatch.length} bài đã mở — đang chạy song song ${initialParallelBatch.length} video cùng lúc!`,
-      });
-    }
-
-    if (initialParallelBatch.length > 0 && !checkAborted() && !shouldStop) {
-      for (const item of initialParallelBatch) {
-        processedLessonIds.add(item.lesson.id);
+      if (initialParallelBatch.length > 1 && !checkAborted() && !shouldStop) {
+        const fastTrackCount = initialParallelBatch.filter((i) => i.lane === "fast-track").length;
+        sendEvent({
+          type: "status",
+          sessionId: nextSession.id,
+          message: `S${nextSession.position} · Chạy song song ${initialParallelBatch.length} bài${fastTrackCount > 0 ? ` (${fastTrackCount} bài Fast-Track <1s)` : ""
+            } [AIMD: ${governor.getConcurrency()} luồng · ${governor.getStaggerMs()}ms]...`,
+        });
       }
-      await runWithConcurrency(initialParallelBatch, 6, 150, async ({ lesson, lIdx }) => {
-        await processSingleLesson(lesson, lIdx);
-      });
-    }
 
-    for (let lIdx = 0; lIdx < lessons.length && !checkAborted() && !shouldStop; lIdx += 1) {
-      const lesson = lessons[lIdx];
-      if (!lesson?.id || processedLessonIds.has(lesson.id)) continue;
-      processedLessonIds.add(lesson.id);
-      await processSingleLesson(lesson, lIdx);
-    }
+      if (initialParallelBatch.length > 0 && !checkAborted() && !shouldStop) {
+        const laneCodeMap: Record<string, "FAST" | "CRIT" | "READ" | "LPT"> = {
+          "fast-track": "FAST",
+          "critical-path": "CRIT",
+          "reading-only": "READ",
+          "lpt-video": "LPT",
+        };
+        for (const item of initialParallelBatch) {
+          processedLessonIds.add(item.lesson.id);
+        }
+        await runWithConcurrency(
+          initialParallelBatch,
+          getEffectiveConcurrency(),
+          governor.getJitteredStaggerMs(),
+          async ({ lesson, lIdx, lane }) => {
+            const laneTag = laneCodeMap[lane] ?? "LPT";
+            try {
+              await processSingleLesson(lesson, lIdx, laneTag);
+            } catch (err) {
+              // DLQ: Never let 1 transient lesson crash block the worker pool — retry cleanly at end of session!
+              lessonDlq.enqueue(
+                lesson.id,
+                { session: nextSession, lesson, lIdx },
+                err instanceof Error ? err.message : String(err)
+              );
+            }
+          }
+        );
+      }
 
-    if (sessionFlashcardPromise) {
-      await sessionFlashcardPromise;
-    }
+      for (let lIdx = 0; lIdx < lessons.length && !checkAborted() && !shouldStop; lIdx += 1) {
+        const lesson = lessons[lIdx];
+        if (!lesson?.id || processedLessonIds.has(lesson.id)) continue;
+        processedLessonIds.add(lesson.id);
+        try {
+          await processSingleLesson(lesson, lIdx, "SEQ");
+        } catch (err) {
+          lessonDlq.enqueue(
+            lesson.id,
+            { session: nextSession, lesson, lIdx },
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      }
+
+      // Drain Dead-Letter Queue (DLQ) for any transient lesson failures in this session
+      if (lessonDlq.size() > 0 && !checkAborted() && !shouldStop) {
+        const dlqItems = lessonDlq.drain();
+        sendEvent({
+          type: "status",
+          sessionId: nextSession.id,
+          message: `[${runId}·DLQ] S${nextSession.position} · Thử lại ${dlqItems.length} bài gặp lỗi tạm thời...`,
+        });
+        for (const entry of dlqItems) {
+          if (checkAborted() || shouldStop) break;
+          await abortableSleep(computeBackoffWithJitterMs(entry.attempts, 700, 4_000), checkAborted);
+          try {
+            await processSingleLesson(entry.item.lesson, entry.item.lIdx, "DLQ");
+          } catch {
+            failed += 1;
+          }
+        }
+      }
+
+      // #15 Flashcard & Practice Background Lane:
+      // Offload session Flashcard & Practice to non-blocking background lane so this worker slot
+      // immediately picks up the next session without waiting! (Awaited cleanly before final `done`.)
+      if (sessionFlashcardPromise) {
+        backgroundLanePromises.push(sessionFlashcardPromise);
+      }
 
       if (opts.steps.submitPractice && practices.length > 0 && !checkAborted() && !shouldStop) {
-        for (const practice of practices) {
-          if (!practice?.id || practice.completed) continue;
-          executed += 1;
-          const pBody = interpolatePayload(
-            opts.payloadTemplates.practice ?? { answers: [], isCompleted: true },
-            {
+        const practiceLane = (async () => {
+          for (const practice of practices) {
+            if (!practice?.id || practice.completed || checkAborted() || shouldStop) continue;
+            executed += 1;
+            const pBody = interpolatePayload(
+              opts.payloadTemplates.practice ?? { answers: [], isCompleted: true },
+              {
+                sessionId: nextSession.id,
+                practiceId: practice.id,
+                courseId: opts.courseId,
+              }
+            );
+            const pRes = await traceCall(
+              {
+                label: `S${nextSession.position} · Practice · ${practice.name}`,
+                method: "POST",
+                endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_PRACTICE(
+                  nextSession.id,
+                  practice.id
+                ),
+                requestBody: pBody,
+              },
+              () => client.submitPracticeProgress(nextSession.id, practice.id, pBody)
+            );
+            if (pRes.ok) succeeded += 1;
+            else failed += 1;
+            sendEvent({
+              type: "step",
+              action: "practice",
               sessionId: nextSession.id,
               practiceId: practice.id,
-              courseId: opts.courseId,
-            }
-          );
-          const pRes = await traceCall(
-            {
-              label: `S${nextSession.position} · Practice · ${practice.name}`,
-              method: "POST",
-              endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_PRACTICE(
-                nextSession.id,
-                practice.id
-              ),
-              requestBody: pBody,
-            },
-            () => client.submitPracticeProgress(nextSession.id, practice.id, pBody)
-          );
-          if (pRes.ok) succeeded += 1;
-          else failed += 1;
-          sendEvent({
-            type: "step",
-            action: "practice",
-            sessionId: nextSession.id,
-            practiceId: practice.id,
-            trace: pRes.trace,
-          });
-        }
+              trace: pRes.trace,
+            });
+          }
+        })();
+        backgroundLanePromises.push(practiceLane);
       }
     };
 
@@ -2490,6 +2781,9 @@ export async function runCourseAutoSync(
 
   if (priorFlashcardsPromise) {
     await priorFlashcardsPromise;
+  }
+  if (backgroundLanePromises.length > 0) {
+    await Promise.allSettled(backgroundLanePromises);
   }
 
   sendEvent({

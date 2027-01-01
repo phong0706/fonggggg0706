@@ -75,6 +75,14 @@ import {
   runCourseAutoSync,
 } from "./courseSync.ts";
 import {
+  globalAccountGovernorRegistry,
+  initFastHttpTransport,
+} from "./syncOptimizer.ts";
+import { globalSyncMetrics, hashAccountKey } from "./syncResilience.ts";
+import { globalAntiReplayGuard } from "./securityHardening.ts";
+
+void initFastHttpTransport();
+import {
   completeFlashcardDeck,
   extractFlashcardDeckId,
 } from "./flashcardHelper.ts";
@@ -2895,6 +2903,7 @@ app.post("/api/lms/courses/:courseId/sync-run", async (req: Request, res: Respon
     payloadTemplates = {},
     aiConfig = null,
     useAiForQuiz = true,
+    debugSequential = false,
   } = req.body ?? {};
 
   const client = createLmsClient(req, {
@@ -2929,6 +2938,7 @@ app.post("/api/lms/courses/:courseId/sync-run", async (req: Request, res: Respon
     payloadTemplates: payloadTemplates ?? {},
     aiConfig: aiConfig ?? null,
     useAiForQuiz: useAiForQuiz !== false,
+    debugSequential: Boolean(debugSequential),
   });
 });
 
@@ -2936,7 +2946,97 @@ app.post("/api/lms/courses/:courseId/sync-run", async (req: Request, res: Respon
 // Multi-Course Parallel Unlock Runner (NDJSON Streaming — overlaps video timers across courses!)
 // ----------------------------------------------------------------------------
 
+app.get("/api/lms/telemetry/metrics", (_req: Request, res: Response) => {
+  res.json({ ok: true, metrics: globalSyncMetrics.getSnapshot() });
+});
+
+app.post("/api/lms/courses/:courseId/shadow-check", async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId || "").trim();
+  if (!courseId) {
+    res.status(400).json({ ok: false, error: "Thiếu courseId." });
+    return;
+  }
+  const client = createLmsClient(req, { delayMs: 0, maxRequests: 10 });
+  if (!client.hasCredentials()) {
+    res.status(401).json({ ok: false, error: "Chưa cấu hình Access Token." });
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const progressDetail = await client.getCourseProgressDetail(courseId);
+    const apiRttMs = Date.now() - t0;
+    const clockOffsetMs = client.getServerClockOffsetMs();
+    const sessions = normalizeCourseSessions(courseId, {
+      sessionsList: [],
+      progressDetail,
+    });
+    let unlockedLessons = 0;
+    let videoLessons = 0;
+    let readingLessons = 0;
+    let quizLessons = 0;
+    let flashcardDecks = 0;
+    let totalVideoSec = 0;
+    for (const s of sessions) {
+      if (s.locked || s.completed) continue;
+      if (s.flashcardDeckId) flashcardDecks += 1;
+      for (const l of s.lessons) {
+        if (l.completed || l.locked) continue;
+        unlockedLessons += 1;
+        if (l.hasVideo && !l.videoCompleted) {
+          videoLessons += 1;
+          totalVideoSec += l.durationTime ?? 0;
+        }
+        if (l.hasReading && !l.readingCompleted) readingLessons += 1;
+        if (l.hasQuiz && !l.quizCompleted) quizLessons += 1;
+      }
+    }
+    const bottleneck =
+      apiRttMs > 450
+        ? "network_latency"
+        : videoLessons > 0
+          ? "server_3x_video_clock"
+          : quizLessons > 0
+            ? "ai_quiz_inference"
+            : "none";
+    res.json({
+      ok: true,
+      courseId,
+      apiRttMs,
+      serverClockOffsetMs: clockOffsetMs,
+      bottleneck,
+      unlockedBreakdown: {
+        unlockedLessons,
+        videoLessons,
+        readingLessons,
+        quizLessons,
+        flashcardDecks,
+        estimated3xVideoSumSec: Math.ceil((totalVideoSec * 0.8) / 3),
+      },
+      metrics: globalSyncMetrics.getSnapshot(),
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      apiRttMs: Date.now() - t0,
+    });
+  }
+});
+
 app.post("/api/lms/courses/multi-sync-run", async (req: Request, res: Response) => {
+  // Optional Internal HMAC Anti-Replay verification (enforced whenever INTERNAL_HMAC_SECRET is configured)
+  const hmacSecret = (process.env.INTERNAL_HMAC_SECRET || "").trim();
+  if (hmacSecret) {
+    const check = globalAntiReplayGuard.verify(hmacSecret, req.method, req.path, {
+      timestamp: req.header("x-internal-ts") || undefined,
+      nonce: req.header("x-internal-nonce") || undefined,
+      signature: req.header("x-internal-sig") || undefined,
+    });
+    if (!check.ok) {
+      res.status(401).json({ ok: false, error: `Internal signature rejected (${check.reason}).` });
+      return;
+    }
+  }
   const {
     courses = [],
     maxSessions = 1,
@@ -2950,6 +3050,7 @@ app.post("/api/lms/courses/multi-sync-run", async (req: Request, res: Response) 
     payloadTemplates = {},
     aiConfig = null,
     useAiForQuiz = true,
+    debugSequential = false,
   } = req.body ?? {};
 
   const targetCourses = Array.isArray(courses)
@@ -2991,12 +3092,21 @@ app.post("/api/lms/courses/multi-sync-run", async (req: Request, res: Response) 
     timestamp: new Date().toISOString(),
   });
 
-  // Cap concurrent courses to max 3 (staggered 300ms) so selecting 6-10 courses never triggers LMS 429 or OOM!
-  const MAX_PARALLEL_COURSES = Math.min(3, targetCourses.length);
+  // #1 + #2 + Per-Account Isolation: up to 5 concurrent courses sharing this account's AIMD governor!
+  const acctHash = hashAccountKey(req.header("x-rikkei-access-token"));
+  const sharedGovernor = globalAccountGovernorRegistry.getForAccount(acctHash, {
+    initialStaggerMs: 140,
+    minStaggerMs: 80,
+    maxStaggerMs: 600,
+    initialConcurrency: 5,
+    minConcurrency: 2,
+    maxConcurrency: 6,
+  });
+  const MAX_PARALLEL_COURSES = Math.min(5, targetCourses.length);
   let courseCursor = 0;
   await Promise.all(
     Array.from({ length: MAX_PARALLEL_COURSES }, async (_, workerIdx) => {
-      if (workerIdx > 0) await new Promise((r) => setTimeout(r, workerIdx * 300));
+      if (workerIdx > 0) await new Promise((r) => setTimeout(r, workerIdx * 220));
       while (courseCursor < targetCourses.length && !aborted) {
         const tc = targetCourses[courseCursor];
         courseCursor += 1;
@@ -3016,6 +3126,7 @@ app.post("/api/lms/courses/multi-sync-run", async (req: Request, res: Response) 
               courseName,
               maxSessions: typeof maxSessions === "number" ? maxSessions : 1,
               includeCompletedFlashcards: includeCompletedFlashcards !== false,
+              sharedGovernor,
               steps: {
                 openLesson: steps.openLesson !== false,
                 submitVideo: steps.submitVideo !== false,

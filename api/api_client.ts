@@ -1098,6 +1098,11 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
   return fallback;
 }
 
+// Module-level Single-Flight Token Refresh Lock keyed by refreshToken:
+// Guarantees that even if 10 parallel RikkeiLmsClient instances hit 401 simultaneously,
+// ONLY 1 single POST /auth/refresh-token executes and all callers share the new token pair!
+const globalRefreshLocks = new Map<string, Promise<AuthTokenPair | null>>();
+
 export class RikkeiLmsClient {
   public readonly baseUrl: string;
   public readonly directApiBaseUrl: string;
@@ -1112,7 +1117,6 @@ export class RikkeiLmsClient {
   private refreshToken: string | undefined;
   private readonly envPath: string;
   private readonly persistRefreshedTokens: boolean;
-  private refreshPromise: Promise<boolean> | null = null;
   private requestCount = 0;
   private lastRequestAt = 0;
   private serverClockOffsetMs = 0;
@@ -1231,16 +1235,24 @@ export class RikkeiLmsClient {
       this.clearTokens();
       return false;
     }
-    if (!this.refreshPromise) {
-      this.refreshPromise = this.executeTokenRefresh().finally(() => {
-        this.refreshPromise = null;
+    const lockKey = `${this.baseUrl}::${this.refreshToken}`;
+    let sharedPromise = globalRefreshLocks.get(lockKey);
+    if (!sharedPromise) {
+      sharedPromise = this.executeTokenRefresh().finally(() => {
+        globalRefreshLocks.delete(lockKey);
       });
+      globalRefreshLocks.set(lockKey, sharedPromise);
     }
-    return this.refreshPromise;
+    const newTokens = await sharedPromise;
+    if (newTokens?.accessToken && newTokens?.refreshToken) {
+      this.setTokens(newTokens);
+      return true;
+    }
+    return false;
   }
 
-  private async executeTokenRefresh(): Promise<boolean> {
-    if (!this.refreshToken) return false;
+  private async executeTokenRefresh(): Promise<AuthTokenPair | null> {
+    if (!this.refreshToken) return null;
     await this.paceAndCount();
     try {
       const res = await fetch(
@@ -1260,16 +1272,15 @@ export class RikkeiLmsClient {
         if (res.status === 401 || res.status === 403) {
           this.clearTokens();
         }
-        return false;
+        return null;
       }
       const json = (await res.json()) as ApiEnvelope<AuthTokenPair>;
       if (json?.data?.accessToken && json?.data?.refreshToken) {
-        this.setTokens(json.data);
-        return true;
+        return json.data;
       }
-      return false;
+      return null;
     } catch {
-      return false;
+      return null;
     }
   }
 
