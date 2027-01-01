@@ -4553,7 +4553,7 @@ const handleHomeworkScan = async (req: Request, res: Response) => {
 
   const results = settled
     .filter((r): r is NonNullable<typeof r> => Boolean(r))
-    .sort((a, b) => Number(b.position) - Number(a.position));
+    .sort((a, b) => Number(a.position) - Number(b.position));
 
   const responsePayload = {
     ok: true as const,

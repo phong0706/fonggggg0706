@@ -5,6 +5,7 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  Code2,
   Download,
   ExternalLink,
   FileCode2,
@@ -15,6 +16,7 @@ import {
   FlaskConical,
   GitCompare,
   Github,
+  Globe,
   History,
   Loader2,
   Lock,
@@ -548,7 +550,9 @@ export function HomeworkWorkspace({
         if (seq !== sessionReqSeqRef.current) return;
         onTraces(res.traces);
         if (res.ok) {
-          const list = res.items ?? [];
+          const list = [...(res.items ?? [])].sort(
+            (a, b) => (a.position ?? 0) - (b.position ?? 0)
+          );
           const subs = res.submissions ?? [];
           setItems(list);
           setSubmissions(subs);
@@ -638,7 +642,7 @@ export function HomeworkWorkspace({
               closed: Boolean(res.sessionResult?.closedAt),
               sessionResultStatus: res.sessionResult?.status ?? null,
             };
-            return [...prev, inserted].sort((a, b) => b.position - a.position);
+            return [...prev, inserted].sort((a, b) => a.position - b.position);
           });
         } else {
           onToast("error", res.error || "Không tải được bài tập của buổi này.");
@@ -719,7 +723,7 @@ export function HomeworkWorkspace({
         : [];
 
       const fallbackUnlocked = !initialSessionId && !hitSessions && unlockedKnown.length > 0
-        ? [...unlockedKnown].sort((a, b) => b.position - a.position)[0]?.id ?? null
+        ? [...unlockedKnown].sort((a, b) => a.position - b.position)[0]?.id ?? null
         : null;
       if (fallbackUnlocked && !selectedSessionIdRef.current) {
         void loadSessionHomework(fallbackUnlocked, false);
@@ -737,22 +741,25 @@ export function HomeworkWorkspace({
         if (prevCourseIdRef.current !== courseId) return;
         onTraces(res.traces);
         if (res.ok && res.sessionsWithHomework) {
-          if (res.sessionsWithHomework.length > 0) {
+          const sortedScanned = [...res.sessionsWithHomework].sort(
+            (a, b) => a.position - b.position
+          );
+          if (sortedScanned.length > 0) {
             HW_SCAN_CLIENT_CACHE.set(courseId, {
               expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
-              sessions: res.sessionsWithHomework,
+              sessions: sortedScanned,
             });
-            writeScanPersistentCache(courseId, res.sessionsWithHomework);
+            writeScanPersistentCache(courseId, sortedScanned);
           }
-          setHwSessions(res.sessionsWithHomework);
+          setHwSessions(sortedScanned);
           const currentSid = selectedSessionIdRef.current;
           const keepCurrent =
             !forceRefresh &&
             currentSid &&
             currentSid !== fallbackUnlocked &&
-            res.sessionsWithHomework.some((s) => s.sessionId === currentSid);
+            sortedScanned.some((s) => s.sessionId === currentSid);
           if (!keepCurrent) {
-            const preferred = pickPreferred(res.sessionsWithHomework);
+            const preferred = pickPreferred(sortedScanned);
             if (preferred && (forceRefresh || preferred !== currentSid)) {
               await loadSessionHomework(preferred, forceRefresh);
             }
@@ -2003,9 +2010,15 @@ export function HomeworkWorkspace({
     return { total, passed, failed, pending, unsubmitted };
   }, [hwSessions]);
 
+  const sortedSessionsAsc = useMemo(
+    () => [...sessions].sort((a, b) => a.position - b.position),
+    [sessions]
+  );
+
   const filteredHwSessions = useMemo(() => {
-    if (hwStatusFilter === "all") return hwSessions;
-    return hwSessions.filter((hs) => {
+    const asc = [...hwSessions].sort((a, b) => a.position - b.position);
+    if (hwStatusFilter === "all") return asc;
+    return asc.filter((hs) => {
       const p = hs.passedCount ?? 0;
       const f = hs.failedCount ?? 0;
       const sub = hs.submittedCount ?? 0;
@@ -2039,71 +2052,84 @@ export function HomeworkWorkspace({
 
   return (
     <div className="hw-layout">
-      {/* Scientific Homework Tracker Header: Status Filters + Status-Coded Session Chips */}
+      {/* Refined Linear-Style Homework Tracker Header (Ascending S1 -> Sn) */}
       <div className="hw-tracker-bar">
         <div className="hw-tracker-top">
-          <div className="hw-filter-pills" role="tablist" aria-label="Lọc trạng thái bài tập">
+          <div className="hw-filter-group" role="tablist" aria-label="Lọc trạng thái bài tập">
             <button
               type="button"
               className={`hw-filter-pill ${hwStatusFilter === "all" ? "active" : ""}`}
               onClick={() => setHwStatusFilter("all")}
             >
-              Tất cả <span className="hw-filter-cnt">{hwOverview.total}</span>
+              <span>Tất cả</span>
+              <span className="hw-filter-cnt">{hwOverview.total}</span>
             </button>
             <button
               type="button"
               className={`hw-filter-pill is-unsub ${hwStatusFilter === "unsubmitted" ? "active" : ""}`}
               onClick={() => setHwStatusFilter("unsubmitted")}
             >
-              ○ Chưa nộp <span className="hw-filter-cnt">{hwOverview.unsubmitted}</span>
+              <span className="hw-dot is-unsub" />
+              <span>Chưa nộp</span>
+              <span className="hw-filter-cnt">{hwOverview.unsubmitted}</span>
             </button>
             <button
               type="button"
               className={`hw-filter-pill is-sub ${hwStatusFilter === "submitted" ? "active" : ""}`}
               onClick={() => setHwStatusFilter("submitted")}
             >
-              ● Đã nộp <span className="hw-filter-cnt">{hwOverview.pending}</span>
+              <span className="hw-dot is-sub" />
+              <span>Đã nộp</span>
+              <span className="hw-filter-cnt">{hwOverview.pending}</span>
             </button>
             <button
               type="button"
               className={`hw-filter-pill is-pass ${hwStatusFilter === "passed" ? "active" : ""}`}
               onClick={() => setHwStatusFilter("passed")}
             >
-              ✓ Đạt <span className="hw-filter-cnt">{hwOverview.passed}</span>
+              <span className="hw-dot is-pass" />
+              <span>Đạt</span>
+              <span className="hw-filter-cnt">{hwOverview.passed}</span>
             </button>
             <button
               type="button"
               className={`hw-filter-pill is-fail ${hwStatusFilter === "failed" ? "active" : ""}`}
               onClick={() => setHwStatusFilter("failed")}
             >
-              ✕ Không đạt <span className="hw-filter-cnt">{hwOverview.failed}</span>
+              <span className="hw-dot is-fail" />
+              <span>Không đạt</span>
+              <span className="hw-filter-cnt">{hwOverview.failed}</span>
             </button>
           </div>
 
           <div className="hw-tracker-actions">
-            <button
-              type="button"
-              className={`btn btn-xs ${isLanguageMode ? "btn-primary" : ""}`}
-              onClick={() =>
-                setWorkspaceModeOverride(isLanguageMode ? "code" : "language")
-              }
-              title={
-                isLanguageMode
-                  ? "Đang ở chế độ Ngoại ngữ (Google Drive Repo) — bấm để chuyển sang Code (GitHub)"
-                  : "Đang ở chế độ Lập trình (GitHub) — bấm để chuyển sang Ngoại ngữ (Google Drive)"
-              }
-            >
-              {isLanguageMode ? "🌐 Ngoại ngữ · Drive" : "💻 Code · GitHub"}
-            </button>
-            {sessions.length > 0 && (
+            <div className="hw-mode-segment" role="group" aria-label="Chế độ nộp bài">
+              <button
+                type="button"
+                className={`hw-mode-btn ${!isLanguageMode ? "active" : ""}`}
+                onClick={() => setWorkspaceModeOverride("code")}
+                title="Chế độ Lập trình (VS Code + GitHub)"
+              >
+                <Code2 size={12} /> Code
+              </button>
+              <button
+                type="button"
+                className={`hw-mode-btn ${isLanguageMode ? "active" : ""}`}
+                onClick={() => setWorkspaceModeOverride("language")}
+                title="Chế độ Ngoại ngữ (Thu âm + Google Drive Repo)"
+              >
+                <Globe size={12} /> Ngoại ngữ
+              </button>
+            </div>
+            {sortedSessionsAsc.length > 0 && (
               <select
                 className="select hw-jump-select"
                 aria-label="Mở nhanh theo buổi học"
                 value={selectedSessionId ?? ""}
                 onChange={(e) => e.target.value && loadSessionHomework(e.target.value)}
               >
-                <option value="">Mở nhanh buổi...</option>
-                {sessions.map((s) => (
+                <option value="">Chọn buổi...</option>
+                {sortedSessionsAsc.map((s) => (
                   <option key={s.id} value={s.id}>
                     S{s.position} · {s.name}
                   </option>
@@ -2112,12 +2138,12 @@ export function HomeworkWorkspace({
             )}
             <button
               type="button"
-              className="btn btn-xs"
+              className="hw-refresh-btn"
               onClick={() => handleScanCourse(true)}
               disabled={scanning}
             >
               {scanning ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
-              Quét lại
+              <span>Quét lại</span>
             </button>
           </div>
         </div>
@@ -2480,6 +2506,7 @@ export function HomeworkWorkspace({
                               className="hw-submitted-link"
                             >
                               <Github size={12} />
+                              <span>Mở bài đã nộp trên GitHub</span>
                               <span>
                                 {selectedSubState.submittedUrl.includes("drive.google.com")
                                   ? "Mở bài đã nộp trên Google Drive"
@@ -2938,6 +2965,7 @@ export function HomeworkWorkspace({
             })()}
           </div>
 
+          {/* RIGHT: AI Code Generator + Multi-File Editor + GitHub Push + LMS Submit */}
           {/* RIGHT: Foreign Language Drive Repo Studio OR Coding VS Code + GitHub Studio */}
           <div className="hw-pane hw-right-pane">
             {isLanguageMode && selectedHw ? (
@@ -2965,822 +2993,822 @@ export function HomeworkWorkspace({
               />
             ) : (
               <>
-            <div className="hw-action-header">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", width: "100%" }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => handleAiSolveHomework()}
-                  disabled={solvingAi || !selectedHw}
-                >
-                  {solvingAi ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
-                  {solvingAi ? "AI đang viết tiếp..." : "AI Giải Bài Tập (Viết tiếp file repo)"}
-                </button>
-
-                {hasPythonTestFile(files) && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => handleRunPythonTest()}
-                    disabled={testingPy || solvingAi}
-                    title="Chạy đúng file test có sẵn trong thư mục (kiem_tra.py, test_*.py...)"
-                  >
-                    {testingPy ? <Loader2 size={14} className="spin" /> : <FlaskConical size={14} />}
-                    {testingPy ? "Đang chạy test..." : "Chạy file test"}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => handleLoadExistingRepoFiles(false)}
-                  disabled={loadingRepoFiles || !repoName.trim() || !githubConfig.token.trim()}
-                  title="Đọc toàn bộ file hiện có trong repo/folder đang chọn vào trình soạn thảo"
-                >
-                  {loadingRepoFiles ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-                  Đọc file repo
-                </button>
-              </div>
-
-              <label className="check-pill" style={{ fontSize: 11.5 }}>
-                <input
-                  type="checkbox"
-                  checked={readRepoBeforeAi}
-                  onChange={() => setReadRepoBeforeAi((v) => !v)}
-                />
-                Đọc file có sẵn trong repo/folder rồi viết tiếp phần thiếu (giữ nguyên code cũ)
-              </label>
-
-              <input
-                type="text"
-                className="input"
-                style={{ fontSize: 12 }}
-                placeholder="Ghi chú thêm cho AI (tùy chọn, vd: Dùng Python 3.11, viết PHAN_TICH.md thật chi tiết...)"
-                value={extraAiNote}
-                onChange={(e) => setExtraAiNote(e.target.value)}
-              />
-
-              {aiSummary && (
-                <div className="alert alert-success" style={{ padding: "7px 10px", fontSize: 12 }}>
-                  <Bot size={14} style={{ flexShrink: 0 }} />
-                  <span>{aiSummary}</span>
-                </div>
-              )}
-            </div>
-
-            {/* VS Code Mini Workbench (Monaco Editor + Copilot + Extensions + Live Preview + Universal Runner) */}
-            <VsCodeEditorPane
-              files={files}
-              activeFileIdx={activeFileIdx}
-              repoBaseline={repoBaseline}
-              diffRequestKey={diffRequestKey}
-              aiConfig={aiConfig}
-              isAiReady={isAiReady}
-              githubToken={githubConfig.copilotToken?.trim() || githubConfig.token}
-              homeworkHint={
-                selectedHw
-                  ? `${selectedHw.title}: ${(selectedHw.sanitized?.cleanedText || selectedHw.description || "").replace(/\s+/g, " ").slice(0, 260)}`
-                  : ""
-              }
-              isTestFile={isPythonTestPath}
-              hasTestFiles={hasPythonTestFile(files)}
-              testingPy={testingPy}
-              solvingAi={solvingAi}
-              pyTestResult={pyTestResult}
-              onSelectFile={setActiveFileIdx}
-              onChangeFileContent={(idx, content) => {
-                setFiles((prev) =>
-                  prev.map((item, i) => (i === idx ? { ...item, content } : item))
-                );
-              }}
-              onDeleteFile={(idx) => {
-                const removed = files[idx];
-                if (!removed) return;
-                if (isPythonTestPath(removed.path)) {
-                  onToast("error", `Không được xóa file test đã khóa 🔒 (${removed.path}).`);
-                  return;
-                }
-                setFiles((prev) => prev.filter((_, i) => i !== idx));
-                setActiveFileIdx(0);
-                onToast("info", `Đã xóa file ${removed.path} khỏi workspace.`);
-              }}
-              unrelatedPaths={unrelatedCodePaths}
-              onCleanUnrelatedFiles={handleCleanUnrelatedFiles}
-              onAddFile={handleAddFileByName}
-              onRunTests={() => handleRunPythonTest()}
-              onAiFixFromTest={handleAiFixFromTest}
-              onAiFixFromRunError={handleAiFixFromRunError}
-            />
-
-            {/* GitHub Push & LMS Submit Box — Progressive Disclosure (UI/UX Pro Max) */}
-            <div className="hw-submit-box">
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12.5, flexWrap: "wrap" }}>
-                  <Github size={14} style={{ color: "var(--purple)" }} />
-                  Đẩy GitHub &amp; Nộp LMS
-                  {selectedSubState.isSubmitted ? (
-                    <span className={`badge ${selectedSubState.isPassed ? "badge-success" : "badge-accent"}`}>
-                      <CheckCircle2 size={10} /> Đã nộp {selectedSubState.submittedCount}/{selectedSubState.maxSubmissions}
-                    </span>
-                  ) : (
-                    <span className="badge">Chưa nộp</span>
-                  )}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <button
-                    type="button"
-                    className={`btn btn-xs ${showAdvancedGit ? "btn-primary" : ""}`}
-                    onClick={() => setShowAdvancedGit((v) => !v)}
-                    title="Mở ô chỉnh tay Tên Repo / Thư mục / Branch"
-                  >
-                    <SlidersHorizontal size={11} />
-                    Tùy chỉnh Repo/Branch
-                  </button>
-                  {githubUser ? (
-                    <span className="badge badge-success">@{githubUser.login}</span>
-                  ) : (
-                    <button type="button" className="btn btn-xs btn-primary" onClick={onOpenSettings}>
-                      Nhập GitHub Token
+                <div className="hw-action-header">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", width: "100%" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => handleAiSolveHomework()}
+                      disabled={solvingAi || !selectedHw}
+                    >
+                      {solvingAi ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+                      {solvingAi ? "AI đang viết tiếp..." : "AI Giải Bài Tập (Viết tiếp file repo)"}
                     </button>
+
+                    {hasPythonTestFile(files) && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => handleRunPythonTest()}
+                        disabled={testingPy || solvingAi}
+                        title="Chạy đúng file test có sẵn trong thư mục (kiem_tra.py, test_*.py...)"
+                      >
+                        {testingPy ? <Loader2 size={14} className="spin" /> : <FlaskConical size={14} />}
+                        {testingPy ? "Đang chạy test..." : "Chạy file test"}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => handleLoadExistingRepoFiles(false)}
+                      disabled={loadingRepoFiles || !repoName.trim() || !githubConfig.token.trim()}
+                      title="Đọc toàn bộ file hiện có trong repo/folder đang chọn vào trình soạn thảo"
+                    >
+                      {loadingRepoFiles ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+                      Đọc file repo
+                    </button>
+                  </div>
+
+                  <label className="check-pill" style={{ fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={readRepoBeforeAi}
+                      onChange={() => setReadRepoBeforeAi((v) => !v)}
+                    />
+                    Đọc file có sẵn trong repo/folder rồi viết tiếp phần thiếu (giữ nguyên code cũ)
+                  </label>
+
+                  <input
+                    type="text"
+                    className="input"
+                    style={{ fontSize: 12 }}
+                    placeholder="Ghi chú thêm cho AI (tùy chọn, vd: Dùng Python 3.11, viết PHAN_TICH.md thật chi tiết...)"
+                    value={extraAiNote}
+                    onChange={(e) => setExtraAiNote(e.target.value)}
+                  />
+
+                  {aiSummary && (
+                    <div className="alert alert-success" style={{ padding: "7px 10px", fontSize: 12 }}>
+                      <Bot size={14} style={{ flexShrink: 0 }} />
+                      <span>{aiSummary}</span>
+                    </div>
                   )}
                 </div>
-              </div>
 
-              {showAdvancedGit && (
-                <div className="hw-gh-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="hw-repo-input">
-                      Tên Repo (chọn repo có sẵn hoặc tự tạo public nếu chưa có)
+                {/* VS Code Mini Workbench (Monaco Editor + Copilot + Extensions + Live Preview + Universal Runner) */}
+                <VsCodeEditorPane
+                  files={files}
+                  activeFileIdx={activeFileIdx}
+                  repoBaseline={repoBaseline}
+                  diffRequestKey={diffRequestKey}
+                  aiConfig={aiConfig}
+                  isAiReady={isAiReady}
+                  githubToken={githubConfig.copilotToken?.trim() || githubConfig.token}
+                  homeworkHint={
+                    selectedHw
+                      ? `${selectedHw.title}: ${(selectedHw.sanitized?.cleanedText || selectedHw.description || "").replace(/\s+/g, " ").slice(0, 260)}`
+                      : ""
+                  }
+                  isTestFile={isPythonTestPath}
+                  hasTestFiles={hasPythonTestFile(files)}
+                  testingPy={testingPy}
+                  solvingAi={solvingAi}
+                  pyTestResult={pyTestResult}
+                  onSelectFile={setActiveFileIdx}
+                  onChangeFileContent={(idx, content) => {
+                    setFiles((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, content } : item))
+                    );
+                  }}
+                  onDeleteFile={(idx) => {
+                    const removed = files[idx];
+                    if (!removed) return;
+                    if (isPythonTestPath(removed.path)) {
+                      onToast("error", `Không được xóa file test đã khóa 🔒 (${removed.path}).`);
+                      return;
+                    }
+                    setFiles((prev) => prev.filter((_, i) => i !== idx));
+                    setActiveFileIdx(0);
+                    onToast("info", `Đã xóa file ${removed.path} khỏi workspace.`);
+                  }}
+                  unrelatedPaths={unrelatedCodePaths}
+                  onCleanUnrelatedFiles={handleCleanUnrelatedFiles}
+                  onAddFile={handleAddFileByName}
+                  onRunTests={() => handleRunPythonTest()}
+                  onAiFixFromTest={handleAiFixFromTest}
+                  onAiFixFromRunError={handleAiFixFromRunError}
+                />
+
+                {/* GitHub Push & LMS Submit Box — Progressive Disclosure (UI/UX Pro Max) */}
+                <div className="hw-submit-box">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12.5, flexWrap: "wrap" }}>
+                      <Github size={14} style={{ color: "var(--purple)" }} />
+                      Đẩy GitHub &amp; Nộp LMS
+                      {selectedSubState.isSubmitted ? (
+                        <span className={`badge ${selectedSubState.isPassed ? "badge-success" : "badge-accent"}`}>
+                          <CheckCircle2 size={10} /> Đã nộp {selectedSubState.submittedCount}/{selectedSubState.maxSubmissions}
+                        </span>
+                      ) : (
+                        <span className="badge">Chưa nộp</span>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`btn btn-xs ${showAdvancedGit ? "btn-primary" : ""}`}
+                        onClick={() => setShowAdvancedGit((v) => !v)}
+                        title="Mở ô chỉnh tay Tên Repo / Thư mục / Branch"
+                      >
+                        <SlidersHorizontal size={11} />
+                        Tùy chỉnh Repo/Branch
+                      </button>
+                      {githubUser ? (
+                        <span className="badge badge-success">@{githubUser.login}</span>
+                      ) : (
+                        <button type="button" className="btn btn-xs btn-primary" onClick={onOpenSettings}>
+                          Nhập GitHub Token
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {showAdvancedGit && (
+                    <div className="hw-gh-grid">
+                      <div className="field">
+                        <label className="field-label" htmlFor="hw-repo-input">
+                          Tên Repo (chọn repo có sẵn hoặc tự tạo public nếu chưa có)
+                        </label>
+                        <input
+                          id="hw-repo-input"
+                          list="gh-repos-datalist"
+                          type="text"
+                          className="input mono"
+                          placeholder="vd: KS25_IT301_Session22_TH01"
+                          value={repoName}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            setRepoName(nextName);
+                            userPickedRepoRef.current = nextName.trim().length > 0;
+                            setRepoOwner("");
+                            const matched = githubRepos.find(
+                              (r) =>
+                                r.name.toLowerCase() === nextName.trim().toLowerCase() ||
+                                r.fullName.toLowerCase() === nextName.trim().toLowerCase()
+                            );
+                            if (matched?.defaultBranch) {
+                              setBranch(matched.defaultBranch);
+                            }
+                          }}
+                        />
+                        <datalist id="gh-repos-datalist">
+                          {githubRepos.map((r) => (
+                            <option key={r.id} value={r.name}>
+                              {r.fullName} ({r.isPrivate ? "private" : "public"})
+                            </option>
+                          ))}
+                        </datalist>
+                      </div>
+
+                      <div className="field">
+                        <label className="field-label" htmlFor="hw-folder-input">
+                          Thư mục con (tùy chọn)
+                        </label>
+                        <input
+                          id="hw-folder-input"
+                          type="text"
+                          className="input mono"
+                          placeholder="vd: bai-01"
+                          value={folderPath}
+                          onChange={(e) => setFolderPath(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label className="field-label" htmlFor="hw-branch-input">
+                          Branch
+                        </label>
+                        <input
+                          id="hw-branch-input"
+                          type="text"
+                          className="input mono"
+                          value={branch}
+                          onChange={(e) => setBranch(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <label
+                      htmlFor="hw-commit-input"
+                      style={{ fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", color: "var(--text-secondary)", display: "inline-flex", alignItems: "center", gap: 4 }}
+                    >
+                      <Pencil size={12} /> Commit
                     </label>
                     <input
-                      id="hw-repo-input"
-                      list="gh-repos-datalist"
+                      id="hw-commit-input"
                       type="text"
-                      className="input mono"
-                      placeholder="vd: KS25_IT301_Session22_TH01"
-                      value={repoName}
+                      className="input"
+                      style={{ flex: 1 }}
+                      placeholder="Nhập nội dung commit theo ý bạn (vd: Hoàn thành btvn5 - bài 3)"
+                      value={commitMessage}
                       onChange={(e) => {
-                        const nextName = e.target.value;
-                        setRepoName(nextName);
-                        userPickedRepoRef.current = nextName.trim().length > 0;
-                        setRepoOwner("");
-                        const matched = githubRepos.find(
-                          (r) =>
-                            r.name.toLowerCase() === nextName.trim().toLowerCase() ||
-                            r.fullName.toLowerCase() === nextName.trim().toLowerCase()
-                        );
-                        if (matched?.defaultBranch) {
-                          setBranch(matched.defaultBranch);
+                        commitEditedRef.current = true;
+                        setCommitMessage(e.target.value);
+                      }}
+                    />
+                    {commitMessage && (
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => {
+                          commitEditedRef.current = true;
+                          setCommitMessage("");
+                        }}
+                        title="Xóa nội dung commit"
+                        aria-label="Xóa nội dung commit"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", position: "relative" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setShowFolderList((v) => !v);
+                        if (!showFolderList) {
+                          loadRepoFolders();
+                          expandToCurrentFolder();
                         }
                       }}
-                    />
-                    <datalist id="gh-repos-datalist">
-                      {githubRepos.map((r) => (
-                        <option key={r.id} value={r.name}>
-                          {r.fullName} ({r.isPrivate ? "private" : "public"})
-                        </option>
-                      ))}
-                    </datalist>
-                  </div>
-
-                  <div className="field">
-                    <label className="field-label" htmlFor="hw-folder-input">
-                      Thư mục con (tùy chọn)
-                    </label>
-                    <input
-                      id="hw-folder-input"
-                      type="text"
-                      className="input mono"
-                      placeholder="vd: bai-01"
-                      value={folderPath}
-                      onChange={(e) => setFolderPath(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="field">
-                    <label className="field-label" htmlFor="hw-branch-input">
-                      Branch
-                    </label>
-                    <input
-                      id="hw-branch-input"
-                      type="text"
-                      className="input mono"
-                      value={branch}
-                      onChange={(e) => setBranch(e.target.value)}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <label
-                  htmlFor="hw-commit-input"
-                  style={{ fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", color: "var(--text-secondary)", display: "inline-flex", alignItems: "center", gap: 4 }}
-                >
-                  <Pencil size={12} /> Commit
-                </label>
-                <input
-                  id="hw-commit-input"
-                  type="text"
-                  className="input"
-                  style={{ flex: 1 }}
-                  placeholder="Nhập nội dung commit theo ý bạn (vd: Hoàn thành btvn5 - bài 3)"
-                  value={commitMessage}
-                  onChange={(e) => {
-                    commitEditedRef.current = true;
-                    setCommitMessage(e.target.value);
-                  }}
-                />
-                {commitMessage && (
-                  <button
-                    type="button"
-                    className="btn btn-xs"
-                    onClick={() => {
-                      commitEditedRef.current = true;
-                      setCommitMessage("");
-                    }}
-                    title="Xóa nội dung commit"
-                    aria-label="Xóa nội dung commit"
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
-
-              <div style={{ display: "flex", gap: 6, alignItems: "center", position: "relative" }}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setShowFolderList((v) => !v);
-                    if (!showFolderList) {
-                      loadRepoFolders();
-                      expandToCurrentFolder();
-                    }
-                  }}
-                  disabled={!repoName.trim()}
-                  title="Xem toàn bộ thư mục con trong repo để chọn nơi cập nhật"
-                >
-                  {loadingFolders ? <Loader2 size={13} className="spin" /> : <FolderTree size={13} />}
-                  Chọn thư mục con ({repoFolders.length})
-                </button>
-                <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                  Đích: {effectiveOwner && repoName ? `${effectiveOwner}/${repoName}` : "(chưa chọn repo)"}
-                  {folderPath ? ` / ${folderPath}` : " (thư mục gốc)"}
-                </span>
-                {folderPath && (
-                  <button
-                    type="button"
-                    className="btn btn-xs"
-                    style={{ color: "var(--danger)" }}
-                    onClick={() => setFolderPath("")}
-                    title="Bỏ thư mục con, đẩy ra thư mục gốc"
-                  >
-                    ✕ Bỏ thư mục
-                  </button>
-                )}
-                {showFolderList && (
-                  <div
-                    style={{ position: "fixed", inset: 0, zIndex: 55 }}
-                    onClick={() => setShowFolderList(false)}
-                  />
-                )}
-                {showFolderList && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      left: 0,
-                      right: 0,
-                      bottom: "calc(100% + 4px)",
-                      zIndex: 60,
-                      maxHeight: 320,
-                      overflowY: "auto",
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                      boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: "sticky",
-                        top: 0,
-                        zIndex: 1,
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        padding: "7px 10px",
-                        background: "var(--bg-elevated)",
-                        borderBottom: "1px solid var(--border-strong)",
-                      }}
+                      disabled={!repoName.trim()}
+                      title="Xem toàn bộ thư mục con trong repo để chọn nơi cập nhật"
                     >
-                      <Search size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                      <input
-                        autoFocus
-                        type="text"
-                        className="input"
-                        style={{ flex: 1, padding: "4px 8px", fontSize: 12 }}
-                        placeholder={`Tìm trong ${repoFolders.length} thư mục (vd: btvn5, bai-03)...`}
-                        value={folderSearch}
-                        onChange={(e) => setFolderSearch(e.target.value)}
-                      />
-                      <button type="button" className="btn btn-xs" onClick={loadRepoFolders}>
-                        <RefreshCw size={11} />
-                      </button>
-                    </div>
-                    <div
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setFolderPath("");
-                        setShowFolderList(false);
-                      }}
-                      style={{ padding: "6px 10px", cursor: "pointer", fontSize: 12, borderBottom: "1px solid var(--border)", color: "var(--accent)" }}
-                    >
-                      📁 (Thư mục gốc của repo)
-                    </div>
-                    {folderSearch.trim() && !repoFolders.includes(folderSearch.trim()) && (
-                      <div
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          setFolderPath(folderSearch.trim().replace(/^\/+|\/+$/g, ""));
-                          setShowFolderList(false);
-                        }}
-                        style={{ padding: "6px 10px", cursor: "pointer", fontSize: 12, borderBottom: "1px solid var(--border)", color: "var(--success)" }}
+                      {loadingFolders ? <Loader2 size={13} className="spin" /> : <FolderTree size={13} />}
+                      Chọn thư mục con ({repoFolders.length})
+                    </button>
+                    <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      Đích: {effectiveOwner && repoName ? `${effectiveOwner}/${repoName}` : "(chưa chọn repo)"}
+                      {folderPath ? ` / ${folderPath}` : " (thư mục gốc)"}
+                    </span>
+                    {folderPath && (
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        style={{ color: "var(--danger)" }}
+                        onClick={() => setFolderPath("")}
+                        title="Bỏ thư mục con, đẩy ra thư mục gốc"
                       >
-                        ➕ Tạo thư mục mới: <b className="mono">{folderSearch.trim()}</b>
-                      </div>
+                        ✕ Bỏ thư mục
+                      </button>
                     )}
-                    {repoFolders.length === 0 && !loadingFolders && (
-                      <div style={{ padding: 10, fontSize: 12, color: "var(--text-muted)" }}>
-                        Repo chưa có thư mục con (hoặc repo/branch chưa tồn tại).
-                      </div>
+                    {showFolderList && (
+                      <div
+                        style={{ position: "fixed", inset: 0, zIndex: 55 }}
+                        onClick={() => setShowFolderList(false)}
+                      />
                     )}
-                    {folderSearch.trim() ? (
-                      filteredFolders.map((f) => (
+                    {showFolderList && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          bottom: "calc(100% + 4px)",
+                          zIndex: 60,
+                          maxHeight: 320,
+                          overflowY: "auto",
+                          background: "var(--bg-elevated)",
+                          border: "1px solid var(--border-strong)",
+                          borderRadius: 8,
+                          boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
+                        }}
+                      >
                         <div
-                          key={f}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setFolderPath(f);
-                            setShowFolderList(false);
-                          }}
                           style={{
-                            padding: "6px 10px",
-                            cursor: "pointer",
-                            fontSize: 12.5,
-                            borderBottom: "1px solid var(--border)",
-                            background: f === folderPath ? "var(--accent-bg)" : undefined,
+                            position: "sticky",
+                            top: 0,
+                            zIndex: 1,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "7px 10px",
+                            background: "var(--bg-elevated)",
+                            borderBottom: "1px solid var(--border-strong)",
                           }}
                         >
-                          <div style={{ fontWeight: 600 }}>📁 {f.slice(f.lastIndexOf("/") + 1)}</div>
-                          {f.includes("/") && (
-                            <div className="mono" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                              {f.slice(0, f.lastIndexOf("/"))}
-                            </div>
-                          )}
+                          <Search size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                          <input
+                            autoFocus
+                            type="text"
+                            className="input"
+                            style={{ flex: 1, padding: "4px 8px", fontSize: 12 }}
+                            placeholder={`Tìm trong ${repoFolders.length} thư mục (vd: btvn5, bai-03)...`}
+                            value={folderSearch}
+                            onChange={(e) => setFolderSearch(e.target.value)}
+                          />
+                          <button type="button" className="btn btn-xs" onClick={loadRepoFolders}>
+                            <RefreshCw size={11} />
+                          </button>
                         </div>
-                      ))
-                    ) : (
-                      visibleTreeRows.map((row) => {
-                        const open = expandedFolders.has(row.path);
-                        const selected = row.path === folderPath;
-                        return (
+                        <div
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setFolderPath("");
+                            setShowFolderList(false);
+                          }}
+                          style={{ padding: "6px 10px", cursor: "pointer", fontSize: 12, borderBottom: "1px solid var(--border)", color: "var(--accent)" }}
+                        >
+                          📁 (Thư mục gốc của repo)
+                        </div>
+                        {folderSearch.trim() && !repoFolders.includes(folderSearch.trim()) && (
                           <div
-                            key={row.path}
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 4,
-                              padding: "3px 8px",
-                              paddingLeft: 8 + row.depth * 18,
-                              fontSize: 12.5,
-                              background: selected ? "var(--accent-bg)" : undefined,
-                              borderLeft: selected ? "2px solid var(--accent)" : "2px solid transparent",
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setFolderPath(folderSearch.trim().replace(/^\/+|\/+$/g, ""));
+                              setShowFolderList(false);
                             }}
+                            style={{ padding: "6px 10px", cursor: "pointer", fontSize: 12, borderBottom: "1px solid var(--border)", color: "var(--success)" }}
                           >
-                            {row.childCount > 0 ? (
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  toggleFolderExpand(row.path);
-                                }}
-                                style={{
-                                  width: 20,
-                                  height: 20,
-                                  flexShrink: 0,
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  justifyContent: "center",
-                                  background: "var(--bg-hover)",
-                                  border: "1px solid var(--border-strong)",
-                                  borderRadius: 4,
-                                  color: "var(--text-primary)",
-                                  cursor: "pointer",
-                                  fontSize: 11,
-                                  padding: 0,
-                                }}
-                                title={open ? "Thu gọn" : "Mở rộng"}
-                              >
-                                {open ? "▼" : "▶"}
-                              </button>
-                            ) : (
-                              <span style={{ width: 20, flexShrink: 0 }} />
-                            )}
-                            <span
+                            ➕ Tạo thư mục mới: <b className="mono">{folderSearch.trim()}</b>
+                          </div>
+                        )}
+                        {repoFolders.length === 0 && !loadingFolders && (
+                          <div style={{ padding: 10, fontSize: 12, color: "var(--text-muted)" }}>
+                            Repo chưa có thư mục con (hoặc repo/branch chưa tồn tại).
+                          </div>
+                        )}
+                        {folderSearch.trim() ? (
+                          filteredFolders.map((f) => (
+                            <div
+                              key={f}
                               onMouseDown={(e) => {
                                 e.preventDefault();
-                                setFolderPath(row.path);
+                                setFolderPath(f);
                                 setShowFolderList(false);
                               }}
                               style={{
-                                flex: 1,
+                                padding: "6px 10px",
                                 cursor: "pointer",
-                                padding: "3px 4px",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                                fontWeight: row.depth === 0 ? 600 : 400,
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 6,
+                                fontSize: 12.5,
+                                borderBottom: "1px solid var(--border)",
+                                background: f === folderPath ? "var(--accent-bg)" : undefined,
                               }}
-                              title={row.path}
                             >
-                              {open ? (
-                                <FolderOpen size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                              ) : (
-                                <Folder size={13} style={{ color: "var(--warning)", flexShrink: 0 }} />
+                              <div style={{ fontWeight: 600 }}>📁 {f.slice(f.lastIndexOf("/") + 1)}</div>
+                              {f.includes("/") && (
+                                <div className="mono" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                  {f.slice(0, f.lastIndexOf("/"))}
+                                </div>
                               )}
-                              {row.name}
-                            </span>
-                            {row.childCount > 0 && (
-                              <span className="badge" style={{ flexShrink: 0 }}>
-                                {row.childCount}
-                              </span>
-                            )}
+                            </div>
+                          ))
+                        ) : (
+                          visibleTreeRows.map((row) => {
+                            const open = expandedFolders.has(row.path);
+                            const selected = row.path === folderPath;
+                            return (
+                              <div
+                                key={row.path}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  padding: "3px 8px",
+                                  paddingLeft: 8 + row.depth * 18,
+                                  fontSize: 12.5,
+                                  background: selected ? "var(--accent-bg)" : undefined,
+                                  borderLeft: selected ? "2px solid var(--accent)" : "2px solid transparent",
+                                }}
+                              >
+                                {row.childCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      toggleFolderExpand(row.path);
+                                    }}
+                                    style={{
+                                      width: 20,
+                                      height: 20,
+                                      flexShrink: 0,
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      background: "var(--bg-hover)",
+                                      border: "1px solid var(--border-strong)",
+                                      borderRadius: 4,
+                                      color: "var(--text-primary)",
+                                      cursor: "pointer",
+                                      fontSize: 11,
+                                      padding: 0,
+                                    }}
+                                    title={open ? "Thu gọn" : "Mở rộng"}
+                                  >
+                                    {open ? "▼" : "▶"}
+                                  </button>
+                                ) : (
+                                  <span style={{ width: 20, flexShrink: 0 }} />
+                                )}
+                                <span
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    setFolderPath(row.path);
+                                    setShowFolderList(false);
+                                  }}
+                                  style={{
+                                    flex: 1,
+                                    cursor: "pointer",
+                                    padding: "3px 4px",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                    fontWeight: row.depth === 0 ? 600 : 400,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                  }}
+                                  title={row.path}
+                                >
+                                  {open ? (
+                                    <FolderOpen size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                                  ) : (
+                                    <Folder size={13} style={{ color: "var(--warning)", flexShrink: 0 }} />
+                                  )}
+                                  {row.name}
+                                </span>
+                                {row.childCount > 0 && (
+                                  <span className="badge" style={{ flexShrink: 0 }}>
+                                    {row.childCount}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                        {foldersTruncated && (
+                          <div style={{ padding: 8, fontSize: 11, color: "var(--warning)" }}>
+                            Repo rất lớn, danh sách bị cắt bớt — có thể gõ tên thư mục thủ công.
                           </div>
-                        );
-                      })
-                    )}
-                    {foldersTruncated && (
-                      <div style={{ padding: 8, fontSize: 11, color: "var(--warning)" }}>
-                        Repo rất lớn, danh sách bị cắt bớt — có thể gõ tên thư mục thủ công.
+                        )}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
 
-              <div style={{ display: "flex", gap: 6, alignItems: "center", position: "relative" }}>
-                <input
-                  type="text"
-                  className="input mono"
-                  style={{ flex: 1 }}
-                  placeholder="Gõ để tìm repo trong danh sách Token, hoặc dán link repo/folder (vd: https://github.com/user/repo/tree/main/bai-01)"
-                  value={existingLink}
-                  onFocus={() => setShowRepoList(true)}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setShowRepoList(true);
-                    setExistingLink(v);
-                    const m = v
-                      .trim()
-                      .match(/^https?:\/\/github\.com\/([^/\s]+)\/([^/\s#?]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/\s]+)(?:\/([^\s#?]*))?)?\/?$/i);
-                    if (m) {
-                      setRepoOwner(m[1]);
-                      setRepoName(m[2]);
-                      userPickedRepoRef.current = true;
-                      if (m[3]) setBranch(decodeURIComponent(m[3]));
-                      setFolderPath(m[4] ? decodeURIComponent(m[4]).replace(/\/+$/, "") : "");
-                      onToast("info", `Sẽ cập nhật vào ${m[1]}/${m[2]}${m[4] ? "/" + m[4] : ""}`);
-                      rememberRepo(`${m[1]}/${m[2]}`);
-                      setShowRepoList(false);
-                    }
-                  }}
-                />
-                {(existingLink || repoOwner || repoName) && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ color: "var(--danger)", borderColor: "var(--danger-border)" }}
-                    onClick={() => {
-                      setExistingLink("");
-                      setRepoSearch("");
-                      setRepoOwner("");
-                      setRepoName(githubConfig.defaultRepo || "");
-                      setBranch(githubConfig.defaultBranch || "main");
-                      setFolderPath(githubConfig.defaultFolder || "");
-                      setRepoFolders([]);
-                      userPickedRepoRef.current = Boolean(githubConfig.defaultRepo);
-                      setShowRepoList(false);
-                      onToast("info", "Đã hủy chọn repo — quay về mặc định (tự tạo repo mới theo tên bài).");
-                    }}
-                    title="Hủy repo/link đã chọn và quay về mặc định"
-                  >
-                    ✕ Hủy chọn
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => setShowRepoList((v) => !v)}
-                  title="Tìm repo trong danh sách GitHub của Token"
-                >
-                  <Search size={13} />
-                  Tìm repo
-                </button>
-                {showRepoList && (
-                  <div
-                    style={{ position: "fixed", inset: 0, zIndex: 55 }}
-                    onClick={() => setShowRepoList(false)}
-                  />
-                )}
-                {showRepoList && githubRepos.length === 0 && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      left: 0,
-                      right: 0,
-                      bottom: "calc(100% + 4px)",
-                      zIndex: 60,
-                      padding: 12,
-                      fontSize: 12,
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                    }}
-                  >
-                    Chưa có danh sách repo — vào tab Cài Đặt, nhập GitHub Token và bấm "Kiểm tra & Tải danh sách Repo".
-                  </div>
-                )}
-                {showRepoList && githubRepos.length > 0 && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      left: 0,
-                      right: 0,
-                      bottom: "calc(100% + 4px)",
-                      zIndex: 60,
-                      maxHeight: 300,
-                      overflowY: "auto",
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                      boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: "sticky",
-                        top: 0,
-                        zIndex: 1,
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        padding: "7px 10px",
-                        background: "var(--bg-elevated)",
-                        borderBottom: "1px solid var(--border-strong)",
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", position: "relative" }}>
+                    <input
+                      type="text"
+                      className="input mono"
+                      style={{ flex: 1 }}
+                      placeholder="Gõ để tìm repo trong danh sách Token, hoặc dán link repo/folder (vd: https://github.com/user/repo/tree/main/bai-01)"
+                      value={existingLink}
+                      onFocus={() => setShowRepoList(true)}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setShowRepoList(true);
+                        setExistingLink(v);
+                        const m = v
+                          .trim()
+                          .match(/^https?:\/\/github\.com\/([^/\s]+)\/([^/\s#?]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/\s]+)(?:\/([^\s#?]*))?)?\/?$/i);
+                        if (m) {
+                          setRepoOwner(m[1]);
+                          setRepoName(m[2]);
+                          userPickedRepoRef.current = true;
+                          if (m[3]) setBranch(decodeURIComponent(m[3]));
+                          setFolderPath(m[4] ? decodeURIComponent(m[4]).replace(/\/+$/, "") : "");
+                          onToast("info", `Sẽ cập nhật vào ${m[1]}/${m[2]}${m[4] ? "/" + m[4] : ""}`);
+                          rememberRepo(`${m[1]}/${m[2]}`);
+                          setShowRepoList(false);
+                        }
                       }}
+                    />
+                    {(existingLink || repoOwner || repoName) && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ color: "var(--danger)", borderColor: "var(--danger-border)" }}
+                        onClick={() => {
+                          setExistingLink("");
+                          setRepoSearch("");
+                          setRepoOwner("");
+                          setRepoName(githubConfig.defaultRepo || "");
+                          setBranch(githubConfig.defaultBranch || "main");
+                          setFolderPath(githubConfig.defaultFolder || "");
+                          setRepoFolders([]);
+                          userPickedRepoRef.current = Boolean(githubConfig.defaultRepo);
+                          setShowRepoList(false);
+                          onToast("info", "Đã hủy chọn repo — quay về mặc định (tự tạo repo mới theo tên bài).");
+                        }}
+                        title="Hủy repo/link đã chọn và quay về mặc định"
+                      >
+                        ✕ Hủy chọn
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => setShowRepoList((v) => !v)}
+                      title="Tìm repo trong danh sách GitHub của Token"
                     >
-                      <Search size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                      <input
-                        autoFocus
-                        type="text"
-                        className="input"
-                        style={{ flex: 1, padding: "4px 8px", fontSize: 12 }}
-                        placeholder={`Tìm trong ${githubRepos.length} repo (gõ tên, vd: it301, session20)...`}
-                        value={repoSearch}
-                        onChange={(e) => setRepoSearch(e.target.value)}
+                      <Search size={13} />
+                      Tìm repo
+                    </button>
+                    {showRepoList && (
+                      <div
+                        style={{ position: "fixed", inset: 0, zIndex: 55 }}
+                        onClick={() => setShowRepoList(false)}
                       />
-                      {repoSearch && (
-                        <button type="button" className="btn btn-xs" onClick={() => setRepoSearch("")}>
-                          Xóa
-                        </button>
-                      )}
-                      <span style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                        {filteredRepos.length} kết quả
-                      </span>
-                    </div>
-                    {filteredRepos.length === 0 && (
-                      <div style={{ padding: 10, fontSize: 12, color: "var(--text-muted)" }}>
-                        Không có repo khớp — có thể dán link GitHub đầy đủ.
+                    )}
+                    {showRepoList && githubRepos.length === 0 && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          bottom: "calc(100% + 4px)",
+                          zIndex: 60,
+                          padding: 12,
+                          fontSize: 12,
+                          background: "var(--bg-elevated)",
+                          border: "1px solid var(--border-strong)",
+                          borderRadius: 8,
+                        }}
+                      >
+                        Chưa có danh sách repo — vào tab Cài Đặt, nhập GitHub Token và bấm "Kiểm tra & Tải danh sách Repo".
                       </div>
                     )}
-                    {filteredRepos.map((r) => {
-                      const starred = starredRepos.includes(r.fullName);
-                      const recent = recentRepos.includes(r.fullName);
-                      return (
+                    {showRepoList && githubRepos.length > 0 && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          bottom: "calc(100% + 4px)",
+                          zIndex: 60,
+                          maxHeight: 300,
+                          overflowY: "auto",
+                          background: "var(--bg-elevated)",
+                          border: "1px solid var(--border-strong)",
+                          borderRadius: 8,
+                          boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
+                        }}
+                      >
                         <div
-                          key={r.id}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            pickRepo(r);
-                          }}
                           style={{
+                            position: "sticky",
+                            top: 0,
+                            zIndex: 1,
                             display: "flex",
                             alignItems: "center",
-                            gap: 8,
-                            padding: "6px 10px",
-                            cursor: "pointer",
-                            fontSize: 12,
-                            borderBottom: "1px solid var(--border)",
+                            gap: 6,
+                            padding: "7px 10px",
+                            background: "var(--bg-elevated)",
+                            borderBottom: "1px solid var(--border-strong)",
                           }}
                         >
-                          <span
-                            title={starred ? "Bỏ ghim" : "Ghim để nhớ"}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              toggleStarRepo(r.fullName);
-                            }}
-                            style={{ color: starred ? "var(--warning)" : "var(--text-muted)", fontSize: 14 }}
-                          >
-                            {starred ? "★" : "☆"}
+                          <Search size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                          <input
+                            autoFocus
+                            type="text"
+                            className="input"
+                            style={{ flex: 1, padding: "4px 8px", fontSize: 12 }}
+                            placeholder={`Tìm trong ${githubRepos.length} repo (gõ tên, vd: it301, session20)...`}
+                            value={repoSearch}
+                            onChange={(e) => setRepoSearch(e.target.value)}
+                          />
+                          {repoSearch && (
+                            <button type="button" className="btn btn-xs" onClick={() => setRepoSearch("")}>
+                              Xóa
+                            </button>
+                          )}
+                          <span style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                            {filteredRepos.length} kết quả
                           </span>
-                          <span className="mono" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {r.fullName}
-                          </span>
-                          {recent && <span className="badge badge-accent">gần đây</span>}
-                          <span className="badge">{r.isPrivate ? "private" : "public"}</span>
-                          <span className="badge badge-purple">{r.defaultBranch}</span>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div style={{ display: "none" }}>
-                {false && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      left: 0,
-                      right: 0,
-                      bottom: "calc(100% + 4px)",
-                      zIndex: 60,
-                      maxHeight: 300,
-                      overflowY: "auto",
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                      boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: "sticky",
-                        top: 0,
-                        zIndex: 1,
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        padding: "7px 10px",
-                        background: "var(--bg-elevated)",
-                        borderBottom: "1px solid var(--border-strong)",
-                      }}
-                    >
-                      <Search size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                      <input
-                        autoFocus
-                        type="text"
-                        className="input"
-                        style={{ flex: 1, padding: "4px 8px", fontSize: 12 }}
-                        placeholder={`Tìm trong ${githubRepos.length} repo (gõ tên, vd: it301, session20)...`}
-                        value={repoSearch}
-                        onChange={(e) => setRepoSearch(e.target.value)}
-                      />
-                      {repoSearch && (
-                        <button type="button" className="btn btn-xs" onClick={() => setRepoSearch("")}>
-                          Xóa
-                        </button>
-                      )}
-                      <span style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                        {filteredRepos.length} kết quả
-                      </span>
-                    </div>
-                    {filteredRepos.length === 0 && (
-                      <div style={{ padding: 10, fontSize: 12, color: "var(--text-muted)" }}>
-                        Không có repo khớp — có thể dán link GitHub đầy đủ.
+                        {filteredRepos.length === 0 && (
+                          <div style={{ padding: 10, fontSize: 12, color: "var(--text-muted)" }}>
+                            Không có repo khớp — có thể dán link GitHub đầy đủ.
+                          </div>
+                        )}
+                        {filteredRepos.map((r) => {
+                          const starred = starredRepos.includes(r.fullName);
+                          const recent = recentRepos.includes(r.fullName);
+                          return (
+                            <div
+                              key={r.id}
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                pickRepo(r);
+                              }}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                padding: "6px 10px",
+                                cursor: "pointer",
+                                fontSize: 12,
+                                borderBottom: "1px solid var(--border)",
+                              }}
+                            >
+                              <span
+                                title={starred ? "Bỏ ghim" : "Ghim để nhớ"}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  toggleStarRepo(r.fullName);
+                                }}
+                                style={{ color: starred ? "var(--warning)" : "var(--text-muted)", fontSize: 14 }}
+                              >
+                                {starred ? "★" : "☆"}
+                              </span>
+                              <span className="mono" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {r.fullName}
+                              </span>
+                              {recent && <span className="badge badge-accent">gần đây</span>}
+                              <span className="badge">{r.isPrivate ? "private" : "public"}</span>
+                              <span className="badge badge-purple">{r.defaultBranch}</span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
-                    {filteredRepos.map((r) => {
-                      const starred = starredRepos.includes(r.fullName);
-                      const recent = recentRepos.includes(r.fullName);
-                      return (
+                  </div>
+
+                  <div style={{ display: "none" }}>
+                    {false && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          bottom: "calc(100% + 4px)",
+                          zIndex: 60,
+                          maxHeight: 300,
+                          overflowY: "auto",
+                          background: "var(--bg-elevated)",
+                          border: "1px solid var(--border-strong)",
+                          borderRadius: 8,
+                          boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
+                        }}
+                      >
                         <div
-                          key={r.id}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            pickRepo(r);
-                          }}
                           style={{
+                            position: "sticky",
+                            top: 0,
+                            zIndex: 1,
                             display: "flex",
                             alignItems: "center",
-                            gap: 8,
-                            padding: "6px 10px",
-                            cursor: "pointer",
-                            fontSize: 12,
-                            borderBottom: "1px solid var(--border)",
+                            gap: 6,
+                            padding: "7px 10px",
+                            background: "var(--bg-elevated)",
+                            borderBottom: "1px solid var(--border-strong)",
                           }}
                         >
-                          <span
-                            title={starred ? "Bỏ ghim" : "Ghim để nhớ"}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              toggleStarRepo(r.fullName);
-                            }}
-                            style={{ color: starred ? "var(--warning)" : "var(--text-muted)", fontSize: 14 }}
-                          >
-                            {starred ? "★" : "☆"}
+                          <Search size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                          <input
+                            autoFocus
+                            type="text"
+                            className="input"
+                            style={{ flex: 1, padding: "4px 8px", fontSize: 12 }}
+                            placeholder={`Tìm trong ${githubRepos.length} repo (gõ tên, vd: it301, session20)...`}
+                            value={repoSearch}
+                            onChange={(e) => setRepoSearch(e.target.value)}
+                          />
+                          {repoSearch && (
+                            <button type="button" className="btn btn-xs" onClick={() => setRepoSearch("")}>
+                              Xóa
+                            </button>
+                          )}
+                          <span style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                            {filteredRepos.length} kết quả
                           </span>
-                          <span className="mono" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {r.fullName}
-                          </span>
-                          {recent && <span className="badge badge-accent">gần đây</span>}
-                          <span className="badge">{r.isPrivate ? "private" : "public"}</span>
-                          <span className="badge badge-purple">{r.defaultBranch}</span>
                         </div>
-                      );
-                    })}
+                        {filteredRepos.length === 0 && (
+                          <div style={{ padding: 10, fontSize: 12, color: "var(--text-muted)" }}>
+                            Không có repo khớp — có thể dán link GitHub đầy đủ.
+                          </div>
+                        )}
+                        {filteredRepos.map((r) => {
+                          const starred = starredRepos.includes(r.fullName);
+                          const recent = recentRepos.includes(r.fullName);
+                          return (
+                            <div
+                              key={r.id}
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                pickRepo(r);
+                              }}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                padding: "6px 10px",
+                                cursor: "pointer",
+                                fontSize: 12,
+                                borderBottom: "1px solid var(--border)",
+                              }}
+                            >
+                              <span
+                                title={starred ? "Bỏ ghim" : "Ghim để nhớ"}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  toggleStarRepo(r.fullName);
+                                }}
+                                style={{ color: starred ? "var(--warning)" : "var(--text-muted)", fontSize: 14 }}
+                              >
+                                {starred ? "★" : "☆"}
+                              </span>
+                              <span className="mono" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {r.fullName}
+                              </span>
+                              {recent && <span className="badge badge-accent">gần đây</span>}
+                              <span className="badge">{r.isPrivate ? "private" : "public"}</span>
+                              <span className="badge badge-purple">{r.defaultBranch}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
 
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <input
-                  type="text"
-                  className="input mono"
-                  style={{ flex: 1 }}
-                  placeholder="Link GitHub nộp lên LMS (tự điền sau khi Push GitHub)..."
-                  value={manualSubmitUrl}
-                  onChange={(e) => setManualSubmitUrl(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => handlePushGithub(false)}
-                  disabled={pushing || files.length === 0}
-                >
-                  {pushing ? <Loader2 size={13} className="spin" /> : <Github size={13} />}
-                  Push GitHub
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${selectedSubState.isSubmitted ? "btn-success" : "btn-primary"}`}
-                  onClick={() => handleSubmitUrlToLms()}
-                  disabled={
-                    submittingLms ||
-                    !manualSubmitUrl.trim() ||
-                    sessionClosed ||
-                    selectedSubState.outOfAttempts
-                  }
-                  title={
-                    selectedSubState.outOfAttempts
-                      ? `Bài này đã dùng hết ${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions} lượt nộp`
-                      : selectedSubState.isSubmitted
-                        ? `Bạn đã nộp ${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions} lần. Bấm để nộp lại phiên bản mới.`
-                        : "Nộp link GitHub lên Rikkei LMS"
-                  }
-                >
-                  {submittingLms ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
-                  {sessionClosed
-                    ? "Đã khóa nộp"
-                    : selectedSubState.outOfAttempts
-                      ? `Đã hết lượt (${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions})`
-                      : selectedSubState.isSubmitted
-                        ? `Nộp lại LMS (${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions})`
-                        : "Nộp lên LMS"}
-                </button>
-              </div>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input
+                      type="text"
+                      className="input mono"
+                      style={{ flex: 1 }}
+                      placeholder="Link GitHub nộp lên LMS (tự điền sau khi Push GitHub)..."
+                      value={manualSubmitUrl}
+                      onChange={(e) => setManualSubmitUrl(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => handlePushGithub(false)}
+                      disabled={pushing || files.length === 0}
+                    >
+                      {pushing ? <Loader2 size={13} className="spin" /> : <Github size={13} />}
+                      Push GitHub
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${selectedSubState.isSubmitted ? "btn-success" : "btn-primary"}`}
+                      onClick={() => handleSubmitUrlToLms()}
+                      disabled={
+                        submittingLms ||
+                        !manualSubmitUrl.trim() ||
+                        sessionClosed ||
+                        selectedSubState.outOfAttempts
+                      }
+                      title={
+                        selectedSubState.outOfAttempts
+                          ? `Bài này đã dùng hết ${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions} lượt nộp`
+                          : selectedSubState.isSubmitted
+                            ? `Bạn đã nộp ${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions} lần. Bấm để nộp lại phiên bản mới.`
+                            : "Nộp link GitHub lên Rikkei LMS"
+                      }
+                    >
+                      {submittingLms ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
+                      {sessionClosed
+                        ? "Đã khóa nộp"
+                        : selectedSubState.outOfAttempts
+                          ? `Đã hết lượt (${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions})`
+                          : selectedSubState.isSubmitted
+                            ? `Nộp lại LMS (${selectedSubState.submittedCount}/${selectedSubState.maxSubmissions})`
+                            : "Nộp lên LMS"}
+                    </button>
+                  </div>
 
-              {sessionClosed && (
-                <div style={{ fontSize: 11.5, color: "var(--danger)", display: "flex", alignItems: "center", gap: 5 }}>
-                  <AlertCircle size={12} />
-                  Buổi này đã khóa nộp bài trên LMS (lớp đã điểm danh buổi sau).
+                  {sessionClosed && (
+                    <div style={{ fontSize: 11.5, color: "var(--danger)", display: "flex", alignItems: "center", gap: 5 }}>
+                      <AlertCircle size={12} />
+                      Buổi này đã khóa nộp bài trên LMS (lớp đã điểm danh buổi sau).
+                    </div>
+                  )}
+                  {selectedSubState.submittedUrl && (
+                    <div style={{ fontSize: 11.5, color: "var(--success)", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                      <CheckCircle2 size={12} />
+                      <span>
+                        Đã nộp gần nhất
+                        {selectedSubState.submittedAt ? ` (${formatDue(selectedSubState.submittedAt)})` : ""}:
+                      </span>
+                      <a
+                        href={selectedSubState.submittedUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ color: "var(--accent)", wordBreak: "break-all" }}
+                      >
+                        {selectedSubState.submittedUrl}
+                      </a>
+                    </div>
+                  )}
                 </div>
-              )}
-              {selectedSubState.submittedUrl && (
-                <div style={{ fontSize: 11.5, color: "var(--success)", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                  <CheckCircle2 size={12} />
-                  <span>
-                    Đã nộp gần nhất
-                    {selectedSubState.submittedAt ? ` (${formatDue(selectedSubState.submittedAt)})` : ""}:
-                  </span>
-                  <a
-                    href={selectedSubState.submittedUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ color: "var(--accent)", wordBreak: "break-all" }}
-                  >
-                    {selectedSubState.submittedUrl}
-                  </a>
-                </div>
-              )}
-            </div>
               </>
             )}
           </div>

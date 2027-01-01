@@ -25,7 +25,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { solveHomeworkWithAiApi, submitLmsHomework } from "../api";
+import { resolveApiUrl, solveHomeworkWithAiApi, submitLmsHomework } from "../api";
 import {
   deleteDriveFile,
   listHomeworkFolderFiles,
@@ -255,10 +255,12 @@ export function LanguageDriveStudio({
     const poll = async () => {
       try {
         const res = await fetch(
-          `/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/files?consume=1`
+          resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/files?consume=1`)
         );
         if (!res.ok) return;
-        const data = (await res.json()) as {
+        const rawText = await res.text();
+        if (!rawText || rawText.trim().startsWith("<")) return;
+        const data = JSON.parse(rawText) as {
           ok?: boolean;
           files?: Array<{
             id: string;
@@ -729,19 +731,29 @@ export function LanguageDriveStudio({
     }
     setCreatingQr(true);
     try {
-      const res = await fetch("/api/lang/mobile-session", {
+      const endpoint = resolveApiUrl("/api/lang/mobile-session");
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ label: `${sessionTag} · ${homework.title}` }),
       });
-      const data = (await res.json()) as { ok?: boolean; token?: string; error?: string };
-      if (!data.ok || !data.token) {
-        throw new Error(data.error || "Không tạo được phiên QR.");
+      const rawText = await res.text();
+      if (!rawText || rawText.trim().startsWith("<")) {
+        throw new Error(
+          "Máy chủ backend chưa cập nhật tuyến QR mới nhất — hãy khởi động lại server (hoặc đợi Render deploy xong sau khi git push)."
+        );
       }
-      const origin = window.location.origin;
+      const data = JSON.parse(rawText) as { ok?: boolean; token?: string; error?: string };
+      if (!res.ok || !data.ok || !data.token) {
+        throw new Error(data.error || `Không tạo được phiên QR (HTTP ${res.status}).`);
+      }
+      const pagePath = resolveApiUrl(`/api/lang/mobile-page/${data.token}`);
+      const fullQrUrl = /^https?:\/\//i.test(pagePath)
+        ? pagePath
+        : `${window.location.origin}${pagePath}`;
       setQrSession({
         token: data.token,
-        url: `${origin}/api/lang/mobile-page/${data.token}`,
+        url: fullQrUrl,
       });
     } catch (err) {
       onToast("error", err instanceof Error ? err.message : String(err));
