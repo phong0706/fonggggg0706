@@ -746,6 +746,21 @@ textarea.input:focus {
   box-shadow: var(--shadow-card) !important;
 }
 
+.pttc1-header-card {
+  flex-shrink: 0 !important;
+  height: auto !important;
+  overflow: visible !important;
+}
+
+.pttc1-header-card.spatial-card::after {
+  border-radius: inherit;
+}
+
+.pttc1-grid {
+  flex: 1 0 auto !important;
+  min-height: 460px;
+}
+
 .pttc1-brand-badge,
 .auth-gate-icon,
 .pttc1-empty-icon {
