@@ -2061,6 +2061,7 @@ export default function App() {
           >
             <FileCode2 size={14} />
             <span>Bài Tập</span>
+            <span className="sig-new-tag">NEW</span>
           </button>
 
           <span className="top-nav-divider" aria-hidden="true" />
@@ -2073,7 +2074,7 @@ export default function App() {
           >
             <Zap size={14} className="pttc1-nav-icon" />
             <span>LMS PTIT</span>
-            <span className="pttc1-nav-dot" aria-hidden="true" />
+            <span className="sig-new-tag is-emerald">NEW</span>
           </button>
 
           <span className="top-nav-divider" aria-hidden="true" />
@@ -2085,6 +2086,7 @@ export default function App() {
           >
             <BookOpen size={14} />
             <span>Hướng Dẫn</span>
+            <span className="sig-new-tag">NEW</span>
           </button>
           <button
             type="button"

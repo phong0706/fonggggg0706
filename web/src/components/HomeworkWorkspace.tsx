@@ -2118,7 +2118,7 @@ export function HomeworkWorkspace({
                 onClick={() => setWorkspaceModeOverride("language")}
                 title="Chế độ Ngoại ngữ (Thu âm + Google Drive Repo)"
               >
-                <Globe size={12} /> Ngoại ngữ
+                <Globe size={12} /> Ngoại ngữ <span className="sig-new-tag">NEW</span>
               </button>
             </div>
             {sortedSessionsAsc.length > 0 && (

@@ -21,6 +21,7 @@ import {
   Rocket,
   Search,
   ShieldAlert,
+  Sparkles,
   Square,
   Unlock,
   Video,
@@ -1179,6 +1180,76 @@ export function SessionWorkspace({
                         </>
                       )}
                     </div>
+                  </div>
+                </section>
+
+                {/* 3.5 Always-Visible What's New Updates Strip on Home */}
+                <section className="home-updates-section spatial-card" aria-label="Cập nhật tính năng mới">
+                  <div className="home-updates-head">
+                    <div className="home-updates-title-row">
+                      <Sparkles size={14} style={{ color: "#a5b4fc" }} />
+                      <span className="home-updates-title">Tính năng vừa cập nhật · v2.3</span>
+                      <span className="sig-new-tag is-emerald">NEW</span>
+                    </div>
+                    <span className="home-updates-sub">Bấm vào từng mục để trải nghiệm ngay</span>
+                  </div>
+
+                  <div className="home-updates-grid">
+                    <button
+                      type="button"
+                      className="home-update-item"
+                      onClick={() => onOpenHomeworkTab?.()}
+                    >
+                      <div className="home-update-top">
+                        <span className="home-update-name">Ngoại Ngữ · Google Drive Repo</span>
+                        <span className="sig-new-tag">NEW</span>
+                      </div>
+                      <p className="home-update-desc">
+                        Thu âm giọng thật, Teleprompter, chấm phát âm, cắt im lặng .WAV, gộp ảnh vở PDF &amp; quét QR từ ĐT → tự mở Public trên Drive và nộp thẳng LMS.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="home-update-item"
+                      onClick={() => onOpenGuide?.()}
+                    >
+                      <div className="home-update-top">
+                        <span className="home-update-name">Extension v2.3 · Tự copy Key/Token</span>
+                        <span className="sig-new-tag is-emerald">NEW</span>
+                      </div>
+                      <p className="home-update-desc">
+                        1-Click đăng nhập đồng thời Rikkei &amp; PTIT (Win/macOS/Android). Copy GitHub Token hoặc Gemini Key là tự bắn thẳng vào Web không cần dán tay.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="home-update-item"
+                      onClick={() => onOpenHomeworkTab?.()}
+                    >
+                      <div className="home-update-top">
+                        <span className="home-update-name">AI Giải Bài Tập &amp; Bảng Lọc S1 → Sn</span>
+                        <span className="sig-new-tag">NEW</span>
+                      </div>
+                      <p className="home-update-desc">
+                        Đọc trọn vẹn kiem_tra.py, tự chuyển AI tốt nhất khi timeout, chặn lặp code cũ 3 vòng tự sửa và lọc Đạt · Không đạt · Đã nộp · Chưa nộp.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="home-update-item"
+                      onClick={() => onOpenPttc1Tab?.()}
+                    >
+                      <div className="home-update-top">
+                        <span className="home-update-name">Unlock Song Song 15× &amp; LMS PTIT</span>
+                        <span className="sig-new-tag is-emerald">NEW</span>
+                      </div>
+                      <p className="home-update-desc">
+                        Mở khóa song song nhiều môn, đồng bộ đồng hồ máy chủ tự động, theo dõi Lịch học hôm nay &amp; quét Radar Quiz đầu/cuối giờ.
+                      </p>
+                    </button>
                   </div>
                 </section>
 
