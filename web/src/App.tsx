@@ -705,26 +705,87 @@ export default function App() {
     [config, handleVerifyWithConfig]
   );
 
-  // Auto-import LMS token from #import-lms=<base64> hash (1-click bookmarklet, client-only)
+  // Auto-import LMS tokens from #import-lms=<base64> OR Dual-LMS #dual_sync=<base64url> (100% client-only)
   useEffect(() => {
-    const hash = window.location.hash || "";
-    if (!hash.startsWith("#import-lms=")) return;
-    const rawEncoded = hash.slice("#import-lms=".length).trim();
-    // Immediately wipe token from browser address bar
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    if (!rawEncoded) return;
-    try {
-      const normalizedB64 = rawEncoded.replace(/-/g, "+").replace(/_/g, "/");
-      const padLen = (4 - (normalizedB64.length % 4)) % 4;
-      const b64 = normalizedB64 + "=".repeat(padLen);
-      const jsonStr = decodeURIComponent(escape(atob(b64)));
-      const parsed = JSON.parse(jsonStr) as { accessToken?: string; refreshToken?: string };
-      if (parsed.accessToken) {
-        void handleQuickApplyLmsTokens(parsed.accessToken, parsed.refreshToken);
+    const processAuthHash = () => {
+      const hash = window.location.hash || "";
+      if (!hash.startsWith("#import-lms=") && !hash.startsWith("#dual_sync=")) return;
+
+      const isDual = hash.startsWith("#dual_sync=");
+      const rawEncoded = hash
+        .slice(isDual ? "#dual_sync=".length : "#import-lms=".length)
+        .trim();
+      // Immediately wipe token from browser address bar & history
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      if (!rawEncoded) return;
+
+      try {
+        const normalizedB64 = rawEncoded.replace(/-/g, "+").replace(/_/g, "/");
+        const padLen = (4 - (normalizedB64.length % 4)) % 4;
+        const b64 = normalizedB64 + "=".repeat(padLen);
+        const jsonStr = decodeURIComponent(escape(atob(b64)));
+
+        if (isDual) {
+          const parsed = JSON.parse(jsonStr) as {
+            rkAccess?: string;
+            rkRefresh?: string;
+            ptitSession?: string;
+          };
+          const syncedPlatforms: string[] = [];
+
+          if (parsed.ptitSession?.trim()) {
+            const cleanPtit = parsed.ptitSession.trim();
+            try {
+              const rawPrev = localStorage.getItem("pttc1_lms_config_v1");
+              const prevObj = rawPrev ? (JSON.parse(rawPrev) as Record<string, unknown>) : {};
+              localStorage.setItem(
+                "pttc1_lms_config_v1",
+                JSON.stringify({
+                  baseUrl: "https://lms.pttc1.edu.vn",
+                  moodleId: "",
+                  delayMs: 0,
+                  ...prevObj,
+                  moodleSession: cleanPtit,
+                })
+              );
+            } catch {
+              // ignore storage errors
+            }
+            window.dispatchEvent(
+              new CustomEvent("pttc1-token-synced", { detail: { moodleSession: cleanPtit } })
+            );
+            syncedPlatforms.push("LMS PTIT");
+          }
+
+          if (parsed.rkAccess?.trim()) {
+            void handleQuickApplyLmsTokens(parsed.rkAccess, parsed.rkRefresh);
+            syncedPlatforms.push("Rikkei LMS");
+          }
+
+          if (syncedPlatforms.length > 0) {
+            showToast(
+              "success",
+              `⚡ Đã tự động đăng nhập ${syncedPlatforms.join(" & ")} qua Extension 1-Click!`
+            );
+            if (!parsed.rkAccess?.trim() && parsed.ptitSession?.trim()) {
+              setActiveTab("pttc1");
+            }
+          }
+          return;
+        }
+
+        const parsed = JSON.parse(jsonStr) as { accessToken?: string; refreshToken?: string };
+        if (parsed.accessToken) {
+          void handleQuickApplyLmsTokens(parsed.accessToken, parsed.refreshToken);
+        }
+      } catch {
+        showToast("error", "Không đọc được mã token import từ Extension/Bookmarklet.");
       }
-    } catch {
-      showToast("error", "Không đọc được mã token import từ Bookmarklet.");
-    }
+    };
+
+    processAuthHash();
+    window.addEventListener("hashchange", processAuthHash);
+    return () => window.removeEventListener("hashchange", processAuthHash);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -25,7 +25,7 @@
       "destination": "/api/proxy?__path=$1"
     },
     {
-      "source": "/((?!api/|assets/|guides/).*)",
+      "source": "/((?!api/|assets/|guides/|downloads/).*)",
       "destination": "/index.html"
     }
   ]

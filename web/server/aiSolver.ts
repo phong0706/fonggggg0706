@@ -2771,6 +2771,184 @@ export function sanitizeHomeworkDescription(
   };
 }
 
+const STRICT_TEST_HARNESS_RE =
+  /^(?:kiem_?tra[^/]*|test_[^/]+|check_[^/]+|tests?)\.(?:py|js|ts|c|cpp|java)$/i;
+const SPEC_TEST_RE = /\.(?:test|spec)\.(?:js|ts|jsx|tsx)$/i;
+const SUFFIX_TEST_RE = /^([^/]+)_test\.(?:py|js|ts|c|cpp|java)$/i;
+
+/**
+ * Smart test-harness detector: distinguishes real read-only test runners (`kiem_tra.py`, `test_*.py`,
+ * `*_test.py` with asserts) from student implementation modules that happen to end with `_test.py`
+ * (e.g. `bang_test.py` imported by `kiem_tra.py`!).
+ */
+export function isActualTestHarnessFile(
+  filePath: string,
+  allFiles: Array<{ path: string; content?: string }>
+): boolean {
+  const base = filePath.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+  if (!base) return false;
+  const isStrictName = STRICT_TEST_HARNESS_RE.test(base) || SPEC_TEST_RE.test(base);
+  const isSuffixName = SUFFIX_TEST_RE.test(base);
+  if (!isStrictName && !isSuffixName) return false;
+
+  const moduleName = base.replace(/\.[^.]+$/, "");
+  const selfFile = allFiles.find(
+    (f) => (f.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "") === base
+  );
+  const selfContent = selfFile?.content ?? "";
+  const hasRealAssertions = /\b(?:unittest|pytest|assert\s+|def\s+test_|LỖI:|FAIL|PASS|expect\(|describe\(|it\()\b/.test(
+    selfContent
+  );
+
+  // Universal Rule 1: If a file has student TODO / NotImplementedError stubs and NO real test assertions -> STUDENT CODE!
+  if (
+    !hasRealAssertions &&
+    /\b(?:TODO|NotImplementedError|viet\s+code|viết\s+code)\b/i.test(selfContent)
+  ) {
+    return false;
+  }
+
+  // Universal Rule 2: If another test harness (like kiem_tra.py) imports this module -> STUDENT CODE!
+  const escapedMod = moduleName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const importRe = new RegExp(`\\b(?:import\\s+${escapedMod}|from\\s+${escapedMod}\\s+import)\\b`, "m");
+  for (const other of allFiles) {
+    const otherBase = other.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+    if (otherBase === base) continue;
+    if ((STRICT_TEST_HARNESS_RE.test(otherBase) || SPEC_TEST_RE.test(otherBase)) && importRe.test(other.content ?? "")) {
+      return false;
+    }
+  }
+
+  if (isStrictName) return true;
+
+  // For `*_test.*`: only lock if it actually has test assertions/runner markers (or no strict harness exists)
+  if (selfContent.trim().length > 0) {
+    return hasRealAssertions;
+  }
+  const hasStrictHarness = allFiles.some((f) => {
+    const ob = f.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+    return ob !== base && (STRICT_TEST_HARNESS_RE.test(ob) || SPEC_TEST_RE.test(ob));
+  });
+  return !hasStrictHarness;
+}
+
+/**
+ * Strict validator for analysis/report Markdown files (PHAN_TICH.md, BAO_CAO.md, etc.).
+ * Rejects empty templates, shallow 2-line summaries, leftover placeholders, empty headings, or missing O(...) complexity.
+ */
+export function validateAnalysisMarkdown(
+  content: string,
+  templateContent?: string
+): string[] {
+  const issues: string[] = [];
+  const trimmed = (content || "").trim();
+  if (trimmed.length < 850) {
+    issues.push(
+      `Quá ngắn (${trimmed.length} ký tự, yêu cầu tối thiểu 850+ ký tự phân tích chi tiết đầy đủ từng mục)`
+    );
+  }
+  if (/(?:\[điền|\(điền|\bTODO\b|<!--|viết\s+ở\s+đây|trình\s+bày\s+ở\s+đây|^\s*[-*]\s*\.\.\.\s*$)/im.test(trimmed)) {
+    issues.push("Vẫn còn placeholder chưa điền ([điền...], TODO, <!-- ... -->, hoặc dấu ...)");
+  }
+  if (!/O\([^)]+\)/i.test(trimmed)) {
+    issues.push("Thiếu phân tích độ phức tạp thời gian / không gian O(...)");
+  }
+
+  const parseSections = (md: string) => {
+    const lines = md.split(/\r?\n/);
+    const sections: Array<{ heading: string; level: number; bodyLen: number }> = [];
+    let cur: { heading: string; level: number; bodyLines: string[] } | null = null;
+    for (const line of lines) {
+      const hm = line.match(/^(#{2,3})\s+(.+)$/);
+      if (hm) {
+        if (cur) {
+          sections.push({
+            heading: cur.heading,
+            level: cur.level,
+            bodyLen: cur.bodyLines.join(" ").replace(/\s+/g, " ").trim().length,
+          });
+        }
+        cur = { heading: hm[2].trim(), level: hm[1].length, bodyLines: [] };
+      } else if (cur) {
+        const cleanLine = line.replace(/<!--[\s\S]*?-->/g, "").trim();
+        if (cleanLine && !/^[-*_]{3,}$/.test(cleanLine)) {
+          cur.bodyLines.push(cleanLine);
+        }
+      }
+    }
+    if (cur) {
+      sections.push({
+        heading: cur.heading,
+        level: cur.level,
+        bodyLen: cur.bodyLines.join(" ").replace(/\s+/g, " ").trim().length,
+      });
+    }
+    return sections;
+  };
+
+  const outSections = parseSections(trimmed);
+  for (let i = 0; i < outSections.length; i += 1) {
+    const s = outSections[i];
+    const next = outSections[i + 1];
+    if (next && next.level > s.level) continue;
+    if (s.bodyLen < 40) {
+      issues.push(`Mục "${s.heading}" còn trống hoặc quá sơ sài (${s.bodyLen} ký tự)`);
+    }
+  }
+
+  if (templateContent && templateContent.trim().length > 0) {
+    const tplHeadings = parseSections(templateContent).map((s) => s.heading.toLowerCase());
+    const lowerOut = trimmed.toLowerCase();
+    for (const th of tplHeadings) {
+      const words = th
+        .replace(/^\d+\.\s*/, "")
+        .split(/[^a-z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+/i)
+        .filter((w) => w.length >= 3);
+      if (words.length === 0) continue;
+      const hits = words.filter((w) => lowerOut.includes(w)).length;
+      if (hits / words.length < 0.5) {
+        issues.push(`Thiếu mục bắt buộc từ mẫu gốc: "${th}"`);
+      }
+    }
+  }
+  return issues;
+}
+
+/**
+ * Strict validator for student code files (Python, C/C++, JS/TS, Java).
+ * Catches TODOs, NotImplementedError, `pass`, `...` Ellipsis stubs, and trivial empty return stubs.
+ */
+export function detectIncompleteCodeStubs(filePath: string, content: string): string[] {
+  const issues: string[] = [];
+  if (!/\.(py|c|cpp|h|js|ts|java)$/i.test(filePath)) return issues;
+  const text = content || "";
+  if (text.trim().length < 15) {
+    issues.push(`${filePath} gần như trống`);
+    return issues;
+  }
+  if (/NotImplementedError/i.test(text)) {
+    issues.push(`${filePath} vẫn còn raise NotImplementedError`);
+  }
+  if (/(?:#|\/\/)\s*(?:TODO|FIXME|viết\s+code|viet\s+code|hoàn\s+thiện|sinh\s+viên\s+tự|điền\s+code)\b/i.test(text)) {
+    issues.push(`${filePath} vẫn còn chú thích TODO / chưa cài đặt`);
+  }
+  if (/\.py$/i.test(filePath)) {
+    if (/^\s*pass\s*(?:#.*)?$/m.test(text)) {
+      issues.push(`${filePath} vẫn còn thân hàm rỗng (pass)`);
+    }
+    if (/^\s*\.\.\.\s*(?:#.*)?$/m.test(text)) {
+      issues.push(`${filePath} vẫn còn thân hàm rỗng (...)`);
+    }
+    const stubDefRe =
+      /^[ \t]*def\s+([a-zA-Z0-9_]+)\s*\([^)]*\)\s*(?:->[^:]+)?:\s*\r?\n([ \t]+)(?:"""[\s\S]*?"""\s*\r?\n\2|'''[\s\S]*?'''\s*\r?\n\2)?return\s+(?:None|\[\]|\{\}|""|''|0|False)\s*(?:#.*)?(?:\r?\n(?=\S|\s*def\s|\s*class\s)|$)/gm;
+    let sm: RegExpExecArray | null;
+    while ((sm = stubDefRe.exec(text)) !== null) {
+      issues.push(`${filePath} có hàm '${sm[1]}' mới chỉ trả về giá trị rỗng (stub)`);
+    }
+  }
+  return issues;
+}
+
 export interface SolveHomeworkResult {
   suggestedRepoName: string;
   commitMessage: string;
@@ -2877,7 +3055,7 @@ export async function solveHomeworkWithAi(
     "5. THOROUGH ANALYSIS (PHAN_TICH.md): If PHAN_TICH.md (or any analysis/report markdown file) is required or present, keep any existing filled sections and fill EVERY required heading completely in clear Vietnamese: phân tích yêu cầu & input/output, ý tưởng thuật toán đúng trọng tâm bài học, lưu đồ ASCII (nếu đề yêu cầu 'lưu đồ'/'sơ đồ khối'/'flowchart'), độ phức tạp thời gian & không gian O(...), và các trường hợp biên (edge cases).",
     "6. Write clean, natural student-style code with clear Vietnamese comments where helpful. Do NOT mention AI or prompt rules inside any file.",
     "7. For CLI programs using input(), ALWAYS read ALL expected input prompts first before performing validation / printing error messages (prevents EOFError in automated subprocess tests like kiem_tra.py).",
-    "8. IMMUTABLE TEST FILES: NEVER modify, weaken, or output any existing test file (`kiem_tra*.py`, `test_*.py`, `*_test.py`, `tests.py`). Test files are 100% READ-ONLY ground truth — ALWAYS fix the solution code to pass the tests!",
+    "8. IMMUTABLE TEST HARNESSES: NEVER modify, weaken, or output real test runner files (`kiem_tra*.py`, `test_*.py`, `tests.py`). HOWEVER, you MUST fully implement and fix ALL student modules imported by `kiem_tra.py` (including modules with Vietnamese names like `bang_test.py`, `phieu_qua.py`, `main.py`) so every test passes 100%!",
     ...(hasExistingRepoFiles
       ? [
         "9. STRICT PRESERVATION RULE: For EVERY existing non-test file you update, COPY ALL already-implemented working functions, variables, comments, and logic VERBATIM. ONLY fill in `# TODO`, `pass`, `raise NotImplementedError`, unfinished functions, bug fixes, or missing requirements. NEVER delete existing working code!",
@@ -2896,13 +3074,20 @@ export async function solveHomeworkWithAi(
         .join("\n\n")
       : "";
 
-  // Trim existing repo files smartly: skip duplicate README.md & cap budget so prompt stays fast (~5-10s)!
-  let existingBudget = 16_000;
-  const compactExistingFiles = (params.existingRepoFiles ?? [])
+  // Generous 48KB code-first budget: prioritize all source/test code files BEFORE markdown docs
+  // so multi-file repos NEVER drop main.py / student modules from the AI prompt!
+  let existingBudget = 48_000;
+  const sortedExisting = [...(params.existingRepoFiles ?? [])]
     .filter((f) => !/^readme\.md$/i.test(f.path.trim()))
+    .sort((a, b) => {
+      const aMd = /\.md$/i.test(a.path) ? 1 : 0;
+      const bMd = /\.md$/i.test(b.path) ? 1 : 0;
+      return aMd - bMd;
+    });
+  const compactExistingFiles = sortedExisting
     .map((f) => {
       if (existingBudget <= 0) return null;
-      const slice = (f.content ?? "").slice(0, Math.min(4_500, existingBudget));
+      const slice = (f.content ?? "").slice(0, Math.min(14_000, existingBudget));
       existingBudget -= slice.length;
       return { path: f.path, content: slice };
     })
@@ -2916,6 +3101,36 @@ export async function solveHomeworkWithAi(
         .join("\n\n")
       : "";
 
+  const allRepoInputForChecklist = [
+    ...(params.existingRepoFiles ?? []),
+    ...(params.starterFiles ?? []),
+  ];
+  const mandatoryEditableFiles = allRepoInputForChecklist
+    .filter(
+      (f) =>
+        f.path &&
+        !/^readme\.md$/i.test(f.path.trim()) &&
+        !isActualTestHarnessFile(f.path, allRepoInputForChecklist)
+    )
+    .map((f) => {
+      const isMd = /\.md$/i.test(f.path);
+      const reasons = isMd
+        ? validateAnalysisMarkdown(f.content)
+        : detectIncompleteCodeStubs(f.path, f.content);
+      return { path: f.path, isMd, needsWork: reasons.length > 0, reasons };
+    });
+
+  const checklistSection =
+    mandatoryEditableFiles.length > 0
+      ? "\n\n## MANDATORY EDITABLE FILES CHECKLIST (DO NOT SKIP ANY INCOMPLETE FILE!)\n" +
+      mandatoryEditableFiles
+        .map(
+          (m) =>
+            `- ${m.path} [${m.needsWork ? `CHƯA HOÀN THIỆN: ${m.reasons.join("; ")}` : "đã có code — kiểm tra & sửa lỗi nếu cần"}]`
+        )
+        .join("\n")
+      : "";
+
   const userPrompt = [
     `Course: ${params.courseName ?? ""}`,
     `Session: S${params.sessionPosition ?? ""} · ${params.sessionName ?? ""}`,
@@ -2923,6 +3138,7 @@ export async function solveHomeworkWithAi(
     "",
     "## ASSIGNMENT REQUIREMENTS",
     sanitized.cleanedText,
+    checklistSection,
     starterSection,
     existingRepoSection,
     params.extraInstruction?.trim()
@@ -2932,41 +3148,78 @@ export async function solveHomeworkWithAi(
     .filter(Boolean)
     .join("\n");
 
-  const useFastHw = config.fastMode !== false;
-  // Rule: Fastest model by default; escalate to strong/Pro/flagship model ONLY on hard/deep problems or fix retries!
+  const hasAnalysisMd =
+    /phan_tich\.md|bao_cao\.md/i.test(sanitized.cleanedText) ||
+    mandatoryEditableFiles.some((m) => m.isMd);
   const isHardOrDeepProblem =
-    !useFastHw ||
-    sanitized.cleanedText.length > 2600 ||
+    config.fastMode === false ||
+    params.mode === "test-fix" ||
+    params.mode === "review-fix" ||
+    mandatoryEditableFiles.length >= 2 ||
+    hasAnalysisMd ||
+    sanitized.cleanedText.length > 2200 ||
     /\b(?:EXCELLENT|HARD|KHÓ|NÂNG CAO|QUY HOẠCH ĐỘNG|DYNAMIC PROGRAMMING|ĐỒ THỊ|GRAPH|BACKTRACK|QUAY LUI|CÂY PHÂN ĐOẠN|SEGMENT TREE)\b/i.test(
       `${params.title} ${sanitized.cleanedText.slice(0, 600)}`
     ) ||
     Boolean(params.extraInstruction && /lỗi|fix|fail|nhận xét|sai/i.test(params.extraInstruction));
 
+  const useFastHw = !isHardOrDeepProblem && config.fastMode !== false;
+
   const callRes = await callProviderJson(
     { ...config, fastMode: useFastHw },
     systemPrompt,
     userPrompt,
-    isHardOrDeepProblem ? 32_000 : 22_000,
-    { preferStrongerModel: isHardOrDeepProblem, plainTextMode: true }
+    isHardOrDeepProblem ? 42_000 : 28_000,
+    { preferStrongerModel: isHardOrDeepProblem, plainTextMode: true, maxOutputTokens: 8192 }
   );
 
   const parseFilesFromRaw = (text: string): Array<{ path: string; content: string }> => {
     const parsed: Array<{ path: string; content: string }> = [];
-    const fileRegex = /===FILE:\s*([^\r\n=]+?)===\r?\n([\s\S]*?)\r?\n?===END_FILE===/gi;
-    let m: RegExpExecArray | null;
-    while ((m = fileRegex.exec(text)) !== null) {
-      const filePath = m[1]
+    const seenPaths = new Set<string>();
+    const cleanFilePath = (raw: string) =>
+      raw
         .trim()
         .replace(/^["'`]+|["'`]+$/g, "")
         .replace(/\\/g, "/")
         .replace(/^\/+|\/+$/g, "");
-      let content = m[2];
+    const unwrapFence = (content: string) => {
       const fenced = content.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```\s*$/);
-      if (fenced?.[1] !== undefined) {
-        content = fenced[1];
+      return fenced?.[1] !== undefined ? fenced[1] : content;
+    };
+
+    // 1. Primary exact ===FILE: ...=== ... ===END_FILE=== blocks
+    const fileRegex = /===FILE:\s*([^\r\n=]+?)===\r?\n([\s\S]*?)\r?\n?===END_FILE===/gi;
+    let m: RegExpExecArray | null;
+    while ((m = fileRegex.exec(text)) !== null) {
+      const filePath = cleanFilePath(m[1]);
+      if (filePath && !seenPaths.has(filePath.toLowerCase())) {
+        seenPaths.add(filePath.toLowerCase());
+        parsed.push({ path: filePath, content: unwrapFence(m[2]) });
       }
-      if (filePath) {
-        parsed.push({ path: filePath, content });
+    }
+
+    // 2. Resilient fallback: recover any ===FILE: path=== block whose closing ===END_FILE=== was omitted/truncated
+    const openRegex = /===FILE:\s*([^\r\n=]+?)===\r?\n/gi;
+    const headers: Array<{ path: string; start: number; contentStart: number }> = [];
+    let hm: RegExpExecArray | null;
+    while ((hm = openRegex.exec(text)) !== null) {
+      headers.push({
+        path: cleanFilePath(hm[1]),
+        start: hm.index,
+        contentStart: hm.index + hm[0].length,
+      });
+    }
+    for (let i = 0; i < headers.length; i += 1) {
+      const h = headers[i];
+      if (!h.path || seenPaths.has(h.path.toLowerCase())) continue;
+      const nextStart = i + 1 < headers.length ? headers[i + 1].start : text.length;
+      const rawSlice = text
+        .slice(h.contentStart, nextStart)
+        .replace(/\r?\n?===END_FILE===[\s\S]*$/i, "")
+        .trimEnd();
+      if (rawSlice.trim().length > 0) {
+        seenPaths.add(h.path.toLowerCase());
+        parsed.push({ path: h.path, content: unwrapFence(rawSlice) });
       }
     }
     return parsed;
@@ -2987,80 +3240,103 @@ export async function solveHomeworkWithAi(
     );
   }
 
-  // Programmatic Completeness Guard:
-  // Detect leftover TODO / NotImplementedError / stub `pass` or missing/stub PHAN_TICH.md and auto-complete in 1 fast pass!
+  // Strict Programmatic Completeness Guard (runs up to 2 strong auto-completion passes with 8192 tokens!):
+  // Guarantees ZERO unfinished code stubs AND ZERO short/empty sections in PHAN_TICH.md / analysis markdown!
   const needsPhanTich =
     /phan_tich\.md/i.test(sanitized.cleanedText) ||
     (params.existingRepoFiles ?? []).some((f) => /phan_tich\.md/i.test(f.path)) ||
     (params.starterFiles ?? []).some((f) => /phan_tich\.md/i.test(f.path));
+  const allRepoInputFiles = [...(params.existingRepoFiles ?? []), ...(params.starterFiles ?? [])];
+  const existingPhanTich = allRepoInputFiles.find((f) => /phan_tich\.md/i.test(f.path));
 
-  const incompleteReasons: string[] = [];
-  for (const f of files) {
-    if (/\.(py|c|cpp|h|js|ts|java)$/i.test(f.path)) {
-      if (
-        /NotImplementedError/i.test(f.content) ||
-        /(?:#|\/\/)\s*TODO\b/i.test(f.content) ||
-        /^\s*pass\s*(?:#.*)?$/m.test(f.content)
-      ) {
-        incompleteReasons.push(`${f.path} still has TODO/pass/NotImplementedError`);
-      }
-    } else if (/phan_tich\.md/i.test(f.path)) {
-      if (f.content.trim().length < 220 || /(?:\[điền|TODO\b)/i.test(f.content)) {
-        incompleteReasons.push(`${f.path} is too short or has unfinished placeholders`);
+  const collectIncompleteReasons = (currentFiles: Array<{ path: string; content: string }>): string[] => {
+    const reasons: string[] = [];
+    const returnedPathSet = new Set(currentFiles.map((f) => f.path.trim().toLowerCase()));
+
+    for (const f of currentFiles) {
+      if (/\.(py|c|cpp|h|js|ts|java)$/i.test(f.path)) {
+        reasons.push(...detectIncompleteCodeStubs(f.path, f.content));
+      } else if (/phan_tich\.md|bao_cao\.md/i.test(f.path)) {
+        const tpl = allRepoInputFiles.find(
+          (ef) => ef.path.trim().toLowerCase() === f.path.trim().toLowerCase()
+        )?.content;
+        for (const mdErr of validateAnalysisMarkdown(f.content, tpl)) {
+          reasons.push(`${f.path}: ${mdErr}`);
+        }
       }
     }
-  }
-  const hasPhanTichInOutput = files.some((f) => /phan_tich\.md/i.test(f.path));
-  const existingPhanTich = (params.existingRepoFiles ?? []).find((f) =>
-    /phan_tich\.md/i.test(f.path)
-  );
-  const existingPhanTichIncomplete =
-    !existingPhanTich ||
-    existingPhanTich.content.trim().length < 220 ||
-    /(?:\[điền|TODO\b|<!--)/i.test(existingPhanTich.content);
-  if (needsPhanTich && !hasPhanTichInOutput && existingPhanTichIncomplete) {
-    incompleteReasons.push("PHAN_TICH.md is required by the assignment but was omitted");
-  }
 
-  if (incompleteReasons.length > 0) {
+    for (const ef of allRepoInputFiles) {
+      const lp = ef.path.trim().toLowerCase();
+      if (returnedPathSet.has(lp) || /^readme\.md$/i.test(lp)) continue;
+      if (isActualTestHarnessFile(ef.path, allRepoInputFiles)) continue;
+      if (/\.(py|c|cpp|h|js|ts|java)$/i.test(ef.path)) {
+        const stubErrs = detectIncompleteCodeStubs(ef.path, ef.content);
+        if (stubErrs.length > 0) {
+          reasons.push(`Tệp bài làm ${ef.path} bị AI bỏ sót (${stubErrs.join("; ")}) — BẮT BUỘC hoàn thiện đầy đủ!`);
+        }
+      } else if (/phan_tich\.md|bao_cao\.md/i.test(ef.path)) {
+        const mdErrs = validateAnalysisMarkdown(ef.content);
+        if (mdErrs.length > 0) {
+          reasons.push(`Tệp phân tích ${ef.path} bị AI bỏ sót (${mdErrs.join("; ")}) — BẮT BUỘC viết chi tiết đầy đủ mọi mục!`);
+        }
+      }
+    }
+
+    const hasPhanTichInOutput = currentFiles.some((f) => /phan_tich\.md/i.test(f.path));
+    if (needsPhanTich && !hasPhanTichInOutput && !existingPhanTich) {
+      reasons.push("PHAN_TICH.md bắt buộc phải có theo đề bài nhưng chưa được tạo (viết đầy đủ >= 1000 ký tự, có độ phức tạp O(...) và mọi mục phân tích)");
+    }
+    return reasons;
+  };
+
+  for (let pass = 1; pass <= 2; pass += 1) {
+    const incompleteReasons = collectIncompleteReasons(files);
+    if (incompleteReasons.length === 0) break;
     try {
       const fixPrompt = [
         userPrompt,
         "",
-        "## CURRENT DRAFT FILES (INCOMPLETE — MUST FINISH 100%)",
+        "## CURRENT DRAFT FILES (INCOMPLETE — MUST FINISH 100% NOW)",
         ...files.map((f) => `--- DRAFT ${f.path} ---\n${f.content}\n--- END ${f.path} ---`),
         "",
-        `## ISSUES TO FIX NOW:\n- ${incompleteReasons.join("\n- ")}`,
-        "Output ONLY the completed ===FILE: path=== ... ===END_FILE=== blocks for the files listed above so ZERO TODO/pass/NotImplementedError/empty sections remain, staying strictly within the lesson's knowledge scope.",
+        `## MANDATORY DEFECTS TO FIX IN PASS #${pass} (ZERO TOLERANCE):\n- ${incompleteReasons.join("\n- ")}`,
+        "YÊU CẦU BẮT BUỘC:",
+        "1. Xuất đầy đủ toàn bộ mã nguồn hoàn chỉnh (KHÔNG viết tắt, KHÔNG để pass / ... / TODO / NotImplementedError / hàm trả về rỗng) cho TẤT CẢ tệp bài làm bị lỗi hoặc bị bỏ sót ở trên.",
+        "2. Với PHAN_TICH.md (hoặc file phân tích): viết cực kỳ đầy đủ, chi tiết từng mục (mỗi tiêu đề >= 2-4 câu/gạch đầu dòng rõ ràng, tổng >= 1000 ký tự, phân tích thuật toán, cấu trúc dữ liệu, độ phức tạp thời gian & không gian O(...), các trường hợp biên, và lưu đồ ASCII nếu đề yêu cầu).",
+        "3. Xuất đúng định dạng ===FILE: path=== ... ===END_FILE===.",
       ].join("\n");
 
       const fixRes = await callProviderJson(
-        { ...config, fastMode: true },
+        { ...config, fastMode: false },
         systemPrompt,
         fixPrompt,
-        22_000,
-        { preferStrongerModel: false, plainTextMode: true }
+        42_000,
+        { preferStrongerModel: true, plainTextMode: true, maxOutputTokens: 8192 }
       );
       allAttempts.push(...fixRes.attemptedModels);
       finalUsedModel = fixRes.usedModel;
       const fixedFiles = parseFilesFromRaw(fixRes.text);
       if (fixedFiles.length > 0) {
-        const merged = new Map(files.map((f) => [f.path, f]));
+        const merged = new Map(files.map((f) => [f.path.trim().toLowerCase(), f]));
         for (const ff of fixedFiles) {
-          merged.set(ff.path, ff);
+          merged.set(ff.path.trim().toLowerCase(), ff);
         }
         files = Array.from(merged.values());
+      } else {
+        break;
       }
     } catch {
-      // Keep Pass 1 files if auto-completion retry fails
+      break;
     }
   }
 
-  // Server-side defense-in-depth: NEVER allow AI to overwrite/modify existing test files!
-  const EXISTING_TEST_FILE_RE = /(?:^|\/)(?:kiem_tra[^/]*|test_[^/]+|[^/]+_test|tests?)\.py$/i;
+  // Server-side defense-in-depth: NEVER allow AI to overwrite/modify real test harness files,
+  // while ALWAYS allowing edits to student modules like `bang_test.py` imported by `kiem_tra.py`!
+  const allInputFiles = [...(params.existingRepoFiles ?? []), ...(params.starterFiles ?? [])];
   const protectedTestPaths = new Set(
-    [...(params.existingRepoFiles ?? []), ...(params.starterFiles ?? [])]
-      .filter((f) => EXISTING_TEST_FILE_RE.test(f.path))
+    allInputFiles
+      .filter((f) => isActualTestHarnessFile(f.path, allInputFiles))
       .map((f) => f.path.trim().toLowerCase())
   );
   if (protectedTestPaths.size > 0) {

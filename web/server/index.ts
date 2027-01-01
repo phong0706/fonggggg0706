@@ -45,6 +45,7 @@ import {
   extractReadingPlainText,
   getServerDefaultAiStatus,
   inlineEditCodeWithAi,
+  isActualTestHarnessFile,
   listAiModels,
   sanitizeHomeworkDescription,
   solveHomeworkWithAi,
@@ -4929,9 +4930,7 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
     const detectedTestFiles: string[] = [];
     const forcedTestFile = typeof testFile === "string" && testFile.trim() ? testFile.trim() : "";
 
-    const TEST_FILE_RE =
-      /(?:^|\/)(?:kiem_tra[^/]*|test_[^/]+|[^/]+_test|tests?)\.py$/i;
-
+    const allNormalizedFiles: Array<{ path: string; content: string }> = [];
     for (const raw of files.slice(0, 30)) {
       if (!raw || typeof raw !== "object") continue;
       const f = raw as { path?: unknown; content?: unknown };
@@ -4944,12 +4943,16 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
       const contentStr = String(f.content ?? "");
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, contentStr, "utf8");
+      allNormalizedFiles.push({ path: rel, content: contentStr });
       if (rel.toLowerCase().endsWith(".py")) {
         pyFiles.push(rel);
         fileContentMap.set(rel, contentStr);
-        if (TEST_FILE_RE.test(rel)) {
-          detectedTestFiles.push(rel);
-        }
+      }
+    }
+
+    for (const pyRel of pyFiles) {
+      if (isActualTestHarnessFile(pyRel, allNormalizedFiles)) {
+        detectedTestFiles.push(pyRel);
       }
     }
 

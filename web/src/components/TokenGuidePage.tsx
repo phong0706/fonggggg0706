@@ -7,6 +7,7 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Github,
   KeyRound,
@@ -36,6 +37,22 @@ interface TokenGuidePageProps {
 }
 
 const GUIDE_SLIDES: GuideSlide[] = [
+  {
+    id: "dual-ext",
+    category: "lms",
+    stepBadge: "Khuyên dùng · Extension 1-Click (Rikkei + PTIT)",
+    title: "Cài Extension Chrome 1 lần → Tự đăng nhập đồng thời cả 2 bên",
+    image: "/guides/dual-extension-guide.svg",
+    width: 1200,
+    height: 660,
+    caption: "Đọc trực tiếp cookie HttpOnly của Rikkei LMS & LMS PTIT — không cần F12, không cần nhập mật khẩu.",
+    bullets: [
+      "Mũi tên (1): Bấm nút trắng 'Tải Extension 1-Click (.zip)' ở ngay trên cùng rồi giải nén ra 1 thư mục (chứa manifest.json, popup.html, popup.js).",
+      "Mũi tên (2): Mở tab mới vào chrome://extensions/ → gạt công tắc Developer mode (Chế độ nhà phát triển) ở góc phải trên sang ON.",
+      "Mũi tên (3): Bấm nút Load unpacked (Tải tiện ích đã giải nén) ở góc trái trên → chọn đúng thư mục vừa giải nén ở Bước 1.",
+      "Mũi tên (4): Bấm biểu tượng Extension trên thanh Chrome → bấm nút '⚡ Đăng nhập cả 2 bên ngay' để tự vào thẳng cả Rikkei LMS & LMS PTIT trên https://lms-student-sigma.vercel.app!",
+    ],
+  },
   {
     id: "lms-bm",
     category: "lms",
@@ -256,6 +273,103 @@ export function TokenGuidePage({ onOpenSettings }: TokenGuidePageProps) {
             <ArrowRight size={13} />
           </button>
         </div>
+      </section>
+
+      {/* Featured 1-Click Dual-LMS Chrome Extension Download Card (flex-shrink: 0 so NEVER clipped!) */}
+      <section
+        className="guide-card spatial-card"
+        style={{
+          flexShrink: 0,
+          overflow: "visible",
+          border: "1px solid rgba(129, 140, 248, 0.36)",
+          background:
+            "radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.16), transparent 55%), linear-gradient(180deg, rgba(20, 23, 36, 0.96) 0%, rgba(12, 14, 22, 0.98) 100%)",
+          padding: "20px 22px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 14,
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 14,
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+              <span className="guide-step-badge">Khuyên dùng · Nhanh nhất (10 giây)</span>
+              <span className="badge badge-success" style={{ fontSize: 11 }}>
+                Rikkei LMS + LMS PTIT
+              </span>
+            </div>
+            <h2 style={{ margin: 0, fontSize: 17.5, fontWeight: 700, color: "#ffffff" }}>
+              Extension Chrome 1-Click: Tự đăng nhập đồng thời cả 2 bên
+            </h2>
+            <p style={{ margin: "4px 0 0", fontSize: 13, color: "#9ca3af", lineHeight: 1.5 }}>
+              Đọc trực tiếp cookie <code>HttpOnly</code> của <b>Rikkei LMS</b> &amp; <b>LMS PTIT</b> trên trình duyệt rồi đẩy thẳng vào <b>lms-student-sigma.vercel.app</b> qua URL Hash cục bộ — không cần F12, không cần mật khẩu.
+            </p>
+          </div>
+
+          <a
+            href="/downloads/tinh-hoa-rikkei-dual-extension.zip"
+            download="tinh-hoa-rikkei-dual-extension.zip"
+            className="btn btn-primary"
+            style={{ textDecoration: "none", whiteSpace: "nowrap", flexShrink: 0 }}
+          >
+            <Download size={15} />
+            Tải Extension 1-Click (.zip)
+          </a>
+        </div>
+
+        {/* Visual Diagram Preview with Numbered Arrows (click to zoom!) */}
+        <button
+          type="button"
+          className="guide-image-btn"
+          onClick={() => {
+            setCategory("all");
+            setLightboxIdx(0);
+          }}
+          title="Bấm để phóng to ảnh hướng dẫn cài Extension 1-Click"
+          style={{ marginTop: 2 }}
+        >
+          <img
+            src="/guides/dual-extension-guide.svg"
+            alt="Hướng dẫn cài Extension Chrome 1-Click với mũi tên (1) -> (2) -> (3) -> (4)"
+            width={1200}
+            height={660}
+            className="guide-image"
+          />
+          <span className="guide-zoom-hint">
+            <ZoomIn size={14} /> Bấm vào ảnh để phóng to xem rõ mũi tên (1) → (4)
+          </span>
+        </button>
+
+        <ol
+          style={{
+            margin: 0,
+            paddingLeft: 18,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gap: "8px 20px",
+            fontSize: 12.5,
+            color: "#cbd5e1",
+            lineHeight: 1.55,
+          }}
+        >
+          <li>
+            <b>(1) Tải &amp; Giải nén:</b> Bấm nút <b>Tải Extension 1-Click (.zip)</b> rồi chuột phải → <b>Extract All</b> ra 1 thư mục.
+          </li>
+          <li>
+            <b>(2) Bật Developer mode:</b> Vào <code>chrome://extensions/</code> → gạt <b>Developer mode</b> góc phải trên sang <b>ON</b>.
+          </li>
+          <li>
+            <b>(3) Nạp &amp; Đăng nhập 1-Click:</b> Bấm <b>Load unpacked</b> chọn thư mục vừa giải nén → mở Extension bấm <b>⚡ Đăng nhập cả 2 bên ngay</b>!
+          </li>
+        </ol>
       </section>
 
       {/* Security Notice */}

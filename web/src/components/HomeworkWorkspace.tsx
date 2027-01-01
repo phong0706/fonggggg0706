@@ -879,20 +879,79 @@ export function HomeworkWorkspace({
 
   const immutableTestFilesRef = useRef<Map<string, string>>(new Map());
 
-  const recordImmutableTestFiles = useCallback((hwId: string | null, list: GithubFileInput[]) => {
-    const scope = hwId || "__global__";
-    for (const f of list) {
-      if (f?.path && isPythonTestPath(f.path)) {
-        immutableTestFilesRef.current.set(`${scope}::${f.path.toLowerCase()}`, f.content);
+  const isPythonTestPath = useCallback(
+    (p: string, fileContext?: GithubFileInput[]) => {
+      const base = p.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+      if (!base) return false;
+      const STRICT_RE =
+        /^(?:kiem_?tra[^/]*|test_[^/]+|check_[^/]+|tests?)\.(?:py|js|ts|c|cpp|java)$/i;
+      const SPEC_RE = /\.(?:test|spec)\.(?:js|ts|jsx|tsx)$/i;
+      const SUFFIX_RE = /^([^/]+)_test\.(?:py|js|ts|c|cpp|java)$/i;
+      const isStrict = STRICT_RE.test(base) || SPEC_RE.test(base);
+      const isSuffix = SUFFIX_RE.test(base);
+      if (!isStrict && !isSuffix) return false;
+
+      const pool = fileContext ?? files;
+      const moduleName = base.replace(/\.[^.]+$/, "");
+      const selfFile = pool.find(
+        (f) => (f.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "") === base
+      );
+      const selfContent = selfFile?.content ?? "";
+      const hasRealAssertions =
+        /\b(?:unittest|pytest|assert\s+|def\s+test_|LỖI:|FAIL|PASS|expect\(|describe\(|it\()\b/.test(
+          selfContent
+        );
+
+      // Universal Rule 1: Any file with student TODO / NotImplementedError and NO real assertions is STUDENT CODE!
+      if (
+        !hasRealAssertions &&
+        /\b(?:TODO|NotImplementedError|viet\s+code|viết\s+code)\b/i.test(selfContent)
+      ) {
+        return false;
       }
-    }
-  }, []);
+
+      // Universal Rule 2: Any module imported by a test harness (e.g. kiem_tra.py imports bang_test / check_input) is STUDENT CODE!
+      const escapedMod = moduleName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const importRe = new RegExp(
+        `\\b(?:import\\s+${escapedMod}|from\\s+${escapedMod}\\s+import)\\b`,
+        "m"
+      );
+      for (const other of pool) {
+        const ob = other.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+        if (ob === base) continue;
+        if ((STRICT_RE.test(ob) || SPEC_RE.test(ob)) && importRe.test(other.content ?? "")) {
+          return false;
+        }
+      }
+
+      if (isStrict) return true;
+      if (selfContent.trim().length > 0) return hasRealAssertions;
+      const hasStrict = pool.some((f) => {
+        const ob = f.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+        return ob !== base && (STRICT_RE.test(ob) || SPEC_RE.test(ob));
+      });
+      return !hasStrict;
+    },
+    [files]
+  );
+
+  const recordImmutableTestFiles = useCallback(
+    (hwId: string | null, list: GithubFileInput[]) => {
+      const scope = hwId || "__global__";
+      for (const f of list) {
+        if (f?.path && isPythonTestPath(f.path, list)) {
+          immutableTestFilesRef.current.set(`${scope}::${f.path.toLowerCase()}`, f.content);
+        }
+      }
+    },
+    [isPythonTestPath]
+  );
 
   const enforceImmutableTestFiles = useCallback(
     (hwId: string | null, list: GithubFileInput[]): GithubFileInput[] => {
       const scope = hwId || "__global__";
       return list.map((f) => {
-        if (!f?.path || !isPythonTestPath(f.path)) return f;
+        if (!f?.path || !isPythonTestPath(f.path, list)) return f;
         const lockedOriginal = immutableTestFilesRef.current.get(
           `${scope}::${f.path.toLowerCase()}`
         );
@@ -902,7 +961,7 @@ export function HomeworkWorkspace({
         return f;
       });
     },
-    []
+    [isPythonTestPath]
   );
 
   const extractFailingTestSnippets = useCallback(
@@ -1016,23 +1075,12 @@ export function HomeworkWorkspace({
     }
   };
 
-  const isPythonTestPath = (p: string) => {
-    const base = p.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
-    return (
-      /^kiem_?tra[^/]*\.(?:py|js|ts|c|cpp)$/i.test(base) ||
-      /^test_[^/]+\.(?:py|js|ts|c|cpp|java)$/i.test(base) ||
-      /_test\.(?:py|js|ts|c|cpp|java)$/i.test(base) ||
-      /\.(?:test|spec)\.(?:js|ts|jsx|tsx)$/i.test(base) ||
-      /^check_[^/]+\.(?:py|js|ts|c|cpp)$/i.test(base) ||
-      /^tests?\.py$/i.test(base)
-    );
-  };
-
   const hasPythonTestFile = (list: GithubFileInput[]) =>
-    list.some((f) => isPythonTestPath(f.path));
+    list.some((f) => isPythonTestPath(f.path, list));
 
   const handleRunPythonTest = async (
-    filesOverride?: GithubFileInput[]
+    filesOverride?: GithubFileInput[],
+    opts?: { silentOnFail?: boolean }
   ): Promise<PyTestResultState | null> => {
     const rawTargetFiles = filesOverride ?? files;
     if (rawTargetFiles.length === 0) return null;
@@ -1063,12 +1111,14 @@ export function HomeworkWorkspace({
             ? `Test PASS ✓${countInfo} · ${resultObj.ranTestFile} (${resultObj.durationMs ?? 0}ms)`
             : `Kiểm tra cú pháp Python PASS ✓ (${resultObj.durationMs ?? 0}ms)`
         );
-      } else {
+      } else if (!opts?.silentOnFail) {
         onToast("error", "Test Python phát hiện lỗi — xem chi tiết từng mục hoặc bấm 'Gửi lỗi cho AI tự sửa'.");
       }
       return resultObj;
     } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
+      if (!opts?.silentOnFail) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      }
       return null;
     } finally {
       setTestingPy(false);
@@ -1278,9 +1328,10 @@ export function HomeworkWorkspace({
         const getBase = (p: string) =>
           p.replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
 
-        // 1. Always preserve ALL locked test files (🔒) from current editor first!
+        const allKnownContext = [...baseEditorFiles, ...existingRepoFiles, ...starterForAi];
+        // 1. Always preserve ALL real locked test harness files (🔒) from current editor first!
         for (const bf of baseEditorFiles) {
-          if (bf.path && isPythonTestPath(bf.path)) {
+          if (bf.path && isPythonTestPath(bf.path, allKnownContext)) {
             mergedMap.set(bf.path, bf);
             existingByBasename.set(getBase(bf.path), bf.path);
             protectedTestPaths.add(bf.path.toLowerCase());
@@ -1296,7 +1347,7 @@ export function HomeworkWorkspace({
           }
           mergedMap.set(ef.path, ef);
           existingByBasename.set(base, ef.path);
-          if (isPythonTestPath(ef.path)) {
+          if (isPythonTestPath(ef.path, allKnownContext)) {
             protectedTestPaths.add(ef.path.toLowerCase());
             protectedTestPaths.add(base);
           }
@@ -1307,7 +1358,7 @@ export function HomeworkWorkspace({
             if (!existingByBasename.has(base)) {
               mergedMap.set(sf.path, sf);
               existingByBasename.set(base, sf.path);
-              if (isPythonTestPath(sf.path)) {
+              if (isPythonTestPath(sf.path, allKnownContext)) {
                 protectedTestPaths.add(sf.path.toLowerCase());
                 protectedTestPaths.add(base);
               }
@@ -1325,7 +1376,7 @@ export function HomeworkWorkspace({
           if (
             !protectedTestPaths.has(targetPath.toLowerCase()) &&
             !protectedTestPaths.has(base) &&
-            !isPythonTestPath(targetPath)
+            !isPythonTestPath(targetPath, allKnownContext)
           ) {
             mergedMap.set(targetPath, { path: targetPath, content: af.content });
             updatedPaths.push(targetPath);
@@ -1369,11 +1420,12 @@ export function HomeworkWorkspace({
           `AI (${res.usedModel}, ${((res.durationMs ?? 0) / 1000).toFixed(1)}s) đã cập nhật ${updatedPaths.length} tệp${updatedPaths.length > 0 ? ` (${updatedPaths.join(", ")})` : ""} · tổng ${mergedList.length} tệp. ${res.summary ?? ""}`
         );
         if (hasPythonTestFile(mergedList)) {
-          onToast("success", `AI đã giải xong ${res.files.length} tệp! Đang chạy file test có sẵn...`);
-          const testOut = await handleRunPythonTest(mergedList);
           const currentRound = options?.retryRound ?? 0;
+          const willAutoRetry = currentRound < 2;
+          // Suppress noisy intermediate red/green toast spam while auto-fix rounds are running!
+          const testOut = await handleRunPythonTest(mergedList, { silentOnFail: willAutoRetry });
           if (
-            currentRound < 2 &&
+            willAutoRetry &&
             testOut &&
             !testOut.ok &&
             selectedHwIdRef.current === targetHwId
@@ -1392,13 +1444,13 @@ export function HomeworkWorkspace({
                 ? `ĐOẠN CODE THỰC TẾ TRONG FILE TEST ĐANG BỊ FAIL (HÃY ĐỌC TỪNG DÒNG ASSERT / INPUT / OUTPUT DƯỚI ĐÂY VÀ SỬA ĐÚNG CHÍNH XÁC):\n${failingSnippets}`
                 : "",
               `LOG CHẠY TEST MỚI NHẤT:\n${freshLog}`,
-              "YÊU CẦU: Đối chiếu TỪNG dòng assert/kịch bản phím ở trên với ĐỀ BÀI GỐC và sửa triệt để toàn bộ lỗi (thuật toán, giá trị trả về, định dạng in ra từng ký tự, hiệu năng O(log N)). TUYỆT ĐỐI KHÔNG sửa file test!",
+              "YÊU CẦU: Đối chiếu TỪNG dòng assert/kịch bản phím ở trên với ĐỀ BÀI GỐC và xuất ĐẦY ĐỦ toàn bộ các tệp bài làm cần sửa (kể cả bang_test.py, main.py, v.v.). TUYỆT ĐỐI KHÔNG sửa file test kiem_tra.py!",
             ]
               .filter(Boolean)
               .join("\n\n");
             onToast(
               "info",
-              `Test chưa đạt 100% — AI đang tự động sửa vòng ${nextRound}/2 theo đúng đề bài...`
+              `Vòng tự sửa ${nextRound}/2: còn ${failedListArr.length || testOut.totalFailedItems || 1} lỗi — AI đang sửa lại...`
             );
             setSolvingAi(false);
             void handleAiSolveHomework(retryPrompt, true, {
@@ -1409,7 +1461,7 @@ export function HomeworkWorkspace({
             return;
           }
         } else {
-          onToast("success", `AI đã giải xong ${res.files.length} tệp! Kiểm tra rồi bấm Push GitHub.`);
+          onToast("success", `AI đã giải xong ${updatedPaths.length || res.files.length} tệp! Kiểm tra rồi bấm Push GitHub.`);
         }
       } else {
         onToast("error", res.error || "AI không giải được bài tập này.");

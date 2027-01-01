@@ -397,6 +397,22 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
     }
   }, [config, handleVerifyAndLoad]);
 
+  // Live auto-connect when Dual-LMS 1-Click Extension pushes a fresh PTIT session into an already-open tab
+  useEffect(() => {
+    const onDualSynced = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ moodleSession?: string }>).detail;
+      const nextSession = detail?.moodleSession?.trim();
+      if (!nextSession) return;
+      setConfig((prev) => {
+        const nextCfg: Pttc1Config = { ...prev, moodleSession: nextSession };
+        void handleVerifyAndLoad(nextCfg, false);
+        return nextCfg;
+      });
+    };
+    window.addEventListener("pttc1-token-synced", onDualSynced);
+    return () => window.removeEventListener("pttc1-token-synced", onDualSynced);
+  }, [handleVerifyAndLoad]);
+
   const handleLoginWithCredentials = async () => {
     if (!loginUser.trim() || !loginPass) {
       onToast?.("error", "Vui lòng nhập đầy đủ tài khoản và mật khẩu PTTC1.");
@@ -1035,7 +1051,15 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     <ShieldCheck size={13} style={{ color: "#34d399", flexShrink: 0 }} />
                     <span>
-                      <strong>Cam kết bảo mật:</strong> Web <strong>không lưu TK/MK hay Token trên máy chủ</strong> (100% Stateless). Có thể dùng tab <strong>Dán MoodleSession</strong> hoặc <strong>Extension 1-Click</strong> nếu bạn không muốn nhập mật khẩu.
+                      <strong>Cam kết bảo mật:</strong> Web <strong>không lưu TK/MK hay Token trên máy chủ</strong> (100% Stateless). Có thể dùng tab <strong>Dán MoodleSession</strong> hoặc{" "}
+                      <a
+                        href="/downloads/tinh-hoa-rikkei-dual-extension.zip"
+                        download="tinh-hoa-rikkei-dual-extension.zip"
+                        style={{ color: "#6ee7b7", textDecoration: "underline", fontWeight: 700 }}
+                      >
+                        Tải Extension 1-Click (.zip)
+                      </a>{" "}
+                      nếu bạn không muốn nhập mật khẩu.
                     </span>
                   </span>
                   <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", color: "#e2e8f0", flexShrink: 0 }}>

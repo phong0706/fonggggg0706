@@ -3,23 +3,175 @@
 <head>
   <meta charset="utf-8" />
   <style>
-    body { width: 290px; margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: #0b111d; color: #f1f5f9; }
-    h3 { margin: 0 0 6px; font-size: 14px; color: #38bdf8; }
-    p { margin: 0 0 10px; font-size: 12px; color: #94a3b8; line-height: 1.4; }
-    input { width: 100%; box-sizing: border-box; padding: 6px 8px; margin-bottom: 8px; border-radius: 6px; border: 1px solid #23304a; background: #101624; color: #e2e8f0; font-size: 12px; }
-    button { width: 100%; padding: 8px; margin-bottom: 6px; border: 0; border-radius: 8px; font-weight: 700; font-size: 12.5px; cursor: pointer; }
-    .btn-primary { background: linear-gradient(135deg, #0284c7, #f97316); color: #fff; }
-    .btn-sec { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
-    #status { font-size: 11.5px; margin-top: 6px; color: #34d399; min-height: 16px; }
+    * { box-sizing: border-box; }
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 16px;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: #08090d;
+      color: #f1f5f9;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .brand h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .ver {
+      font-size: 10.5px;
+      font-family: ui-monospace, monospace;
+      padding: 2px 7px;
+      border-radius: 99px;
+      background: rgba(129, 140, 248, 0.16);
+      border: 1px solid rgba(129, 140, 248, 0.35);
+      color: #c7d2fe;
+    }
+    .status-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(20, 23, 34, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      font-size: 12px;
+    }
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 99px;
+      background: #64748b;
+    }
+    .dot.ok { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.75); }
+    .dot.warn { background: #fbbf24; }
+    .pill {
+      font-size: 11px;
+      font-family: ui-monospace, monospace;
+      color: #94a3b8;
+    }
+    .pill.ok { color: #6ee7b7; }
+    .pill.warn { color: #fcd34d; }
+    label {
+      display: block;
+      font-size: 11px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    input {
+      width: 100%;
+      padding: 7px 9px;
+      margin-bottom: 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: #10131e;
+      color: #f8fafc;
+      font-size: 12px;
+      outline: none;
+    }
+    input:focus { border-color: rgba(129, 140, 248, 0.65); }
+    button {
+      width: 100%;
+      padding: 9px 12px;
+      border: 0;
+      border-radius: 9px;
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: transform 120ms ease, opacity 120ms ease;
+    }
+    button:hover:not(:disabled) { transform: translateY(-1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: #ffffff;
+      color: #090a0f;
+      margin-bottom: 8px;
+      box-shadow: 0 6px 20px -6px rgba(255, 255, 255, 0.35);
+    }
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .btn-sec {
+      padding: 7px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.05);
+      color: #cbd5e1;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    #status {
+      font-size: 11.5px;
+      margin-top: 9px;
+      color: #6ee7b7;
+      min-height: 16px;
+      line-height: 1.4;
+    }
+    .note {
+      margin-top: 8px;
+      font-size: 10.5px;
+      color: #64748b;
+      line-height: 1.4;
+    }
   </style>
 </head>
 <body>
-  <h3>⚡ PTTC1 Token 1-Click</h3>
-  <p>Đọc trực tiếp cookie <code>MoodleSession</code> từ trình duyệt đang đăng nhập <code>lms.pttc1.edu.vn</code> (không cần mật khẩu).</p>
-  <input id="webUrl" type="text" placeholder="URL web của bạn (VD: https://xxx.vercel.app)" />
-  <button id="btnOpen" class="btn-primary">Mở Web &amp; Tự Kết Nối</button>
-  <button id="btnCopy" class="btn-sec">Chỉ Copy MoodleSession</button>
+  <div class="brand">
+    <h3>TINH HOA RIKKEI</h3>
+    <span class="ver">Dual 1-Click</span>
+  </div>
+
+  <div class="status-list">
+    <div class="status-row">
+      <div class="status-left">
+        <span id="dotRikkei" class="dot"></span>
+        <span>Rikkei LMS</span>
+      </div>
+      <span id="pillRikkei" class="pill">Đang kiểm tra...</span>
+    </div>
+    <div class="status-row">
+      <div class="status-left">
+        <span id="dotPtit" class="dot"></span>
+        <span>LMS PTIT</span>
+      </div>
+      <span id="pillPtit" class="pill">Đang kiểm tra...</span>
+    </div>
+  </div>
+
+  <label for="webUrl">URL Web TINH HOA RIKKEI</label>
+  <input id="webUrl" type="text" value="https://lms-student-sigma.vercel.app" placeholder="https://lms-student-sigma.vercel.app" />
+
+  <button id="btnDualSync" class="btn-primary">⚡ Đăng nhập cả 2 bên ngay</button>
+
+  <div class="btn-row">
+    <button id="btnRescan" class="btn-sec">↻ Quét lại</button>
+    <button id="btnCopyPtit" class="btn-sec">Copy PTIT</button>
+  </div>
+
   <div id="status"></div>
+  <div class="note">
+    100% cục bộ qua URL Hash (#dual_sync) — không gửi token về máy chủ ngoài.
+  </div>
   <script src="popup.js"></script>
 </body>
 </html>
