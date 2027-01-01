@@ -217,6 +217,13 @@ export function LanguageDriveStudio({
     [attachments]
   );
 
+  // Listen for same-tab OAuth callback sync
+  useEffect(() => {
+    const onSynced = () => setDriveCfg(loadStoredGoogleDriveConfig());
+    window.addEventListener("gdrive-token-synced", onSynced);
+    return () => window.removeEventListener("gdrive-token-synced", onSynced);
+  }, []);
+
   // Reset per-homework local state cleanly when switching homework item
   useEffect(() => {
     setAiScript("");

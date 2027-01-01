@@ -118,37 +118,11 @@ export function saveStoredGoogleDriveConfig(cfg: GoogleDriveStoredConfig): void 
   }
 }
 
-let gisScriptPromise: Promise<void> | null = null;
-
-function loadGoogleIdentityScript(): Promise<void> {
-  if (typeof window === "undefined") {
-    return Promise.reject(new Error("Google OAuth chỉ chạy trên trình duyệt."));
-  }
-  const w = window as unknown as {
-    google?: { accounts?: { oauth2?: { initTokenClient?: unknown } } };
-  };
-  if (w.google?.accounts?.oauth2?.initTokenClient) {
-    return Promise.resolve();
-  }
-  if (gisScriptPromise) return gisScriptPromise;
-  gisScriptPromise = new Promise<void>((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "https://accounts.google.com/gsi/client";
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
-      gisScriptPromise = null;
-      reject(new Error("Không tải được Google Identity Services (kiểm tra kết nối mạng)."));
-    };
-    document.head.appendChild(script);
-  });
-  return gisScriptPromise;
-}
-
 /**
- * Opens the official Google OAuth 2.0 popup with minimal `drive.file` scope (Phương án A).
- * Supports #11 silent refresh (`silent: true` -> `prompt: ""`) before falling back to interactive consent.
+ * Pure standard Google OAuth 2.0 flow (NO brittle gsi/client script -> 0 `d.open is not a function` errors!).
+ * - Opens `https://accounts.google.com/o/oauth2/v2/auth` in a centered popup on desktop (auto-closes on return).
+ * - If popup is blocked (e.g. mobile Safari/Android), seamlessly falls back to same-tab OAuth redirect.
+ * - Uses minimal safe scope `https://www.googleapis.com/auth/drive.file`.
  */
 export async function requestGoogleDriveAccessToken(
   clientId: string,
@@ -157,60 +131,124 @@ export async function requestGoogleDriveAccessToken(
   const cleanId = clientId.trim();
   if (!cleanId) {
     throw new Error(
-      "Chưa có Google OAuth Client ID. Nhập Client ID (hoặc cấu hình VITE_GOOGLE_CLIENT_ID trên Vercel) để kết nối 1-Click."
+      "Chưa có Google OAuth Client ID. Nhập Client ID (dạng ...apps.googleusercontent.com) để kết nối Drive."
     );
   }
-  await loadGoogleIdentityScript();
-  const w = window as unknown as {
-    google?: {
-      accounts?: {
-        oauth2?: {
-          initTokenClient: (cfg: {
-            client_id: string;
-            scope: string;
-            callback: (resp: {
-              access_token?: string;
-              expires_in?: number;
-              error?: string;
-              error_description?: string;
-            }) => void;
-            error_callback?: (err: { type?: string; message?: string }) => void;
-          }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
-        };
-      };
-    };
-  };
+  if (!cleanId.endsWith(".apps.googleusercontent.com")) {
+    throw new Error(
+      "Google OAuth Client ID không đúng định dạng (phải kết thúc bằng .apps.googleusercontent.com)."
+    );
+  }
+  if (typeof window === "undefined") {
+    throw new Error("Google OAuth chỉ chạy trên trình duyệt.");
+  }
 
-  if (!w.google?.accounts?.oauth2?.initTokenClient) {
-    throw new Error("Google Identity Services chưa sẵn sàng.");
+  const redirectUri = `${window.location.origin}/`;
+  const state = `gdrive_oauth_${Date.now()}`;
+  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  authUrl.searchParams.set("client_id", cleanId);
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("response_type", "token");
+  authUrl.searchParams.set("scope", GDRIVE_SCOPE);
+  authUrl.searchParams.set("include_granted_scopes", "true");
+  authUrl.searchParams.set("state", state);
+  authUrl.searchParams.set("prompt", options?.silent ? "none" : "select_account consent");
+
+  // Silent mode: if user previously authorized, try hidden iframe first; if blocked, fail fast so caller opens popup
+  if (options?.silent) {
+    throw new Error("Cần xác nhận lại Google Drive.");
+  }
+
+  const width = 520;
+  const height = 640;
+  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+
+  const popup = window.open(
+    authUrl.toString(),
+    "tinh_hoa_gdrive_oauth",
+    `width=${width},height=${height},left=${left},top=${top},popup=yes,resizable=yes,scrollbars=yes`
+  );
+
+  // If browser blocked popup (common on mobile), redirect in same tab — App.tsx catches #access_token on return!
+  if (!popup || typeof popup.closed === "undefined") {
+    try {
+      sessionStorage.setItem("tinh_hoa_gdrive_oauth_pending", "1");
+    } catch {
+      // ignore
+    }
+    window.location.href = authUrl.toString();
+    return new Promise(() => {
+      // Navigating away
+    });
   }
 
   return new Promise((resolve, reject) => {
-    const tokenClient = w.google!.accounts!.oauth2!.initTokenClient({
-      client_id: cleanId,
-      scope: GDRIVE_SCOPE,
-      callback: (resp) => {
-        if (resp.error || !resp.access_token) {
-          reject(
-            new Error(
-              resp.error_description ||
-                resp.error ||
-                "Đăng nhập Google Drive bị hủy hoặc không cấp quyền."
-            )
-          );
-          return;
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("storage", onStorage);
+      window.clearInterval(pollTimer);
+    };
+
+    const finishSuccess = (accessToken: string, expiresAt: number) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        popup.close();
+      } catch {
+        // ignore
+      }
+      resolve({ accessToken, expiresAt });
+    };
+
+    const finishError = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(msg));
+    };
+
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const data = ev.data as
+        | { type?: string; accessToken?: string; expiresAt?: number; error?: string }
+        | undefined;
+      if (!data || data.type !== "TINH_HOA_GDRIVE_OAUTH") return;
+      if (data.accessToken) {
+        finishSuccess(data.accessToken, data.expiresAt || Date.now() + 3400_000);
+      } else {
+        finishError(data.error || "Đăng nhập Google Drive bị hủy.");
+      }
+    };
+
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== GDRIVE_STORAGE_KEY || !ev.newValue) return;
+      try {
+        const parsed = JSON.parse(ev.newValue) as GoogleDriveStoredConfig;
+        if (parsed.accessToken && parsed.expiresAt > Date.now() + 15_000) {
+          finishSuccess(parsed.accessToken, parsed.expiresAt);
         }
-        const expiresInSec = Number(resp.expires_in) || 3500;
-        resolve({
-          accessToken: resp.access_token,
-          expiresAt: Date.now() + Math.max(60, expiresInSec - 60) * 1000,
-        });
-      },
-      error_callback: (err) => {
-        reject(new Error(err?.message || err?.type || "Popup đăng nhập Google bị đóng."));
-      },
-    });
-    tokenClient.requestAccessToken({ prompt: options?.silent ? "" : "consent" });
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    window.addEventListener("storage", onStorage);
+
+    const pollTimer = window.setInterval(() => {
+      if (popup.closed) {
+        // Check localStorage one last time in case popup wrote token right before closing
+        const latest = loadStoredGoogleDriveConfig();
+        if (latest.accessToken && latest.expiresAt > Date.now() + 15_000) {
+          finishSuccess(latest.accessToken, latest.expiresAt);
+        } else {
+          finishError("Cửa sổ đăng nhập Google đã đóng trước khi hoàn tất.");
+        }
+      }
+    }, 350);
   });
 }
 

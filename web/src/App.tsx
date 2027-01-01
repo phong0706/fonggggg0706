@@ -726,6 +726,63 @@ export default function App() {
     [config, handleVerifyWithConfig]
   );
 
+  // Handle Google Drive OAuth 2.0 callback (#access_token=...&state=gdrive_oauth_...)
+  useEffect(() => {
+    const hash = window.location.hash || "";
+    if (!hash.includes("state=gdrive_oauth_")) return;
+    const params = new URLSearchParams(hash.replace(/^#/, ""));
+    const accessToken = (params.get("access_token") || "").trim();
+    const error = (params.get("error") || "").trim();
+    const expiresInSec = Number(params.get("expires_in")) || 3500;
+    const expiresAt = Date.now() + Math.max(60, expiresInSec - 60) * 1000;
+
+    // Immediately clean token from address bar
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+
+    if (accessToken) {
+      try {
+        const raw = localStorage.getItem("tinh_hoa_gdrive_config_v1");
+        const prev = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        localStorage.setItem(
+          "tinh_hoa_gdrive_config_v1",
+          JSON.stringify({ ...prev, accessToken, expiresAt })
+        );
+      } catch {
+        // ignore
+      }
+      if (window.opener && window.opener !== window) {
+        try {
+          window.opener.postMessage(
+            { type: "TINH_HOA_GDRIVE_OAUTH", accessToken, expiresAt },
+            window.location.origin
+          );
+          window.close();
+          return;
+        } catch {
+          // ignore
+        }
+      }
+      window.dispatchEvent(new CustomEvent("gdrive-token-synced"));
+      showToast("success", "✓ Đã kết nối Google Drive thành công!");
+      setActiveTab("homework");
+    } else if (error) {
+      if (window.opener && window.opener !== window) {
+        try {
+          window.opener.postMessage(
+            { type: "TINH_HOA_GDRIVE_OAUTH", error },
+            window.location.origin
+          );
+          window.close();
+          return;
+        } catch {
+          // ignore
+        }
+      }
+      showToast("error", `Kết nối Google Drive bị hủy: ${error}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Auto-import LMS tokens from #import-lms=<base64> OR Dual-LMS #dual_sync=<base64url> (100% client-only)
   useEffect(() => {
     const processAuthHash = () => {
