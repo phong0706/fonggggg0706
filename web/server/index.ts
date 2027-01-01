@@ -5836,18 +5836,40 @@ app.get("/api/lang/mobile-session/:token/file/:fileId", (req: Request, res: Resp
     return;
   }
   const item = sess.files[idx];
-  if (req.query.consume === "1") {
-    sess.files.splice(idx, 1);
-  }
+  // Files stay available until the 10-min session expires (no destructive consume → zero lost files on flaky networks)
   res.setHeader("Content-Type", item.mimeType || "application/octet-stream");
   res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(item.name)}`);
   res.send(item.buffer);
 });
 
+function inferMimeFromName(name: string, fallback: string): string {
+  if (fallback && fallback !== "application/octet-stream") return fallback;
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  const map: Record<string, string> = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    heic: "image/heic",
+    gif: "image/gif",
+    pdf: "application/pdf",
+    mp3: "audio/mpeg",
+    m4a: "audio/mp4",
+    wav: "audio/wav",
+    ogg: "audio/ogg",
+    webm: "audio/webm",
+    aac: "audio/aac",
+    txt: "text/plain",
+  };
+  return map[ext] || fallback || "application/octet-stream";
+}
+
 // Ultra-fast RAW binary upload endpoint (zero Base64 bloat!)
+// File name/type are read from the QUERY STRING first (survives Vercel proxy header allowlist), then headers.
 app.post(
   "/api/lang/mobile-session/:token/upload-raw",
-  express.raw({ type: "*/*", limit: "26mb" }),
+  express.raw({ type: () => true, limit: "26mb" }),
   (req: Request, res: Response) => {
     pruneMobileUploadSessions();
     const token = String(req.params.token || "").trim();
@@ -5865,26 +5887,25 @@ app.post(
       res.status(413).json({ ok: false, error: "File vượt quá giới hạn 25MB." });
       return;
     }
-    if (sess.files.length >= 16) {
-      res.status(400).json({ ok: false, error: "Tối đa 16 file mỗi phiên QR." });
+    if (sess.files.length >= 24) {
+      res.status(400).json({ ok: false, error: "Tối đa 24 file mỗi phiên QR." });
       return;
     }
-    const rawNameHeader = String(
-      req.query.name || req.headers["x-file-name"] || "mobile_upload.jpg"
-    );
-    let decodedName = rawNameHeader;
+    const rawNameInput = String(req.query.name || req.headers["x-file-name"] || "mobile_upload.jpg");
+    let decodedName = rawNameInput;
     try {
-      decodedName = decodeURIComponent(rawNameHeader);
+      decodedName = decodeURIComponent(rawNameInput);
     } catch {
       // keep raw
     }
-    const name = decodedName.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120);
-    const mimeType = String(
-      req.query.type || req.headers["x-file-type"] || req.headers["content-type"] || "application/octet-stream"
+    const name = decodedName.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120) || "mobile_upload.jpg";
+    const declaredType = String(
+      req.query.type || req.headers["x-file-type"] || req.headers["content-type"] || ""
     )
       .split(";")[0]
       .trim()
       .slice(0, 80);
+    const mimeType = inferMimeFromName(name, declaredType);
 
     const item: MobileRelayFile = {
       id: crypto.randomUUID(),
@@ -5896,7 +5917,7 @@ app.post(
     };
     sess.files.push(item);
     broadcastMobileFileEvent(sess, item);
-    res.json({ ok: true, id: item.id, name: item.name, size: item.size });
+    res.json({ ok: true, id: item.id, name: item.name, size: item.size, mimeType });
   }
 );
 
@@ -6008,19 +6029,16 @@ async function sendFiles(list) {
     await Promise.all(arr.map(async (f) => {
       const ready = await compressImageOnPhone(f);
       totalKb += Math.round(ready.blob.size / 1024);
-      const r = await fetch(
-        "/api/lang/mobile-session/" + token + "/upload-raw?name=" + encodeURIComponent(ready.name) + "&type=" + encodeURIComponent(ready.type),
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/octet-stream",
-            "X-File-Name": encodeURIComponent(ready.name),
-            "X-File-Type": ready.type
-          },
-          body: ready.blob
-        }
-      );
-      const j = await r.json();
+      const r = await fetch("/api/lang/mobile-session/" + token + "/upload-raw?name=" + encodeURIComponent(ready.name) + "&type=" + encodeURIComponent(ready.type), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": encodeURIComponent(ready.name),
+          "X-File-Type": ready.type
+        },
+        body: ready.blob
+      });
+      const j = await r.json().catch(() => ({ ok: false, error: "Máy chủ trả về dữ liệu không hợp lệ (HTTP " + r.status + ")" }));
       if (!r.ok || !j.ok) throw new Error(j.error || "Upload lỗi");
     }));
     const sec = ((performance.now() - t0) / 1000).toFixed(2);

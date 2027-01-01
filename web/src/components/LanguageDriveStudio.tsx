@@ -169,10 +169,9 @@ export function LanguageDriveStudio({
   // #10: QR Phone Upload Relay
   const [qrSession, setQrSession] = useState<{ token: string; url: string } | null>(null);
   const [creatingQr, setCreatingQr] = useState(false);
-  const [qrReceivedCount, setQrReceivedCount] = useState(0);
-  const downloadedMobileIdsRef = useRef<Set<string>>(new Set());
-  const onToastRef = useRef(onToast);
-  onToastRef.current = onToast;
+  const [phoneReceivedCount, setPhoneReceivedCount] = useState(0);
+  const [qrExpired, setQrExpired] = useState(false);
+  const phoneSeenRef = useRef<Record<string, Set<string>>>({});
 
   // #11, #12, #13, #15: Google Drive Repo + Silent Refresh + Folder Manager + Public Verify + Filename Template
   const [driveCfg, setDriveCfg] = useState<GoogleDriveStoredConfig>(() =>
@@ -242,15 +241,21 @@ export function LanguageDriveStudio({
     setPublicVerified(false);
     setDriveFiles([]);
     setQrSession(null);
-    setQrReceivedCount(0);
-    downloadedMobileIdsRef.current.clear();
+    setPhoneReceivedCount(0);
+    setQrExpired(false);
     setAttachments((prev) => {
       for (const a of prev) {
         if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
       }
       return [];
     });
-  }, [homework.id, initialSubmittedUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homework.id]);
+
+  // Keep the Drive link box synced with the latest LMS-submitted URL WITHOUT wiping staged/received files
+  useEffect(() => {
+    if (initialSubmittedUrl) setDriveUrlInput((cur) => cur || initialSubmittedUrl);
+  }, [initialSubmittedUrl]);
 
   // #1: Teleprompter auto-scroll while recording (and not paused)
   useEffect(() => {
@@ -266,91 +271,68 @@ export function LanguageDriveStudio({
     return () => window.clearInterval(id);
   }, [teleprompterOn, isRecording, isPaused, teleprompterSpeed]);
 
-  const pullMobileFileByMeta = useCallback(
-    async (
-      token: string,
-      meta: { id: string; name: string; mimeType: string; size: number }
-    ) => {
-      if (downloadedMobileIdsRef.current.has(meta.id)) return;
-      downloadedMobileIdsRef.current.add(meta.id);
+  // #10: Instant SSE Push Stream + Fast Poll Safety-Net + Zero-Base64 Binary Download
+  useEffect(() => {
+    if (!qrSession) return;
+    const token = qrSession.token;
+    let disposed = false;
+    if (!phoneSeenRef.current[token]) phoneSeenRef.current[token] = new Set<string>();
+    const seenIds = phoneSeenRef.current[token];
+    const inflight = new Set<string>();
+
+    const guessMime = (name: string, declared: string, blobType: string): string => {
+      const pick = [declared, blobType].find((t) => t && t !== "application/octet-stream");
+      if (pick) return pick;
+      const ext = (name.split(".").pop() || "").toLowerCase();
+      const map: Record<string, string> = {
+        jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", heic: "image/heic",
+        pdf: "application/pdf", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg",
+        webm: "audio/webm", aac: "audio/aac",
+      };
+      return map[ext] || "application/octet-stream";
+    };
+
+    const pullBinaryFile = async (meta: { id: string; name: string; mimeType: string; size: number }) => {
+      if (disposed || seenIds.has(meta.id) || inflight.has(meta.id)) return;
+      inflight.add(meta.id);
       try {
-        // Do NOT pass consume=1 so a re-render or retry can NEVER lose a file on the server!
         const res = await fetch(
           resolveApiUrl(
             `/api/lang/mobile-session/${encodeURIComponent(token)}/file/${encodeURIComponent(meta.id)}`
-          ),
-          { cache: "no-store" }
+          )
         );
-        if (!res.ok) {
-          downloadedMobileIdsRef.current.delete(meta.id);
-          return;
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
-        if (blob.size === 0) {
-          downloadedMobileIdsRef.current.delete(meta.id);
-          return;
-        }
-        const mime =
-          meta.mimeType && meta.mimeType !== "application/octet-stream"
-            ? meta.mimeType
-            : blob.type || "application/octet-stream";
+        if (blob.size === 0) throw new Error("empty");
+        const mime = guessMime(meta.name, meta.mimeType, blob.type);
+        const typedBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
+        // Mark as seen ONLY after a fully successful download → failed downloads are retried automatically
+        seenIds.add(meta.id);
         const item: StagedAttachment = {
           id: `ph-${meta.id}`,
           name: meta.name,
           mimeType: mime,
-          size: blob.size,
-          blob,
+          size: typedBlob.size,
+          blob: typedBlob,
           previewUrl:
             mime.startsWith("audio/") || mime.startsWith("image/")
-              ? URL.createObjectURL(blob)
+              ? URL.createObjectURL(typedBlob)
               : undefined,
           source: "phone",
         };
         setAttachments((prev) =>
-          prev.some((x) => x.id === item.id) ? prev : [...prev, item]
+          prev.some((p) => p.id === item.id) ? prev : [...prev, item]
         );
-        setQrReceivedCount((c) => c + 1);
-        onToastRef.current(
-          "success",
-          `⚡ Đã nhận ${meta.name} (${formatBytes(blob.size)}) từ Điện thoại!`
-        );
+        setPhoneReceivedCount((n) => n + 1);
+        onToast("success", `⚡ Đã nhận ${meta.name} (${formatBytes(typedBlob.size)}) từ Điện thoại!`);
       } catch {
-        downloadedMobileIdsRef.current.delete(meta.id);
+        // will be retried on next poll tick
+      } finally {
+        inflight.delete(meta.id);
       }
-    },
-    []
-  );
+    };
 
-  const checkQrFilesNow = useCallback(
-    async (token: string) => {
-      try {
-        const res = await fetch(
-          resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(token)}/files?_t=${Date.now()}`),
-          { cache: "no-store" }
-        );
-        if (!res.ok) return;
-        const rawText = await res.text();
-        if (!rawText || rawText.trim().startsWith("<")) return;
-        const data = JSON.parse(rawText) as {
-          ok?: boolean;
-          files?: Array<{ id: string; name: string; mimeType: string; size: number }>;
-        };
-        if (data.ok && data.files && data.files.length > 0) {
-          await Promise.all(data.files.map((m) => pullMobileFileByMeta(token, m)));
-        }
-      } catch {
-        // ignore transient poll errors
-      }
-    },
-    [pullMobileFileByMeta]
-  );
-
-  // #10: Stable SSE Push Stream + Fast 1.2s Fallback Poll (NEVER torn down by parent re-renders!)
-  useEffect(() => {
-    if (!qrSession) return;
-    const token = qrSession.token;
-
-    // 1. Primary: Instant SSE push (0ms latency)
+    // 1. Primary: Instant SSE push
     let es: EventSource | null = null;
     try {
       es = new EventSource(
@@ -364,24 +346,55 @@ export function LanguageDriveStudio({
             mimeType: string;
             size: number;
           };
-          void pullMobileFileByMeta(token, meta);
+          void pullBinaryFile(meta);
         } catch {
           // ignore malformed SSE chunk
         }
       });
+      // If proxy/browser cannot hold SSE, close it quietly — the 1.2s poll below keeps syncing!
+      es.onerror = () => {
+        es?.close();
+        es = null;
+      };
     } catch {
       es = null;
     }
 
-    // 2. Immediate check + fast 1.2s fallback poll (bulletproof on Vercel proxies!)
-    void checkQrFilesNow(token);
-    const timer = window.setInterval(() => void checkQrFilesNow(token), 1200);
+    // 2. Fast safety-net poll (every 1.2s) — works through ANY proxy/CDN/serverless layer
+    const fallbackPoll = async () => {
+      if (disposed) return;
+      try {
+        const res = await fetch(
+          resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(token)}/files`),
+          { cache: "no-store" }
+        );
+        if (res.status === 404) {
+          setQrExpired(true);
+          return;
+        }
+        if (!res.ok) return;
+        const rawText = await res.text();
+        if (!rawText || rawText.trim().startsWith("<")) return;
+        const data = JSON.parse(rawText) as {
+          ok?: boolean;
+          files?: Array<{ id: string; name: string; mimeType: string; size: number }>;
+        };
+        if (data.ok && data.files && data.files.length > 0) {
+          await Promise.all(data.files.map((m) => pullBinaryFile(m)));
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    void fallbackPoll();
+    const timer = window.setInterval(() => void fallbackPoll(), 1200);
 
     return () => {
+      disposed = true;
       window.clearInterval(timer);
       if (es) es.close();
     };
-  }, [qrSession, checkQrFilesNow, pullMobileFileByMeta]);
+  }, [qrSession, onToast]);
 
   // Cleanup recorder, waveform & speech recognizer on unmount
   useEffect(() => {
@@ -827,6 +840,8 @@ export function LanguageDriveStudio({
       return;
     }
     setCreatingQr(true);
+    setPhoneReceivedCount(0);
+    setQrExpired(false);
     try {
       const endpoint = resolveApiUrl("/api/lang/mobile-session");
       const res = await fetch(endpoint, {
@@ -1269,20 +1284,33 @@ export function LanguageDriveStudio({
                 <Smartphone size={14} /> Quét QR bằng Điện Thoại (hiệu lực 10 phút)
               </div>
               <p style={{ margin: "4px 0 8px", fontSize: 11.5, color: "#94a3b8", lineHeight: 1.45 }}>
-                Mở camera điện thoại quét mã bên trái để chụp ảnh vở viết tay hoặc chọn file ghi âm — file sẽ tự động bay vào danh sách bên dưới sau 1–2 giây!
+                Quét mã bên trái → chụp ảnh vở / chọn file ghi âm → file tự bay vào danh sách bên dưới (kiểm tra mỗi 1.2 giây).
               </p>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <a href={qrSession.url} target="_blank" rel="noreferrer" className="lang-drive-link">
-                  Mở trang gửi file <ExternalLink size={11} />
-                </a>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={() => void checkQrFilesNow(qrSession.token)}
-                >
-                  <RefreshCw size={10} /> Kiểm tra ngay {qrReceivedCount > 0 ? `(đã nhận ${qrReceivedCount})` : ""}
-                </button>
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  marginBottom: 6,
+                  color: qrExpired ? "#f87171" : phoneReceivedCount > 0 ? "#6ee7b7" : "#a5b4fc",
+                }}
+              >
+                {qrExpired ? (
+                  <>⚠ Phiên QR đã hết hạn — bấm “Chụp/Thu từ ĐT” để tạo mã mới</>
+                ) : phoneReceivedCount > 0 ? (
+                  <>✓ Đã nhận {phoneReceivedCount} tệp từ điện thoại</>
+                ) : (
+                  <>
+                    <Loader2 size={12} className="spin" /> Đang chờ file từ điện thoại...
+                  </>
+                )}
               </div>
+              <br />
+              <a href={qrSession.url} target="_blank" rel="noreferrer" className="lang-drive-link">
+                Mở trang gửi file <ExternalLink size={11} />
+              </a>
             </div>
           </div>
         )}

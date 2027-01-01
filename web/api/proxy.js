@@ -2293,13 +2293,13 @@ export default async function handler(req, res) {
     "x-lms-refresh-token",
     "x-lms-base-url",
     "x-lms-delay-ms",
-    "x-file-name",
-    "x-file-type",
     "x-github-token",
     "x-pttc1-moodle-session",
     "x-pttc1-moodle-id",
     "x-pttc1-base-url",
     "x-pttc1-delay-ms",
+    "x-file-name",
+    "x-file-type",
   ]);
   const forwardHeaders = {};
   for (const [key, value] of Object.entries(req.headers || {})) {
