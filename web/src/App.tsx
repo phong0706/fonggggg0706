@@ -2248,7 +2248,7 @@ export default function App() {
           activeTab === "classquiz" ||
           activeTab === "homework";
         const isRikkeiAuthed = Boolean(profile && config.accessToken.trim());
-        const showSidebar = (activeTab === "home" || isRikkeiGatedTab) && isRikkeiAuthed;
+        const showSidebar = isRikkeiGatedTab && isRikkeiAuthed;
 
         return (
           <div className={`clean-body ${!showSidebar ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
