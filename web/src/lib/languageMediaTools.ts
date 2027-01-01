@@ -67,52 +67,141 @@ export function formatScriptForReading(script: string, hideHints: boolean): stri
     .trim();
 }
 
+export interface SpeechPhraseMatch {
+  phrase: string;
+  matched: boolean;
+}
+
+export interface SpeechMatchResult {
+  scorePct: number;
+  matchedCount: number;
+  totalCount: number;
+  phrases: SpeechPhraseMatch[];
+}
+
+function katakanaToHiragana(str: string): string {
+  return str.replace(/[\u30A1-\u30F6]/g, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0x60)
+  );
+}
+
 /**
- * #8: Compare spoken transcript (Web Speech API) against target script -> 0..100% match score
+ * Extracts ONLY the target foreign-language phrases/words from an AI bilingual script
+ * (strips Vietnamese translations, markdown bold/headers, numbering, Romaji/IPA notes).
+ */
+export function extractTargetSpeechPhrases(script: string, lang: string): string[] {
+  const isJapanese = /^ja/i.test(lang) || /[\u3040-\u30FF]/.test(script);
+  const isKorean = /^ko/i.test(lang) || /[\uAC00-\uD7AF]/.test(script);
+  const lines = (script || "").split(/\r?\n/);
+  const phrases: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || /^#+\s/.test(line) || /^\*?Lưu\s*ý/i.test(line) || /^---/.test(line)) continue;
+
+    if (isJapanese) {
+      // Extract contiguous Japanese segments (Hiragana/Katakana/Kanji) from each line
+      const jpRuns = line.match(/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFFー]+/g);
+      if (jpRuns && jpRuns.length > 0) {
+        const joined = jpRuns.join(" ").trim();
+        if (joined.length >= 1) phrases.push(joined);
+      }
+    } else if (isKorean) {
+      const koRuns = line.match(/[\uAC00-\uD7AF]+/g);
+      if (koRuns && koRuns.length > 0) phrases.push(koRuns.join(" ").trim());
+    } else {
+      // English: take text before Vietnamese translation separator (`–`, `—`, `:` followed by Vietnamese)
+      const cleaned = line
+        .replace(/^\d+[.)]\s*/, "")
+        .replace(/^[-*•]\s*/, "")
+        .replace(/\*\*|__/g, "")
+        .replace(/\/[^/\n]{2,40}\//g, "") // strip IPA
+        .split(/\s+[–—-]\s+|\s*:\s*(?=.*[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ])/i)[0]
+        .trim();
+      // Skip lines that are purely Vietnamese explanations
+      if (
+        cleaned.length >= 2 &&
+        /[A-Za-z]{2,}/.test(cleaned) &&
+        !/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(cleaned)
+      ) {
+        phrases.push(cleaned);
+      }
+    }
+  }
+
+  // Deduplicate while preserving order
+  return Array.from(new Set(phrases)).slice(0, 40);
+}
+
+/**
+ * #8: Smart bilingual pronunciation scorer:
+ * - Extracts ONLY the target Japanese/Korean/English phrases (ignores Vietnamese translations!)
+ * - Normalizes Katakana <-> Hiragana for Japanese
+ * - Returns both overall % score AND per-phrase checklist so the student sees every matched word live!
  */
 export function computeSpeechMatchScore(
   targetScript: string,
-  spokenTranscript: string
-): { scorePct: number; matchedUnits: number; totalUnits: number } {
-  const normalize = (s: string) =>
-    (s || "")
+  spokenTranscript: string,
+  lang = "auto"
+): SpeechMatchResult {
+  const effectiveLang =
+    lang === "auto"
+      ? /[\u3040-\u30FF]/.test(targetScript)
+        ? "ja-JP"
+        : /[\uAC00-\uD7AF]/.test(targetScript)
+          ? "ko-KR"
+          : "en-US"
+      : lang;
+
+  const targetPhrases = extractTargetSpeechPhrases(targetScript, effectiveLang);
+  const normJp = (s: string) =>
+    katakanaToHiragana(s)
+      .replace(/[^\p{L}\p{N}]/gu, "")
+      .toLowerCase();
+  const normEn = (s: string) =>
+    s
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s]/gu, " ")
       .replace(/\s+/g, " ")
       .trim();
 
-  const normTarget = normalize(targetScript);
-  const normSpoken = normalize(spokenTranscript);
-  if (!normTarget || !normSpoken) {
-    return { scorePct: 0, matchedUnits: 0, totalUnits: 0 };
+  const isCjk = /^ja|^ko/i.test(effectiveLang);
+  const spokenNorm = isCjk ? normJp(spokenTranscript) : normEn(spokenTranscript);
+  const spokenWords = new Set(spokenNorm.split(" ").filter(Boolean));
+
+  if (targetPhrases.length === 0) {
+    return { scorePct: 0, matchedCount: 0, totalCount: 0, phrases: [] };
   }
 
-  // For Japanese/Chinese (no spaces between words), use character bigrams; for space-delimited languages, use word tokens
-  const isCjk = /[\u3040-\u30FF\u4E00-\u9FFF]/.test(normTarget);
-  const toUnits = (txt: string): string[] => {
+  const phrases: SpeechPhraseMatch[] = targetPhrases.map((phrase) => {
+    if (!spokenNorm) return { phrase, matched: false };
     if (isCjk) {
-      const compact = txt.replace(/\s+/g, "");
-      if (compact.length <= 2) return compact ? [compact] : [];
-      const grams: string[] = [];
-      for (let i = 0; i < compact.length - 1; i += 1) {
-        grams.push(compact.slice(i, i + 2));
+      const pNorm = normJp(phrase);
+      if (!pNorm) return { phrase, matched: false };
+      if (spokenNorm.includes(pNorm)) return { phrase, matched: true };
+      // Partial character overlap >= 65% for longer Japanese sentences (handles Kanji <-> Kana variance)
+      if (pNorm.length >= 3) {
+        let hit = 0;
+        for (const ch of pNorm) {
+          if (spokenNorm.includes(ch)) hit += 1;
+        }
+        return { phrase, matched: hit / pNorm.length >= 0.65 };
       }
-      return grams;
+      return { phrase, matched: false };
+    } else {
+      const pWords = normEn(phrase).split(" ").filter(Boolean);
+      if (pWords.length === 0) return { phrase, matched: false };
+      let hit = 0;
+      for (const w of pWords) {
+        if (spokenWords.has(w)) hit += 1;
+      }
+      return { phrase, matched: hit / pWords.length >= 0.65 };
     }
-    return txt.split(" ").filter((w) => w.length > 0);
-  };
+  });
 
-  const targetUnits = toUnits(normTarget);
-  const spokenSet = new Set(toUnits(normSpoken));
-  if (targetUnits.length === 0) {
-    return { scorePct: 0, matchedUnits: 0, totalUnits: 0 };
-  }
-  let matched = 0;
-  for (const u of targetUnits) {
-    if (spokenSet.has(u)) matched += 1;
-  }
-  const scorePct = Math.min(100, Math.round((matched / targetUnits.length) * 100));
-  return { scorePct, matchedUnits: matched, totalUnits: targetUnits.length };
+  const matchedCount = phrases.filter((p) => p.matched).length;
+  const scorePct = Math.min(100, Math.round((matchedCount / phrases.length) * 100));
+  return { scorePct, matchedCount, totalCount: phrases.length, phrases };
 }
 
 /**

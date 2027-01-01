@@ -5869,7 +5869,9 @@ app.post(
       res.status(400).json({ ok: false, error: "Tối đa 16 file mỗi phiên QR." });
       return;
     }
-    const rawNameHeader = String(req.headers["x-file-name"] || "mobile_upload.jpg");
+    const rawNameHeader = String(
+      req.query.name || req.headers["x-file-name"] || "mobile_upload.jpg"
+    );
     let decodedName = rawNameHeader;
     try {
       decodedName = decodeURIComponent(rawNameHeader);
@@ -5877,7 +5879,9 @@ app.post(
       // keep raw
     }
     const name = decodedName.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120);
-    const mimeType = String(req.headers["x-file-type"] || req.headers["content-type"] || "application/octet-stream")
+    const mimeType = String(
+      req.query.type || req.headers["x-file-type"] || req.headers["content-type"] || "application/octet-stream"
+    )
       .split(";")[0]
       .trim()
       .slice(0, 80);
@@ -6004,15 +6008,18 @@ async function sendFiles(list) {
     await Promise.all(arr.map(async (f) => {
       const ready = await compressImageOnPhone(f);
       totalKb += Math.round(ready.blob.size / 1024);
-      const r = await fetch("/api/lang/mobile-session/" + token + "/upload-raw", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "X-File-Name": encodeURIComponent(ready.name),
-          "X-File-Type": ready.type
-        },
-        body: ready.blob
-      });
+      const r = await fetch(
+        "/api/lang/mobile-session/" + token + "/upload-raw?name=" + encodeURIComponent(ready.name) + "&type=" + encodeURIComponent(ready.type),
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-File-Name": encodeURIComponent(ready.name),
+            "X-File-Type": ready.type
+          },
+          body: ready.blob
+        }
+      );
       const j = await r.json();
       if (!r.ok || !j.ok) throw new Error(j.error || "Upload lỗi");
     }));

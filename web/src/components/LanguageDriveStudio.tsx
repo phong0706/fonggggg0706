@@ -134,8 +134,12 @@ export function LanguageDriveStudio({
 
   // #8: Speech Pronunciation Check
   const [checkingSpeech, setCheckingSpeech] = useState(false);
+  const [speechLang, setSpeechLang] = useState<string>("ja-JP");
   const [speechResult, setSpeechResult] = useState<{
     scorePct: number;
+    matchedCount: number;
+    totalCount: number;
+    phrases: Array<{ phrase: string; matched: boolean }>;
     transcript: string;
   } | null>(null);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
@@ -165,6 +169,10 @@ export function LanguageDriveStudio({
   // #10: QR Phone Upload Relay
   const [qrSession, setQrSession] = useState<{ token: string; url: string } | null>(null);
   const [creatingQr, setCreatingQr] = useState(false);
+  const [qrReceivedCount, setQrReceivedCount] = useState(0);
+  const downloadedMobileIdsRef = useRef<Set<string>>(new Set());
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
 
   // #11, #12, #13, #15: Google Drive Repo + Silent Refresh + Folder Manager + Public Verify + Filename Template
   const [driveCfg, setDriveCfg] = useState<GoogleDriveStoredConfig>(() =>
@@ -234,6 +242,8 @@ export function LanguageDriveStudio({
     setPublicVerified(false);
     setDriveFiles([]);
     setQrSession(null);
+    setQrReceivedCount(0);
+    downloadedMobileIdsRef.current.clear();
     setAttachments((prev) => {
       for (const a of prev) {
         if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
@@ -256,24 +266,34 @@ export function LanguageDriveStudio({
     return () => window.clearInterval(id);
   }, [teleprompterOn, isRecording, isPaused, teleprompterSpeed]);
 
-  // #10: Instant SSE Push Stream + Zero-Base64 Binary Download (sub-second sync from phone!)
-  useEffect(() => {
-    if (!qrSession) return;
-    const seenIds = new Set<string>();
-    let disposed = false;
-
-    const pullBinaryFile = async (meta: { id: string; name: string; mimeType: string; size: number }) => {
-      if (disposed || seenIds.has(meta.id)) return;
-      seenIds.add(meta.id);
+  const pullMobileFileByMeta = useCallback(
+    async (
+      token: string,
+      meta: { id: string; name: string; mimeType: string; size: number }
+    ) => {
+      if (downloadedMobileIdsRef.current.has(meta.id)) return;
+      downloadedMobileIdsRef.current.add(meta.id);
       try {
+        // Do NOT pass consume=1 so a re-render or retry can NEVER lose a file on the server!
         const res = await fetch(
           resolveApiUrl(
-            `/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/file/${encodeURIComponent(meta.id)}?consume=1`
-          )
+            `/api/lang/mobile-session/${encodeURIComponent(token)}/file/${encodeURIComponent(meta.id)}`
+          ),
+          { cache: "no-store" }
         );
-        if (!res.ok || disposed) return;
+        if (!res.ok) {
+          downloadedMobileIdsRef.current.delete(meta.id);
+          return;
+        }
         const blob = await res.blob();
-        const mime = meta.mimeType || blob.type || "application/octet-stream";
+        if (blob.size === 0) {
+          downloadedMobileIdsRef.current.delete(meta.id);
+          return;
+        }
+        const mime =
+          meta.mimeType && meta.mimeType !== "application/octet-stream"
+            ? meta.mimeType
+            : blob.type || "application/octet-stream";
         const item: StagedAttachment = {
           id: `ph-${meta.id}`,
           name: meta.name,
@@ -286,41 +306,27 @@ export function LanguageDriveStudio({
               : undefined,
           source: "phone",
         };
-        setAttachments((prev) => [...prev, item]);
-        onToast("success", `⚡ Đã nhận ${meta.name} (${formatBytes(blob.size)}) từ Điện thoại!`);
+        setAttachments((prev) =>
+          prev.some((x) => x.id === item.id) ? prev : [...prev, item]
+        );
+        setQrReceivedCount((c) => c + 1);
+        onToastRef.current(
+          "success",
+          `⚡ Đã nhận ${meta.name} (${formatBytes(blob.size)}) từ Điện thoại!`
+        );
       } catch {
-        seenIds.delete(meta.id);
+        downloadedMobileIdsRef.current.delete(meta.id);
       }
-    };
+    },
+    []
+  );
 
-    // 1. Primary: Instant SSE push (0ms polling delay!)
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource(
-        resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/stream`)
-      );
-      es.addEventListener("file", (ev) => {
-        try {
-          const meta = JSON.parse((ev as MessageEvent).data) as {
-            id: string;
-            name: string;
-            mimeType: string;
-            size: number;
-          };
-          void pullBinaryFile(meta);
-        } catch {
-          // ignore malformed SSE chunk
-        }
-      });
-    } catch {
-      es = null;
-    }
-
-    // 2. Lightweight fallback poll (every 3.5s) in case proxy buffers SSE
-    const fallbackPoll = async () => {
+  const checkQrFilesNow = useCallback(
+    async (token: string) => {
       try {
         const res = await fetch(
-          resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/files`)
+          resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(token)}/files?_t=${Date.now()}`),
+          { cache: "no-store" }
         );
         if (!res.ok) return;
         const rawText = await res.text();
@@ -330,20 +336,52 @@ export function LanguageDriveStudio({
           files?: Array<{ id: string; name: string; mimeType: string; size: number }>;
         };
         if (data.ok && data.files && data.files.length > 0) {
-          await Promise.all(data.files.map((m) => pullBinaryFile(m)));
+          await Promise.all(data.files.map((m) => pullMobileFileByMeta(token, m)));
         }
       } catch {
         // ignore transient poll errors
       }
-    };
-    const timer = window.setInterval(() => void fallbackPoll(), 3500);
+    },
+    [pullMobileFileByMeta]
+  );
+
+  // #10: Stable SSE Push Stream + Fast 1.2s Fallback Poll (NEVER torn down by parent re-renders!)
+  useEffect(() => {
+    if (!qrSession) return;
+    const token = qrSession.token;
+
+    // 1. Primary: Instant SSE push (0ms latency)
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(
+        resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(token)}/stream`)
+      );
+      es.addEventListener("file", (ev) => {
+        try {
+          const meta = JSON.parse((ev as MessageEvent).data) as {
+            id: string;
+            name: string;
+            mimeType: string;
+            size: number;
+          };
+          void pullMobileFileByMeta(token, meta);
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      });
+    } catch {
+      es = null;
+    }
+
+    // 2. Immediate check + fast 1.2s fallback poll (bulletproof on Vercel proxies!)
+    void checkQrFilesNow(token);
+    const timer = window.setInterval(() => void checkQrFilesNow(token), 1200);
 
     return () => {
-      disposed = true;
       window.clearInterval(timer);
       if (es) es.close();
     };
-  }, [qrSession, onToast]);
+  }, [qrSession, checkQrFilesNow, pullMobileFileByMeta]);
 
   // Cleanup recorder, waveform & speech recognizer on unmount
   useEffect(() => {
@@ -450,7 +488,9 @@ export function LanguageDriveStudio({
       start: () => void;
       stop: () => void;
     };
-    rec.lang = detectSpeechLang(courseName, homework.title, aiScript);
+    const detectedLang = detectSpeechLang(courseName, homework.title, aiScript);
+    setSpeechLang(detectedLang);
+    rec.lang = detectedLang;
     rec.continuous = true;
     rec.interimResults = true;
     rec.onresult = (ev) => {
@@ -458,14 +498,26 @@ export function LanguageDriveStudio({
       for (let i = 0; i < ev.results.length; i += 1) {
         full += `${ev.results[i][0].transcript} `;
       }
-      const cleanScript = formatScriptForReading(aiScript, true);
-      const { scorePct } = computeSpeechMatchScore(cleanScript, full);
-      setSpeechResult({ scorePct, transcript: full.trim() });
+      const scored = computeSpeechMatchScore(aiScript, full, detectedLang);
+      setSpeechResult({
+        scorePct: scored.scorePct,
+        matchedCount: scored.matchedCount,
+        totalCount: scored.totalCount,
+        phrases: scored.phrases,
+        transcript: full.trim(),
+      });
     };
     rec.onerror = () => setCheckingSpeech(false);
     rec.onend = () => setCheckingSpeech(false);
     speechRecRef.current = rec;
-    setSpeechResult({ scorePct: 0, transcript: "" });
+    const initialScore = computeSpeechMatchScore(aiScript, "", detectedLang);
+    setSpeechResult({
+      scorePct: 0,
+      matchedCount: 0,
+      totalCount: initialScore.totalCount,
+      phrases: initialScore.phrases,
+      transcript: "",
+    });
     setCheckingSpeech(true);
     rec.start();
   };
@@ -1092,13 +1144,72 @@ export function LanguageDriveStudio({
         />
 
         {speechResult && (
-          <div className="lang-speech-box">
-            <span className={`lang-mini-pill ${speechResult.scorePct >= 70 ? "ok" : ""}`}>
-              Khớp phát âm: {speechResult.scorePct}%
-            </span>
-            <span className="lang-speech-txt">
-              {speechResult.transcript || "Đang nghe giọng đọc của bạn..."}
-            </span>
+          <div className="lang-speech-card">
+            <div className="lang-speech-head">
+              <div className="lang-speech-score-wrap">
+                <span
+                  className={`lang-speech-big-score ${
+                    speechResult.scorePct >= 75
+                      ? "is-good"
+                      : speechResult.scorePct >= 40
+                        ? "is-mid"
+                        : ""
+                  }`}
+                >
+                  {speechResult.scorePct}%
+                </span>
+                <div>
+                  <div className="lang-speech-title">
+                    {checkingSpeech ? "● Đang nghe & chấm phát âm..." : "Kết quả chấm phát âm"}
+                  </div>
+                  <div className="lang-speech-sub">
+                    Đọc đúng <strong>{speechResult.matchedCount}/{speechResult.totalCount}</strong> từ/câu · Ngôn ngữ: <code>{speechLang}</code>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={() => {
+                  const fresh = computeSpeechMatchScore(aiScript, "", speechLang);
+                  setSpeechResult({
+                    scorePct: 0,
+                    matchedCount: 0,
+                    totalCount: fresh.totalCount,
+                    phrases: fresh.phrases,
+                    transcript: "",
+                  });
+                }}
+              >
+                <RefreshCw size={10} /> Chấm lại
+              </button>
+            </div>
+
+            <div className="lang-speech-bar-track">
+              <div
+                className="lang-speech-bar-fill"
+                style={{ width: `${speechResult.scorePct}%` }}
+              />
+            </div>
+
+            {speechResult.phrases.length > 0 && (
+              <div className="lang-speech-chips">
+                {speechResult.phrases.map((p, idx) => (
+                  <span
+                    key={`${p.phrase}-${idx}`}
+                    className={`lang-speech-chip ${p.matched ? "is-hit" : ""}`}
+                  >
+                    {p.matched ? "✓ " : ""}
+                    {p.phrase}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="lang-speech-heard">
+              <span className="lang-speech-heard-label">Micro nghe được:</span>
+              <span>{speechResult.transcript || "Hãy đọc to rõ từng từ/câu màu trắng ở trên..."}</span>
+            </div>
           </div>
         )}
 
@@ -1160,9 +1271,18 @@ export function LanguageDriveStudio({
               <p style={{ margin: "4px 0 8px", fontSize: 11.5, color: "#94a3b8", lineHeight: 1.45 }}>
                 Mở camera điện thoại quét mã bên trái để chụp ảnh vở viết tay hoặc chọn file ghi âm — file sẽ tự động bay vào danh sách bên dưới sau 1–2 giây!
               </p>
-              <a href={qrSession.url} target="_blank" rel="noreferrer" className="lang-drive-link">
-                Mở trang gửi file <ExternalLink size={11} />
-              </a>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <a href={qrSession.url} target="_blank" rel="noreferrer" className="lang-drive-link">
+                  Mở trang gửi file <ExternalLink size={11} />
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => void checkQrFilesNow(qrSession.token)}
+                >
+                  <RefreshCw size={10} /> Kiểm tra ngay {qrReceivedCount > 0 ? `(đã nhận ${qrReceivedCount})` : ""}
+                </button>
+              </div>
             </div>
           </div>
         )}
