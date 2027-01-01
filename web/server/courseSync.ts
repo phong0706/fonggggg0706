@@ -278,20 +278,49 @@ export function isQuizLockedNow(lockedUntil?: string): {
   };
 }
 
-function parseReadingTooFastDelaySec(error?: string, messageCode?: string): number | null {
-  const combined = `${messageCode ?? ""} ${error ?? ""}`;
+function parseReadingTooFastDelaySec(
+  error?: string,
+  messageCode?: string,
+  payload?: unknown
+): { isTooFast: boolean; explicitSec: number | null } {
+  const payloadText =
+    payload && typeof payload === "object" ? JSON.stringify(payload) : "";
+  const combined = `${messageCode ?? ""} ${error ?? ""} ${payloadText}`;
   const lower = combined.toLowerCase();
-  if (
-    !lower.includes("hơi nhanh") &&
-    !lower.includes("nộp lại sau") &&
-    !lower.includes("too fast") &&
-    !lower.includes("rate limit")
-  ) {
-    return null;
+  const isTooFast =
+    lower.includes("hơi nhanh") ||
+    lower.includes("hoi nhanh") ||
+    lower.includes("nộp lại sau") ||
+    lower.includes("thử lại") ||
+    lower.includes("too fast") ||
+    lower.includes("rate limit") ||
+    lower.includes("too_many_requests");
+
+  if (!isTooFast) {
+    return { isTooFast: false, explicitSec: null };
   }
-  const m = combined.match(/sau\s+(\d+)\s*giây/i) ?? combined.match(/(\d+)\s*(?:s|sec|seconds?)/i);
-  const parsed = m?.[1] ? Number(m[1]) : 4;
-  return Number.isFinite(parsed) ? Math.min(30, Math.max(2, parsed + 1)) : 4;
+
+  // Check structured JSON fields first (e.g. retryAfter / remainingSeconds / waitSeconds)
+  if (isRecord(payload)) {
+    const dataObj = isRecord(payload.data) ? payload.data : payload;
+    for (const k of ["retryAfter", "remainingSeconds", "waitSeconds", "retryAfterSeconds", "delaySeconds"]) {
+      const v = Number(dataObj[k]);
+      if (Number.isFinite(v) && v > 0) {
+        return { isTooFast: true, explicitSec: Math.min(45, Math.max(2, Math.ceil(v) + 1)) };
+      }
+    }
+  }
+
+  const m =
+    combined.match(/sau\s+(\d+(?:\.\d+)?)\s*(?:giây|giay|s|sec|seconds?)/i) ??
+    combined.match(/(\d+(?:\.\d+)?)\s*(?:giây|giay|sec|seconds?)/i);
+  if (m?.[1]) {
+    const parsed = Number(m[1]);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return { isTooFast: true, explicitSec: Math.min(45, Math.max(2, Math.ceil(parsed) + 1)) };
+    }
+  }
+  return { isTooFast: true, explicitSec: null };
 }
 
 function extractReadingState(data: unknown): {
@@ -503,28 +532,35 @@ export async function completeLessonReading(params: {
   }
 
   // Smart pre-submit pacing so POST /reading passes on Attempt #1 with ZERO HTTP 429 "đọc bài hơi nhanh"!
+  // Runs in parallel with Video (30-120s), so waiting 11.5s-16.5s adds ZERO extra total time on video lessons!
   if (
     typeof params.progressCreatedAtMs === "number" &&
     Number.isFinite(params.progressCreatedAtMs) &&
     !isAborted()
   ) {
-    const minReadWindowMs = readingQuestions.length > 0 ? 15_500 : 5_500;
-    const remReadMs = params.progressCreatedAtMs + minReadWindowMs - Date.now();
-    if (remReadMs > 350 && remReadMs <= minReadWindowMs) {
+    const rawReadLen = rawReading ? JSON.stringify(rawReading).length : 0;
+    const minReadWindowMs =
+      readingQuestions.length > 0 || rawReadLen > 4500 ? 16_500 : 11_500;
+    // Guard against server/client clock skew: if createdAt looks slightly in the future, clamp to now
+    const effectiveOpenedAt = Math.min(params.progressCreatedAtMs, Date.now());
+    const remReadMs = effectiveOpenedAt + minReadWindowMs - Date.now();
+    if (remReadMs > 350) {
+      const clampedWaitMs = Math.min(remReadMs, minReadWindowMs);
       onEvent({
         type: "wait",
         sessionId,
         lessonId,
         lessonName,
-        message: `${labelPrefix} · Canh nhịp đọc tự nhiên (${(remReadMs / 1000).toFixed(1)}s) để nộp 1 lần không bị chặn 429...`,
+        message: `${labelPrefix} · Canh nhịp đọc tự nhiên (${(clampedWaitMs / 1000).toFixed(1)}s) để nộp 1 lần không bị chặn 429...`,
       });
-      await abortableSleep(remReadMs, isAborted);
+      await abortableSleep(clampedWaitMs, isAborted);
     }
   }
 
   // Submit POST /v1/student/progress/lessons/:id/reading (maxRetries=0 here so exact server wait seconds are respected!)
+  const fallbackWaitSchedule = [6, 10, 14, 18, 22];
   let readRes: TraceResult<unknown> | null = null;
-  for (let submitAttempt = 1; submitAttempt <= 4 && !isAborted(); submitAttempt += 1) {
+  for (let submitAttempt = 1; submitAttempt <= 6 && !isAborted(); submitAttempt += 1) {
     executed += 1;
     const attemptRes = await traceCall(
       {
@@ -545,20 +581,25 @@ export async function completeLessonReading(params: {
       break;
     }
 
-    const tooFastSec =
-      attemptRes.status === 429
-        ? parseReadingTooFastDelaySec(attemptRes.error, attemptRes.trace.messageCode) ?? 4
-        : parseReadingTooFastDelaySec(attemptRes.error, attemptRes.trace.messageCode);
+    const parsedTooFast = parseReadingTooFastDelaySec(
+      attemptRes.error,
+      attemptRes.trace.messageCode,
+      attemptRes.payload
+    );
+    const shouldWaitRetry = attemptRes.status === 429 || parsedTooFast.isTooFast;
 
-    if (tooFastSec !== null && submitAttempt < 4) {
+    if (shouldWaitRetry && submitAttempt < 6) {
+      const waitSec =
+        parsedTooFast.explicitSec ??
+        fallbackWaitSchedule[Math.min(submitAttempt - 1, fallbackWaitSchedule.length - 1)];
       onEvent({
         type: "wait",
         sessionId,
         lessonId,
         lessonName,
-        message: `${labelPrefix} · Server báo đọc hơi nhanh (HTTP ${attemptRes.status}) — tự chờ ${tooFastSec}s rồi nộp lại Bài đọc...`,
+        message: `${labelPrefix} · Server báo đọc hơi nhanh (HTTP ${attemptRes.status}) — tự chờ ${waitSec}s rồi nộp lại Bài đọc (lần ${submitAttempt + 1}/6)...`,
       });
-      await abortableSleep((tooFastSec + 0.25) * 1000, isAborted);
+      await abortableSleep((waitSec + 0.5) * 1000, isAborted);
       continue;
     }
 

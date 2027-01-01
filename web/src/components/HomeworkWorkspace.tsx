@@ -635,11 +635,16 @@ export function HomeworkWorkspace({
         if (hitIsFresh) return;
       }
 
-      const unlockedKnown = [...sessionsRef.current]
-        .filter((s) => !s.locked)
-        .map((s) => ({ id: s.id, name: s.name, position: s.position }));
+      const courseMatchesSessions =
+        sessionsRef.current.length > 0 &&
+        sessionsRef.current.every((s) => !s.courseId || s.courseId === courseId);
+      const unlockedKnown = courseMatchesSessions
+        ? [...sessionsRef.current]
+            .filter((s) => !s.locked)
+            .map((s) => ({ id: s.id, name: s.name, position: s.position }))
+        : [];
 
-      const fallbackUnlocked = !initialSessionId && !hitSessions
+      const fallbackUnlocked = !initialSessionId && !hitSessions && unlockedKnown.length > 0
         ? [...unlockedKnown].sort((a, b) => b.position - a.position)[0]?.id ?? null
         : null;
       if (fallbackUnlocked && !selectedSessionIdRef.current) {
@@ -654,13 +659,17 @@ export function HomeworkWorkspace({
           forceRefresh,
           unlockedKnown.length > 0 ? unlockedKnown : undefined
         );
+        // Guard against switching course while scan request was in flight
+        if (prevCourseIdRef.current !== courseId) return;
         onTraces(res.traces);
         if (res.ok && res.sessionsWithHomework) {
-          HW_SCAN_CLIENT_CACHE.set(courseId, {
-            expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
-            sessions: res.sessionsWithHomework,
-          });
-          writeScanPersistentCache(courseId, res.sessionsWithHomework);
+          if (res.sessionsWithHomework.length > 0) {
+            HW_SCAN_CLIENT_CACHE.set(courseId, {
+              expiresAt: Date.now() + HW_CLIENT_CACHE_TTL_MS,
+              sessions: res.sessionsWithHomework,
+            });
+            writeScanPersistentCache(courseId, res.sessionsWithHomework);
+          }
           setHwSessions(res.sessionsWithHomework);
           const currentSid = selectedSessionIdRef.current;
           const keepCurrent =
@@ -699,6 +708,9 @@ export function HomeworkWorkspace({
       setTeacherReviews([]);
       setSessionTeacherNote(null);
       setSelectedHwId(null);
+      setExtraAiNote("");
+      commitEditedRef.current = false;
+      setCommitMessage("Complete homework solution");
     }
   }, [courseId, initialSessionId]);
 
@@ -721,7 +733,11 @@ export function HomeworkWorkspace({
 
   useEffect(() => {
     selectedHwIdRef.current = selectedHw?.id ?? null;
-  }, [selectedHw?.id]);
+    // Reset per-homework AI note & commit message so context from a previous homework NEVER leaks into the new one!
+    setExtraAiNote("");
+    commitEditedRef.current = false;
+    setCommitMessage(selectedHw?.title ? `Complete ${selectedHw.title}` : "Complete homework solution");
+  }, [selectedHw?.id, selectedHw?.title]);
 
   const selectedSessionMeta = useMemo(() => {
     const fromScan = hwSessions.find((s) => s.sessionId === selectedSessionId);
@@ -1084,10 +1100,12 @@ export function HomeworkWorkspace({
     setAiSummary(null);
     setPyTestResult(null);
     try {
-      // 1. If fixing a failed test, pass the CURRENT editor files (exact broken code + read-only test file) so AI fixes the real error!
-      // Otherwise, read existing files from the selected GitHub repo/folder first.
+      // 1. If fixing a failed test OR editor already holds files for THIS homework, keep those exact files (including locked kiem_tra.py!)
+      // Only read existing files from GitHub repo/folder when editor has no files for this homework yet.
+      const hasOwnEditorFiles =
+        baseEditorFiles.length > 0 && (isFixFromTest || filesOwnerHwId === targetHwId);
       let existingRepoFiles: GithubFileInput[] = [];
-      if (isFixFromTest && baseEditorFiles.length > 0) {
+      if (hasOwnEditorFiles) {
         existingRepoFiles = baseEditorFiles;
       } else if (readRepoBeforeAi && githubConfig.token.trim() && effectiveOwner && repoName.trim()) {
         existingRepoFiles = await handleLoadExistingRepoFiles(true);
@@ -1581,7 +1599,7 @@ export function HomeworkWorkspace({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [aiConfig, course?.name, effectiveOwner, files, githubConfig.token, hwSubmissions, isAiReady, onOpenSettings, onToast, repoName, selectedHw, selectedSessionMeta?.sessionName, selectedSubState.submittedUrl]
+    [aiConfig, course?.name, effectiveOwner, files, filesOwnerHwId, githubConfig.token, hwSubmissions, isAiReady, onOpenSettings, onToast, repoName, selectedHw, selectedSessionMeta?.sessionName, selectedSubState.submittedUrl]
   );
 
   // AUTO text-only comparison when opening a homework that has teacher feedback or failed status.
@@ -1845,13 +1863,14 @@ export function HomeworkWorkspace({
                   Boolean(s.aiSummary)
               );
               const isMarkedIncomplete =
-                selectedHw.completion?.aiDecision?.toUpperCase() === "FAIL" ||
-                relevantReviews.some((r) =>
-                  /fail|incomplete|not.?pass|reject|chưa|không đạt|sửa|lỗi/i.test(
-                    `${r.status ?? ""} ${r.comment}`
-                  )
-                ) ||
-                Boolean(failedSub);
+                !selectedSubState.isPassed &&
+                (selectedHw.completion?.aiDecision?.toUpperCase() === "FAIL" ||
+                  relevantReviews.some((r) =>
+                    /fail|incomplete|not.?pass|reject|chưa|không đạt|sửa|lỗi/i.test(
+                      `${r.status ?? ""} ${r.comment}`
+                    )
+                  ) ||
+                  Boolean(failedSub));
 
               const combinedFeedback = [
                 ...(hasSessionNote

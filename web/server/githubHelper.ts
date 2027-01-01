@@ -530,10 +530,22 @@ export async function fetchGithubStarterFiles(
   if (!m) {
     return { url: starterUrl, files: [] };
   }
-  const owner = m[1];
-  const repo = m[2].replace(/\.git$/i, "");
-  const ref = m[3] || "main";
-  const subPath = (m[4] || "").replace(/^\/+|\/+$/g, "");
+  const safeDecode = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const owner = safeDecode(m[1]);
+  const repo = safeDecode(m[2].replace(/\.git$/i, ""));
+  const ref = safeDecode(m[3] || "main");
+  const subPath = (m[4] || "")
+    .replace(/^\/+|\/+$/g, "")
+    .split("/")
+    .filter(Boolean)
+    .map(safeDecode)
+    .join("/");
 
   const headers = buildGithubHeaders(rawToken);
   const files: GithubFileInput[] = [];

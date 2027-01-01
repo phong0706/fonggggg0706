@@ -170,11 +170,88 @@ function renderInlineMarkdown(
   return nodes;
 }
 
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) ? String.fromCharCode(code) : "";
+    });
+}
+
+function htmlToMarkdownLines(rawLines: RenderedLine[]): RenderedLine[] {
+  const joined = rawLines.map((l) => l.original).join("\n");
+  if (!/<(?:html|head|body|p|div|table|ul|ol|li|h[1-6]|strong|span|br)\b/i.test(joined)) {
+    return rawLines;
+  }
+
+  const struckOriginals = rawLines.filter((l) => l.struck).map((l) => l.original.trim()).filter(Boolean);
+
+  let html = joined
+    .replace(/<head[\s\S]*?<\/head>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<img\s+[^>]*src=["']([^"']+)["'][^>]*>/gi, (tag, src) => {
+      const altM = tag.match(/alt=["']([^"']*)["']/i);
+      return `\n![${altM?.[1] || "Hình minh họa"}](${src})\n`;
+    })
+    .replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, text) => {
+      const cleanTxt = decodeHtmlEntities(String(text).replace(/<[^>]+>/g, "")).trim() || href;
+      return `[${cleanTxt}](${href})`;
+    })
+    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, "\n# $1\n")
+    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, "\n## $1\n")
+    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, "\n### $1\n")
+    .replace(/<h[4-6][^>]*>([\s\S]*?)<\/h[4-6]>/gi, "\n#### $1\n")
+    .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner) => {
+      const clean = decodeHtmlEntities(String(inner).replace(/<[^>]+>/g, "")).trim();
+      return `\n\`\`\`\n${clean}\n\`\`\`\n`;
+    })
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, "`$1`")
+    .replace(/<(?:strong|b)(?:\s[^>]*)?>([\s\S]*?)<\/(?:strong|b)>/gi, "**$1**")
+    .replace(/<(?:em|i)(?:\s[^>]*)?>([\s\S]*?)<\/(?:em|i)>/gi, "*$1*")
+    .replace(/<li[^>]*>/gi, "\n- ")
+    .replace(/<\/li>/gi, "")
+    .replace(/<tr[^>]*>/gi, "\n| ")
+    .replace(/<\/(?:td|th)>/gi, " | ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|section|article|blockquote|ul|ol|table|tr)>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+
+  html = decodeHtmlEntities(html)
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const outLines = html.split("\n");
+  return outLines.map((text, idx) => {
+    const cleanText = text.replace(/\*\*\s*\*\*/g, "").trimEnd();
+    const isStruck =
+      struckOriginals.length > 0 &&
+      struckOriginals.some((s) => {
+        const plainS = decodeHtmlEntities(s.replace(/<[^>]+>/g, "")).trim();
+        return plainS.length >= 12 && cleanText.includes(plainS.slice(0, 32));
+      });
+    return {
+      lineNumber: idx + 1,
+      original: cleanText,
+      struck: isStruck,
+    };
+  });
+}
+
 export function HomeworkDescriptionView({
-  lines,
+  lines: rawLines,
   attachments = [],
   starterUrls,
 }: HomeworkDescriptionViewProps) {
+  const lines = useMemo(() => htmlToMarkdownLines(rawLines), [rawLines]);
   const [zoomImg, setZoomImg] = useState<{ src: string; alt: string } | null>(null);
 
   useEffect(() => {

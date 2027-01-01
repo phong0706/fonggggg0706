@@ -214,9 +214,26 @@ export interface CourseSyncConfig {
   autoRunOnNewSession: boolean;
 }
 
+export interface LiveLessonActivity {
+  lessonId: string;
+  sessionId?: string;
+  action?: string;
+  message: string;
+  status: "running" | "waiting" | "done" | "error";
+  updatedAt: number;
+}
+
+export interface LiveUnlockFeedItem {
+  id: string;
+  time: string;
+  text: string;
+  kind: "ok" | "wait" | "err" | "info";
+}
+
 export interface CourseSyncRunState {
   running: boolean;
   courseId: string | null;
+  currentSessionId?: string | null;
   currentSessionLabel: string;
   currentStepLabel: string;
   sessionsProcessed: number;

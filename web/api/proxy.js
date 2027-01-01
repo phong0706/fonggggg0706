@@ -412,7 +412,7 @@ function stripOverlap(prefix, completion) {
   return completion;
 }
 
-async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
+async function callDirectAiForCompletion(cand, systemPrompt, userPrompt, maxTokens = 110, timeoutMs = 9000) {
   const apiKey = String(cand.apiKey || "").split(/[\r\n,;]+/)[0]?.trim() || "";
   if (!apiKey) throw new Error("Thiếu API Key.");
 
@@ -431,9 +431,9 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          generationConfig: buildFastGeminiGenCfg(cleanM, 110, false),
+          generationConfig: buildFastGeminiGenCfg(cleanM, maxTokens, false),
         }),
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) {
@@ -488,14 +488,14 @@ async function callDirectAiForCompletion(cand, systemPrompt, userPrompt) {
       },
       body: JSON.stringify({
         model: m,
-        temperature: 0.12,
-        max_tokens: 110,
+        temperature: maxTokens > 200 ? 0 : 0.12,
+        max_tokens: maxTokens,
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
         ],
       }),
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const d = await r.json().catch(() => null);
     if (!r.ok) {
@@ -655,14 +655,19 @@ async function handleDirectInlineEdit(bodyBuffer, res) {
     .filter(Boolean)
     .join("\n\n");
 
-  const candidates = [
+  const rawCands = [
     aiConfig,
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
-  ].filter((c) => c && c.provider && c.provider !== "ollama" && String(c.apiKey || "").trim());
+  ].filter(isValidCandidateKey);
+  const candidates = filterReadyCandidates([
+    ...rawCands.filter(isFastLowLatencyCandidate),
+    ...rawCands.filter((c) => !isFastLowLatencyCandidate(c)),
+  ]);
 
-  if (candidates.length === 0) {
+  const cfFirst = shouldTryCloudflareFirst(aiConfig);
+  if (cfFirst || candidates.length === 0) {
     try {
-      const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, { maxTokens: 1280 });
+      const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, { maxTokens: 1600 });
       const replacement = out.text
         .replace(/^```[a-zA-Z0-9_-]*\r?\n/, "")
         .replace(/\r?\n```$/, "");
@@ -678,25 +683,28 @@ async function handleDirectInlineEdit(bodyBuffer, res) {
       });
       return;
     } catch (err) {
-      sendDefaultAiLimitError(res, err);
-      return;
+      if (candidates.length === 0) {
+        sendDefaultAiLimitError(res, err);
+        return;
+      }
     }
   }
 
   const errors = [];
-  let lastValidEmptyResult = null;
   for (const cand of candidates) {
     try {
-      const out = await callDirectAiForCompletion(cand, systemPrompt, userPrompt);
+      const out = await callDirectAiForCompletion(cand, systemPrompt, userPrompt, 1600, 18000);
       const replacement = out.text
         .replace(/^```[a-zA-Z0-9_-]*\r?\n/, "")
         .replace(/\r?\n```$/, "");
+      const pLabel = formatFallbackProviderLabel(cand);
       res.setHeader("Cache-Control", "no-store, private");
       res.status(200).json({
         ok: true,
         replacement,
         note: "Đã cập nhật đoạn code.",
-        usedModel: out.usedModel,
+        usedModel: cfFirst ? `Fallback: ${pLabel} · ${out.usedModel}` : out.usedModel,
+        activeProviderLabel: cfFirst ? `Fallback: ${pLabel}` : pLabel,
         durationMs: Date.now() - startedAt,
       });
       return;
@@ -1265,6 +1273,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
           "   d) Rewrite EVERY broken section across ALL required target files so 100% of assertions PASS on the very next test run.",
         ].join("\n")
       : "4. Preserve working existing code and complete all missing parts cleanly.",
+    "5. ANALYSIS MARKDOWN: If the workspace or prompt includes `PHAN_TICH.md` (or another analysis/design `.md` file) that has empty tables, placeholders, or TODOs, ALSO output a complete `===FILE: PHAN_TICH.md===` block filled out thoroughly in Vietnamese.",
   ].join("\n");
 
   const userPrompt = [
@@ -1588,10 +1597,11 @@ function runNodeOnVercel(files, entryFile, stdinText) {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rk-vrun-"));
     try {
       const written = [];
-      for (const f of files) {
+      for (const f of files.slice(0, 30)) {
         const rel = String(f?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
-        if (!rel || rel.includes("..")) continue;
-        const full = path.join(tmpDir, rel);
+        if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
+        const full = path.resolve(tmpDir, rel);
+        if (!full.startsWith(tmpDir)) continue;
         fs.mkdirSync(path.dirname(full), { recursive: true });
         fs.writeFileSync(full, String(f?.content ?? ""), "utf-8");
         written.push(rel);
@@ -1604,7 +1614,18 @@ function runNodeOnVercel(files, entryFile, stdinText) {
       let stdout = "";
       let stderr = "";
       let done = false;
-      const child = spawn(process.execPath, [target], { cwd: tmpDir, stdio: ["pipe", "pipe", "pipe"] });
+      // Strict minimal env allowlist — NEVER pass process.env secrets (CF_API_TOKEN, BACKEND_URL, etc.) to user code!
+      const safeNodeEnv = {
+        PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+        NODE_ENV: "sandbox",
+        LANG: "en_US.UTF-8",
+      };
+      const targetAbs = path.resolve(tmpDir, target);
+      const child = spawn(process.execPath, [path.basename(targetAbs)], {
+        cwd: path.dirname(targetAbs),
+        env: safeNodeEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
       const timer = setTimeout(() => {
         try { child.kill("SIGKILL"); } catch {}
       }, 6000);
@@ -1739,8 +1760,8 @@ async function handleDirectHomeworkScan(courseId, req, bodyBuffer, res) {
       if (!sid) return null;
       try {
         const r = await fetch(
-          `${lmsBase}/v1/student/homeworks/sessions/${encodeURIComponent(sid)}`,
-          { headers: lmsHeaders, signal: AbortSignal.timeout(3500) }
+          `${lmsBase}/v1/student/homework/session/${encodeURIComponent(sid)}`,
+          { headers: lmsHeaders, signal: AbortSignal.timeout(6000) }
         );
         if (!r.ok) return null;
         const json = await r.json().catch(() => null);
@@ -1794,10 +1815,22 @@ async function handleDirectGithubFetchStarter(req, bodyBuffer, res) {
     res.status(200).json({ ok: true, url: starterUrl, files: [] });
     return;
   }
-  const owner = m[1];
-  const repo = m[2].replace(/\.git$/i, "");
-  const ref = m[3] || "main";
-  const subPath = (m[4] || "").replace(/^\/+|\/+$/g, "");
+  const safeDecodeSegment = (s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const owner = safeDecodeSegment(m[1]);
+  const repo = safeDecodeSegment(m[2].replace(/\.git$/i, ""));
+  const ref = safeDecodeSegment(m[3] || "main");
+  const subPath = (m[4] || "")
+    .replace(/^\/+|\/+$/g, "")
+    .split("/")
+    .filter(Boolean)
+    .map(safeDecodeSegment)
+    .join("/");
   const rawToken = String(req.headers["x-github-token"] || "").trim();
 
   const headers = {
@@ -1807,7 +1840,13 @@ async function handleDirectGithubFetchStarter(req, bodyBuffer, res) {
   };
 
   const encodePath = (p) =>
-    p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").split("/").filter(Boolean).map(encodeURIComponent).join("/");
+    p
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "")
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(safeDecodeSegment(seg)))
+      .join("/");
 
   const files = [];
   const crawl = async (currentPath, depth) => {

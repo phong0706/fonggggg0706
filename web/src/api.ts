@@ -615,6 +615,11 @@ export interface StreamUnlockEvent {
   index?: number;
   total?: number;
   videoDone?: boolean;
+  readingDone?: boolean;
+  quizPassed?: boolean;
+  quizScore?: number;
+  knownCount?: number;
+  totalCount?: number;
   warning?: string;
   trace?: ApiTraceEntry;
   executed?: number;
@@ -767,8 +772,11 @@ export interface StreamCourseSyncEvent {
   reason?: string;
   completed?: boolean;
   videoDone?: boolean;
+  readingDone?: boolean;
   quizPassed?: boolean;
   quizScore?: number;
+  knownCount?: number;
+  totalCount?: number;
   warning?: string;
   message?: string;
   waitedSec?: number;

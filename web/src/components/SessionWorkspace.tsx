@@ -35,6 +35,8 @@ import type {
   CourseResourceItem,
   CourseSyncConfig,
   CourseSyncRunState,
+  LiveLessonActivity,
+  LiveUnlockFeedItem,
   LiveUserStats,
   MultiCourseProgressItem,
   NormalizedCourse,
@@ -84,6 +86,8 @@ interface SessionWorkspaceProps {
   onSyncAllFlashcards: () => void;
   syncingFlashcards: boolean;
   unlockRun: UnlockRunState;
+  liveLessonMap?: Record<string, LiveLessonActivity>;
+  liveUnlockFeed?: LiveUnlockFeedItem[];
   onReloadCourse: () => void;
   onLoadSessionDetail: (sessionId: string) => void;
   onUnlockSession: (session: NormalizedSession) => void;
@@ -145,6 +149,8 @@ export function SessionWorkspace({
   onSyncAllFlashcards,
   syncingFlashcards,
   unlockRun,
+  liveLessonMap,
+  liveUnlockFeed = [],
   onReloadCourse,
   onLoadSessionDetail,
   onUnlockSession,
@@ -181,6 +187,25 @@ export function SessionWorkspace({
     }, 80);
     onClearFocusSession?.();
   }, [focusSessionId, forceHome, loadingSessionIds, onClearFocusSession, onLoadSessionDetail, sessions]);
+
+  // Auto-expand currently unlocking session (single or course-sync) so live per-lesson progress is immediately visible!
+  const activeUnlockSessionId = unlockRun.running
+    ? unlockRun.sessionId
+    : courseSyncRun.running
+      ? courseSyncRun.currentSessionId ?? null
+      : null;
+
+  useEffect(() => {
+    if (!activeUnlockSessionId || forceHome) return;
+    const matched = sessions.find((s) => s.id === activeUnlockSessionId);
+    if (!matched) return;
+    setExpandedSessions((prev) =>
+      prev[activeUnlockSessionId] ? prev : { ...prev, [activeUnlockSessionId]: true }
+    );
+    if (matched.lessons.length === 0 && !loadingSessionIds[activeUnlockSessionId]) {
+      onLoadSessionDetail(activeUnlockSessionId);
+    }
+  }, [activeUnlockSessionId, forceHome, loadingSessionIds, onLoadSessionDetail, sessions]);
 
   const toggleExpand = (session: NormalizedSession) => {
     const nextOpen = !expandedSessions[session.id];
@@ -490,6 +515,48 @@ export function SessionWorkspace({
                   courseSyncRun.currentStepLabel
                 )}
               </div>
+              {liveUnlockFeed.length > 0 && (
+                <div
+                  style={{
+                    marginTop: 6,
+                    paddingTop: 6,
+                    borderTop: "1px solid rgba(148, 163, 184, 0.16)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 3,
+                    maxHeight: 86,
+                    overflowY: "auto",
+                  }}
+                >
+                  {liveUnlockFeed.slice(0, 5).map((item) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        fontSize: 11.5,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        color:
+                          item.kind === "ok"
+                            ? "#34d399"
+                            : item.kind === "err"
+                              ? "#f87171"
+                              : item.kind === "wait"
+                                ? "#fbbf24"
+                                : "#7dd3fc",
+                      }}
+                    >
+                      <span className="mono" style={{ opacity: 0.65, fontSize: 10.5, flexShrink: 0 }}>
+                        {item.time}
+                      </span>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {item.kind === "ok" ? "✓" : item.kind === "err" ? "✕" : item.kind === "wait" ? "⏳" : "•"}{" "}
+                        {item.text}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -529,6 +596,48 @@ export function SessionWorkspace({
                 </div>
               </div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{unlockRun.currentLabel}</div>
+              {liveUnlockFeed.length > 0 && (
+                <div
+                  style={{
+                    marginTop: 6,
+                    paddingTop: 6,
+                    borderTop: "1px solid rgba(148, 163, 184, 0.16)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 3,
+                    maxHeight: 86,
+                    overflowY: "auto",
+                  }}
+                >
+                  {liveUnlockFeed.slice(0, 5).map((item) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        fontSize: 11.5,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        color:
+                          item.kind === "ok"
+                            ? "#34d399"
+                            : item.kind === "err"
+                              ? "#f87171"
+                              : item.kind === "wait"
+                                ? "#fbbf24"
+                                : "#7dd3fc",
+                      }}
+                    >
+                      <span className="mono" style={{ opacity: 0.65, fontSize: 10.5, flexShrink: 0 }}>
+                        {item.time}
+                      </span>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {item.kind === "ok" ? "✓" : item.kind === "err" ? "✕" : item.kind === "wait" ? "⏳" : "•"}{" "}
+                        {item.text}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -954,7 +1063,9 @@ export function SessionWorkspace({
           visibleSessions.map((session) => {
             const isExpanded = Boolean(expandedSessions[session.id]);
             const isLoadingSession = Boolean(loadingSessionIds[session.id]);
-            const isThisRunning = unlockRun.running && unlockRun.sessionId === session.id;
+            const isThisRunning =
+              (unlockRun.running && unlockRun.sessionId === session.id) ||
+              (courseSyncRun.running && courseSyncRun.currentSessionId === session.id);
             const pct =
               session.progressPercent !== undefined
                 ? Math.max(0, Math.min(100, Math.round(session.progressPercent)))
@@ -977,6 +1088,14 @@ export function SessionWorkspace({
                 className={`session-card ${session.locked ? "locked" : ""} ${
                   session.completed ? "completed" : ""
                 }`}
+                style={
+                  isThisRunning
+                    ? {
+                        borderColor: "rgba(56, 189, 248, 0.7)",
+                        boxShadow: "0 0 0 1px rgba(56, 189, 248, 0.25)",
+                      }
+                    : undefined
+                }
               >
                 <div className="session-header" onClick={() => toggleExpand(session)}>
                   <div className="session-title-area">
@@ -1002,7 +1121,11 @@ export function SessionWorkspace({
                   </div>
 
                   <div className="btn-group" onClick={(e) => e.stopPropagation()}>
-                    {session.completed ? (
+                    {isThisRunning ? (
+                      <span className="badge badge-accent">
+                        <Loader2 size={11} className="spin" /> Đang unlock...
+                      </span>
+                    ) : session.completed ? (
                       <span className="badge badge-success">
                         <CheckCircle2 size={11} /> Xong
                       </span>
@@ -1093,8 +1216,28 @@ export function SessionWorkspace({
                       session.lessons.map((lesson) => {
                         const dur = formatDuration(lesson.durationTime);
                         const lockStr = formatQuizLockTime(lesson.quizLockedUntil);
+                        const liveAct = liveLessonMap?.[lesson.id];
+                        const isLessonActive =
+                          liveAct && (liveAct.status === "running" || liveAct.status === "waiting");
                         return (
-                          <div key={lesson.id} className={`lesson-row ${lesson.completed ? "completed" : ""}`}>
+                          <div
+                            key={lesson.id}
+                            className={`lesson-row ${lesson.completed ? "completed" : ""}`}
+                            style={
+                              isLessonActive
+                                ? {
+                                    borderColor:
+                                      liveAct.status === "waiting"
+                                        ? "rgba(251, 191, 36, 0.65)"
+                                        : "rgba(56, 189, 248, 0.65)",
+                                    background:
+                                      liveAct.status === "waiting"
+                                        ? "rgba(251, 191, 36, 0.06)"
+                                        : "rgba(56, 189, 248, 0.07)",
+                                  }
+                                : undefined
+                            }
+                          >
                             <div className="lesson-left">
                               <div style={{ minWidth: 0 }}>
                                 <div className="lesson-name">
@@ -1105,7 +1248,16 @@ export function SessionWorkspace({
                                 </div>
                                 <div className="lesson-sub">
                                   {lesson.completed ? (
-                                    <span className="badge badge-success">Hoàn thành</span>
+                                    <span className="badge badge-success">Hoàn thành ✓</span>
+                                  ) : isLessonActive ? (
+                                    <span
+                                      className={`badge ${
+                                        liveAct.status === "waiting" ? "badge-warning" : "badge-accent"
+                                      }`}
+                                    >
+                                      <Loader2 size={10} className="spin" />{" "}
+                                      {liveAct.status === "waiting" ? "Đang chờ chốt" : "Đang mở khóa"}
+                                    </span>
                                   ) : lesson.locked ? (
                                     <span className="badge badge-danger">Đang khóa</span>
                                   ) : (
@@ -1138,6 +1290,28 @@ export function SessionWorkspace({
                                     </span>
                                   )}
                                 </div>
+                                {liveAct && (
+                                  <div
+                                    style={{
+                                      marginTop: 5,
+                                      fontSize: 11.5,
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: 6,
+                                      color:
+                                        liveAct.status === "done"
+                                          ? "#34d399"
+                                          : liveAct.status === "error"
+                                            ? "#f87171"
+                                            : liveAct.status === "waiting"
+                                              ? "#fbbf24"
+                                              : "#7dd3fc",
+                                    }}
+                                  >
+                                    {isLessonActive && <Loader2 size={11} className="spin" />}
+                                    <span>{liveAct.message}</span>
+                                  </div>
+                                )}
                               </div>
                             </div>
 

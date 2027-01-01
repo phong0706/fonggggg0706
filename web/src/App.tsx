@@ -76,6 +76,8 @@ import type {
   GithubConfig,
   GithubRepoSummary,
   GithubUserInfo,
+  LiveLessonActivity,
+  LiveUnlockFeedItem,
   LiveUserStats,
   MultiCourseProgressItem,
   NormalizedCourse,
@@ -421,6 +423,8 @@ export default function App() {
   const [multiSyncItems, setMultiSyncItems] = useState<MultiCourseProgressItem[]>([]);
   const [syncingFlashcards, setSyncingFlashcards] = useState(false);
   const [unlockRun, setUnlockRun] = useState<UnlockRunState>(INITIAL_RUN_STATE);
+  const [liveLessonMap, setLiveLessonMap] = useState<Record<string, LiveLessonActivity>>({});
+  const [liveUnlockFeed, setLiveUnlockFeed] = useState<LiveUnlockFeedItem[]>([]);
   const [unlockStartedAtMs, setUnlockStartedAtMs] = useState<number | null>(null);
   const [etaNowMs, setEtaNowMs] = useState<number>(() => Date.now());
 
@@ -1139,6 +1143,243 @@ export default function App() {
     }
   };
 
+  const applyLiveUnlockEvent = useCallback(
+    (
+      ev: {
+        type?: string;
+        action?: string;
+        sessionId?: string;
+        sessionName?: string;
+        position?: number;
+        lessonId?: string;
+        lessonName?: string;
+        videoDone?: boolean;
+        readingDone?: boolean;
+        quizPassed?: boolean;
+        quizFailed?: boolean;
+        completed?: boolean;
+        knownCount?: number;
+        totalCount?: number;
+        warning?: string;
+        message?: string;
+        reason?: string;
+        trace?: ApiTraceEntry;
+      },
+      fallbackSessionId?: string
+    ) => {
+      const targetSessionId = ev.sessionId || fallbackSessionId;
+      const lessonId = ev.lessonId;
+      const action = ev.action || "";
+      const traceOk = ev.trace?.ok === true;
+      const lessonTitle = ev.lessonName || "";
+      const nowTime = new Date().toLocaleTimeString("vi-VN", { hour12: false });
+
+      const pushFeed = (text: string, kind: LiveUnlockFeedItem["kind"]) => {
+        if (!text.trim()) return;
+        setLiveUnlockFeed((prev) => {
+          const last = prev[0];
+          // Avoid spamming identical consecutive wait lines
+          if (last && last.kind === "wait" && kind === "wait" && last.text.slice(0, 28) === text.slice(0, 28)) {
+            return [{ id: last.id, time: nowTime, text, kind }, ...prev.slice(1)];
+          }
+          return [
+            { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, time: nowTime, text, kind },
+            ...prev,
+          ].slice(0, 12);
+        });
+      };
+
+      // 1. Update live per-lesson activity indicator
+      if (lessonId) {
+        let nextStatus: LiveLessonActivity["status"] = "running";
+        let nextMsg = ev.message || ev.warning || ev.trace?.label || "Đang xử lý...";
+
+        if (ev.type === "wait") {
+          nextStatus = "waiting";
+          nextMsg = ev.message || "Đang chờ ngưỡng hệ thống...";
+        } else if (ev.type === "skip") {
+          nextStatus = "done";
+          nextMsg = ev.reason || "Đã hoàn thành / bỏ qua";
+        } else if (ev.type === "step") {
+          if (action === "open" && traceOk) {
+            nextStatus = "running";
+            nextMsg = "Đã mở khóa bài · đang chạy Video/Bài đọc...";
+          } else if (action === "video") {
+            if (ev.videoDone) {
+              nextStatus = "done";
+              nextMsg = "Video ✓ Đã chốt hoàn thành";
+            } else if (traceOk) {
+              nextStatus = "waiting";
+              nextMsg = ev.warning || "Đang chờ chốt video.done...";
+            } else {
+              nextStatus = "error";
+              nextMsg = ev.trace?.error || "Lỗi nộp Video";
+            }
+          } else if (action === "video-ai") {
+            nextStatus = traceOk ? "running" : "error";
+            nextMsg = traceOk ? "AI đã giải câu hỏi trong Video ✓" : "AI giải câu hỏi Video lỗi";
+          } else if (action === "reading" || action === "reading-grade") {
+            const rDone = ev.readingDone === true || (traceOk && !ev.warning);
+            if (rDone) {
+              nextStatus = "done";
+              nextMsg = "Bài đọc ✓ Đã hoàn thành";
+            } else if (traceOk) {
+              nextStatus = "waiting";
+              nextMsg = ev.warning || "Đang chờ AI LMS chấm Bài đọc...";
+            } else {
+              nextStatus = "error";
+              nextMsg = ev.trace?.error || "Lỗi nộp Bài đọc";
+            }
+          } else if (action === "reading-ai") {
+            nextStatus = traceOk ? "running" : "error";
+            nextMsg = traceOk ? "AI đã trả lời câu hỏi Bài đọc ✓" : "AI giải Bài đọc lỗi";
+          } else if (action === "quiz-fetch" || action === "quiz-ai") {
+            nextStatus = traceOk ? "running" : "error";
+            nextMsg = action === "quiz-ai" ? "AI đã giải xong Quiz · đang nộp..." : "Đang lấy đề Quiz cho AI...";
+          } else if (action === "quiz") {
+            const qDone = ev.quizPassed === true || (traceOk && !ev.quizFailed && !ev.warning);
+            nextStatus = qDone ? "done" : traceOk ? "running" : "error";
+            nextMsg = qDone ? "Quiz ✓ Đã đạt" : ev.warning || ev.trace?.error || "Đã nộp Quiz";
+          } else if (action === "study") {
+            nextStatus = "running";
+            nextMsg = "Đã tải chi tiết bài · đang xử lý...";
+          }
+        }
+
+        setLiveLessonMap((prev) => ({
+          ...prev,
+          [lessonId]: {
+            lessonId,
+            sessionId: targetSessionId,
+            action,
+            message: nextMsg,
+            status: nextStatus,
+            updatedAt: Date.now(),
+          },
+        }));
+      }
+
+      // 2. Push concise Vietnamese item into live unlock feed
+      if (ev.type === "session-start" && ev.sessionName) {
+        pushFeed(`Bắt đầu mở khóa S${ev.position ?? "?"} · ${ev.sessionName}`, "info");
+      } else if (ev.type === "session-done" && ev.completed) {
+        pushFeed(`Hoàn thành buổi S${ev.position ?? "?"} · ${ev.sessionName ?? ""}`, "ok");
+      } else if (ev.type === "step") {
+        const shortName = lessonTitle ? ` · ${lessonTitle}` : "";
+        if (action === "open" && traceOk) {
+          pushFeed(`Mở khóa bài${shortName}`, "ok");
+        } else if (action === "video" && ev.videoDone) {
+          pushFeed(`Xong Video ✓${shortName}`, "ok");
+        } else if ((action === "reading" || action === "reading-grade") && (ev.readingDone || (traceOk && !ev.warning))) {
+          pushFeed(`Xong Bài đọc ✓${shortName}`, "ok");
+        } else if (action === "quiz" && (ev.quizPassed || (traceOk && !ev.quizFailed && !ev.warning))) {
+          pushFeed(`Xong Quiz ✓${shortName}`, "ok");
+        } else if (action === "flashcard" && traceOk) {
+          pushFeed(`Xong Flashcard ✓ (${ev.knownCount ?? "?"}/${ev.totalCount ?? "?"})`, "ok");
+        } else if (ev.trace && !ev.trace.ok) {
+          pushFeed(`Lỗi ${action || "bước"}${shortName}: ${ev.trace.error || `HTTP ${ev.trace.status}`}`, "err");
+        }
+      } else if (ev.type === "wait" && ev.message) {
+        pushFeed(ev.message, "wait");
+      }
+
+      // 3. Immediately update `sessions` state so badges (Mở khóa / Video ✓ / Bài đọc ✓ / Quiz ✓ / Hoàn thành) flip LIVE!
+      if (!targetSessionId && !lessonId) return;
+
+      const isVideoNowDone = ev.type === "step" && action === "video" && ev.videoDone === true;
+      const isReadingNowDone =
+        ev.type === "step" &&
+        (action === "reading" || action === "reading-grade") &&
+        (ev.readingDone === true || (traceOk && !ev.warning));
+      const isQuizNowDone =
+        ev.type === "step" &&
+        action === "quiz" &&
+        (ev.quizPassed === true || (traceOk && !ev.quizFailed && !ev.warning));
+      const isOpenedNow = ev.type === "step" && action === "open" && traceOk;
+      const isSkippedCompleted =
+        ev.type === "skip" && Boolean(ev.reason && /completed|hoàn thành/i.test(ev.reason));
+      const isFlashcardDone = ev.type === "step" && action === "flashcard" && traceOk;
+      const isSessionDone = ev.type === "session-done" && ev.completed === true;
+
+      if (
+        !isVideoNowDone &&
+        !isReadingNowDone &&
+        !isQuizNowDone &&
+        !isOpenedNow &&
+        !isSkippedCompleted &&
+        !isFlashcardDone &&
+        !isSessionDone
+      ) {
+        return;
+      }
+
+      setSessions((prev) =>
+        prev.map((sess) => {
+          const matchSession =
+            (targetSessionId && sess.id === targetSessionId) ||
+            (lessonId && sess.lessons.some((l) => l.id === lessonId));
+          if (!matchSession) return sess;
+
+          let nextSess = sess;
+          if (isSessionDone) {
+            nextSess = {
+              ...nextSess,
+              locked: false,
+              completed: true,
+              progressPercent: 100,
+              completedLessons: Math.max(nextSess.completedLessons, nextSess.totalLessons),
+            };
+          }
+          if (isFlashcardDone) {
+            nextSess = {
+              ...nextSess,
+              flashcardKnownCount: ev.knownCount ?? nextSess.flashcardCardCount,
+              flashcardCardCount: ev.totalCount ?? nextSess.flashcardCardCount,
+            };
+          }
+          if (lessonId && nextSess.lessons.length > 0) {
+            let changed = false;
+            const updatedLessons = nextSess.lessons.map((l) => {
+              if (l.id !== lessonId) return l;
+              changed = true;
+              const nextVideoDone = l.videoCompleted || isVideoNowDone || isSkippedCompleted;
+              const nextReadingDone = l.readingCompleted || isReadingNowDone || isSkippedCompleted;
+              const nextQuizDone = l.quizCompleted || isQuizNowDone || isSkippedCompleted;
+              const allPartsDone =
+                (!l.hasVideo || nextVideoDone) &&
+                (!l.hasReading || nextReadingDone) &&
+                (!l.hasQuiz || nextQuizDone) &&
+                (l.hasVideo || l.hasReading || l.hasQuiz);
+              return {
+                ...l,
+                locked: isOpenedNow || isVideoNowDone || isReadingNowDone || isQuizNowDone || isSkippedCompleted ? false : l.locked,
+                videoCompleted: nextVideoDone,
+                readingCompleted: nextReadingDone,
+                quizCompleted: nextQuizDone,
+                completed: l.completed || isSkippedCompleted || allPartsDone,
+              };
+            });
+            if (changed) {
+              const doneCount = updatedLessons.filter((l) => l.completed).length;
+              const totalCount = Math.max(nextSess.totalLessons, updatedLessons.length);
+              const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : nextSess.progressPercent;
+              nextSess = {
+                ...nextSess,
+                locked: false,
+                lessons: updatedLessons,
+                completedLessons: Math.max(nextSess.completedLessons, doneCount),
+                totalLessons: totalCount,
+                progressPercent: pct !== undefined ? Math.max(nextSess.progressPercent ?? 0, pct) : nextSess.progressPercent,
+              };
+            }
+          }
+          return nextSess;
+        })
+      );
+    },
+    []
+  );
+
   const handleUnlockSession = async (session: NormalizedSession) => {
     let lessonsToRun = session.lessons;
     let practicesToRun = session.practices;
@@ -1152,6 +1393,8 @@ export default function App() {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    setLiveLessonMap({});
+    setLiveUnlockFeed([]);
     setUnlockRun({
       running: true,
       sessionId: session.id,
@@ -1183,11 +1426,12 @@ export default function App() {
           useAiForQuiz: isAiReady,
         },
         (event) => {
+          applyLiveUnlockEvent(event, session.id);
           if (event.type === "step" && event.trace) {
             appendTraces([event.trace]);
             setUnlockRun((prev) => ({
               ...prev,
-              currentIndex: event.index ?? prev.currentIndex,
+              currentIndex: event.index !== undefined ? Math.max(prev.currentIndex, event.index + 1) : prev.currentIndex,
               currentLabel: event.warning ? `${event.trace!.label} — ${event.warning}` : event.trace!.label,
               executed: prev.executed + 1,
               succeeded: prev.succeeded + (event.trace!.ok ? 1 : 0),
@@ -1199,6 +1443,7 @@ export default function App() {
               currentLabel: event.message ?? prev.currentLabel,
             }));
           } else if (event.type === "done") {
+            setLiveLessonMap({});
             setUnlockRun((prev) => ({
               ...prev,
               running: false,
@@ -1214,6 +1459,7 @@ export default function App() {
       if (selectedCourseId) await handleSelectCourse(selectedCourseId);
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === "AbortError";
+      setLiveLessonMap({});
       setUnlockRun((prev) => ({ ...prev, running: false, done: true, aborted: isAbort }));
       if (!isAbort) showToast("error", err instanceof Error ? err.message : String(err));
     } finally {
@@ -1225,10 +1471,13 @@ export default function App() {
     if (!selectedCourseId || courseSyncRun.running || unlockRun.running) return;
     const controller = new AbortController();
     courseSyncAbortRef.current = controller;
+    setLiveLessonMap({});
+    setLiveUnlockFeed([]);
 
     setCourseSyncRun({
       running: true,
       courseId: selectedCourseId,
+      currentSessionId: null,
       currentSessionLabel: "Đang đồng bộ...",
       currentStepLabel: "Khởi chạy pipeline song song...",
       sessionsProcessed: 0,
@@ -1258,6 +1507,7 @@ export default function App() {
         },
         (event) => {
           if (event.trace) appendTraces([event.trace]);
+          applyLiveUnlockEvent(event, event.sessionId);
           if (event.type === "sync" && event.sessions) {
             setSessions(event.sessions);
             if (event.courseMeta) setCourseMeta(event.courseMeta);
@@ -1269,6 +1519,7 @@ export default function App() {
           } else if (event.type === "session-start") {
             setCourseSyncRun((prev) => ({
               ...prev,
+              currentSessionId: event.sessionId ?? prev.currentSessionId,
               currentSessionLabel: `S${event.position} · ${event.sessionName}`,
               currentStepLabel: `Đang mở khóa Buổi ${event.position}...`,
               waitingMessage: null,
@@ -1304,9 +1555,11 @@ export default function App() {
               showToast("success", `✓ Đã unlock xong Buổi S${event.position}: ${event.sessionName}`);
             }
           } else if (event.type === "done") {
+            setLiveLessonMap({});
             setCourseSyncRun((prev) => ({
               ...prev,
               running: false,
+              currentSessionId: null,
               done: true,
               aborted: Boolean(event.aborted),
               durationMs: event.durationMs,
@@ -1323,7 +1576,8 @@ export default function App() {
       showToast("success", "Đã hoàn tất phiên Unlock!");
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === "AbortError";
-      setCourseSyncRun((prev) => ({ ...prev, running: false, done: true, aborted: isAbort }));
+      setLiveLessonMap({});
+      setCourseSyncRun((prev) => ({ ...prev, running: false, currentSessionId: null, done: true, aborted: isAbort }));
       if (!isAbort) showToast("error", err instanceof Error ? err.message : String(err));
     } finally {
       courseSyncAbortRef.current = null;
@@ -1740,6 +1994,28 @@ export default function App() {
             ? courseSyncRun.waitingMessage || courseSyncRun.currentStepLabel || "Đang xử lý..."
             : unlockRun.currentLabel || "Đang xử lý...";
 
+        const activeSingleSession = unlockRun.sessionId
+          ? sessions.find((s) => s.id === unlockRun.sessionId)
+          : null;
+        const singleLessonPct =
+          activeSingleSession && activeSingleSession.totalLessons > 0
+            ? Math.round((activeSingleSession.completedLessons / activeSingleSession.totalLessons) * 100)
+            : unlockRun.totalLessons > 0
+              ? Math.round((unlockRun.currentIndex / unlockRun.totalLessons) * 100)
+              : 0;
+        const singleStepPct =
+          unlockRun.totalLessons > 0
+            ? Math.min(95, Math.round((unlockRun.succeeded / Math.max(1, unlockRun.totalLessons * 4)) * 100))
+            : Math.min(95, unlockRun.succeeded * 5);
+
+        const activeCourseSess = courseSyncRun.currentSessionId
+          ? sessions.find((s) => s.id === courseSyncRun.currentSessionId)
+          : null;
+        const partialSessFrac =
+          activeCourseSess && activeCourseSess.totalLessons > 0
+            ? activeCourseSess.completedLessons / activeCourseSess.totalLessons
+            : 0;
+
         const pct = multiSyncRunning
           ? multiSyncItems.length > 0
             ? Math.round(
@@ -1750,16 +2026,19 @@ export default function App() {
             ? courseSyncRun.totalSessions > 0
               ? Math.min(
                   99,
-                  Math.round(
-                    ((courseSyncRun.completedTotal + courseSyncRun.sessionsCompletedNow) /
-                      courseSyncRun.totalSessions) *
-                      100
+                  Math.max(
+                    courseSyncRun.succeeded > 0 ? 5 : 0,
+                    Math.round(
+                      ((courseSyncRun.completedTotal +
+                        courseSyncRun.sessionsCompletedNow +
+                        partialSessFrac) /
+                        courseSyncRun.totalSessions) *
+                        100
+                    )
                   )
                 )
               : 15
-            : unlockRun.totalLessons > 0
-              ? Math.min(99, Math.round((unlockRun.currentIndex / unlockRun.totalLessons) * 100))
-              : 15;
+            : Math.min(99, Math.max(singleLessonPct, singleStepPct, unlockRun.succeeded > 0 ? 5 : 0));
 
         const okCount = multiSyncRunning
           ? multiSyncItems.reduce((a, b) => a + b.sessionsCompletedNow, 0)
@@ -2001,6 +2280,8 @@ export default function App() {
               onSyncAllFlashcards={handleSyncAllFlashcards}
               syncingFlashcards={syncingFlashcards}
               unlockRun={unlockRun}
+              liveLessonMap={liveLessonMap}
+              liveUnlockFeed={liveUnlockFeed}
               onReloadCourse={() => selectedCourseId && handleSelectCourse(selectedCourseId)}
               onLoadSessionDetail={handleLoadSessionDetail}
               onUnlockSession={handleUnlockSession}

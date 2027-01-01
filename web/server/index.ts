@@ -495,8 +495,19 @@ function broadcastPresenceStats(force = false) {
   return stats;
 }
 
-// Periodically expire timed-out users and push real-time updates
+// Periodically expire timed-out users, bound in-memory presence maps, and push real-time updates
+const MAX_PRESENCE_ENTRIES = 5000;
 setInterval(() => {
+  if (presenceUsers.size > MAX_PRESENCE_ENTRIES) {
+    const sorted = Array.from(presenceUsers.entries()).sort((a, b) => a[1].lastSeen - b[1].lastSeen);
+    const excess = presenceUsers.size - MAX_PRESENCE_ENTRIES;
+    for (let i = 0; i < excess; i += 1) presenceUsers.delete(sorted[i][0]);
+  }
+  if (guestLastSeen.size > MAX_PRESENCE_ENTRIES) {
+    const sorted = Array.from(guestLastSeen.entries()).sort((a, b) => a[1] - b[1]);
+    const excess = guestLastSeen.size - MAX_PRESENCE_ENTRIES;
+    for (let i = 0; i < excess; i += 1) guestLastSeen.delete(sorted[i][0]);
+  }
   broadcastPresenceStats(false);
 }, 10_000).unref();
 
@@ -2958,54 +2969,62 @@ app.post("/api/lms/courses/multi-sync-run", async (req: Request, res: Response) 
     timestamp: new Date().toISOString(),
   });
 
+  // Cap concurrent courses to max 3 (staggered 300ms) so selecting 6-10 courses never triggers LMS 429 or OOM!
+  const MAX_PARALLEL_COURSES = Math.min(3, targetCourses.length);
+  let courseCursor = 0;
   await Promise.all(
-    targetCourses.map(async (tc) => {
-      const courseId = tc.courseId!.trim();
-      const courseName = typeof tc.courseName === "string" ? tc.courseName : courseId;
-      const client = createLmsClient(req, {
-        delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 15,
-        maxRequests: 3000,
-      });
-      try {
-        await runCourseAutoSync(
-          req,
-          res,
-          client,
-          {
+    Array.from({ length: MAX_PARALLEL_COURSES }, async (_, workerIdx) => {
+      if (workerIdx > 0) await new Promise((r) => setTimeout(r, workerIdx * 300));
+      while (courseCursor < targetCourses.length && !aborted) {
+        const tc = targetCourses[courseCursor];
+        courseCursor += 1;
+        const courseId = tc.courseId!.trim();
+        const courseName = typeof tc.courseName === "string" ? tc.courseName : courseId;
+        const client = createLmsClient(req, {
+          delayMs: typeof delayMs === "number" && delayMs >= 0 ? delayMs : 15,
+          maxRequests: 3000,
+        });
+        try {
+          await runCourseAutoSync(
+            req,
+            res,
+            client,
+            {
+              courseId,
+              courseName,
+              maxSessions: typeof maxSessions === "number" ? maxSessions : 1,
+              includeCompletedFlashcards: includeCompletedFlashcards !== false,
+              steps: {
+                openLesson: steps.openLesson !== false,
+                submitVideo: steps.submitVideo !== false,
+                submitReading: steps.submitReading !== false,
+                submitQuiz: steps.submitQuiz !== false,
+                submitPractice: Boolean(steps.submitPractice),
+                submitFlashcard: steps.submitFlashcard !== false,
+              },
+              waitForVideoDone: waitForVideoDone !== false,
+              videoRetryIntervalSec:
+                typeof videoRetryIntervalSec === "number" ? videoRetryIntervalSec : 5,
+              maxVideoWaitSec:
+                typeof maxVideoWaitSec === "number" ? maxVideoWaitSec : 360,
+              stopOnError: Boolean(stopOnError),
+              payloadTemplates: payloadTemplates ?? {},
+              aiConfig: aiConfig ?? null,
+              useAiForQuiz: useAiForQuiz !== false,
+            },
+            {
+              sendEvent: (ev) => sendEvent({ ...ev, courseId, courseName }),
+              isAborted: () => aborted,
+            }
+          );
+        } catch (err) {
+          sendEvent({
+            type: "status",
             courseId,
             courseName,
-            maxSessions: typeof maxSessions === "number" ? maxSessions : 1,
-            includeCompletedFlashcards: includeCompletedFlashcards !== false,
-            steps: {
-              openLesson: steps.openLesson !== false,
-              submitVideo: steps.submitVideo !== false,
-              submitReading: steps.submitReading !== false,
-              submitQuiz: steps.submitQuiz !== false,
-              submitPractice: Boolean(steps.submitPractice),
-              submitFlashcard: steps.submitFlashcard !== false,
-            },
-            waitForVideoDone: waitForVideoDone !== false,
-            videoRetryIntervalSec:
-              typeof videoRetryIntervalSec === "number" ? videoRetryIntervalSec : 5,
-            maxVideoWaitSec:
-              typeof maxVideoWaitSec === "number" ? maxVideoWaitSec : 360,
-            stopOnError: Boolean(stopOnError),
-            payloadTemplates: payloadTemplates ?? {},
-            aiConfig: aiConfig ?? null,
-            useAiForQuiz: useAiForQuiz !== false,
-          },
-          {
-            sendEvent: (ev) => sendEvent({ ...ev, courseId, courseName }),
-            isAborted: () => aborted,
-          }
-        );
-      } catch (err) {
-        sendEvent({
-          type: "status",
-          courseId,
-          courseName,
-          message: `[${courseName}] Lỗi: ${err instanceof Error ? err.message : String(err)}`,
-        });
+            message: `[${courseName}] Lỗi: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
       }
     })
   );
@@ -4257,6 +4276,28 @@ app.post("/api/ai/inline-edit", async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * Strict allowlist environment for running user/student code subprocesses.
+ * NEVER leaks server secrets (CF_API_TOKEN, BACKEND_URL, LMS tokens, etc.) from process.env!
+ */
+function buildSafeRunnerEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const safe: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+    LANG: process.env.LANG || "en_US.UTF-8",
+    PYTHONIOENCODING: "utf-8",
+    PYTHONUTF8: "1",
+    NODE_ENV: "sandbox",
+  };
+  const allowedKeys =
+    process.platform === "win32"
+      ? ["SYSTEMROOT", "COMSPEC", "WINDIR", "TMP", "TEMP", "TMPDIR", "PATHEXT", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"]
+      : ["TMP", "TEMP", "TMPDIR"];
+  for (const key of allowedKeys) {
+    if (process.env[key]) safe[key] = process.env[key];
+  }
+  return { ...safe, ...extra };
+}
+
 /** Spawn a process with piped stdin, hard timeout, and capped output for Universal Runner */
 function spawnWithStdin(
   cmd: string,
@@ -4274,7 +4315,7 @@ function spawnWithStdin(
     try {
       child = spawn(cmd, args, {
         cwd: opts.cwd,
-        env: opts.env ?? process.env,
+        env: opts.env ?? buildSafeRunnerEnv(),
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (err) {
@@ -4356,12 +4397,13 @@ app.post("/api/homework/run-code", async (req: Request, res: Response) => {
 
   try {
     const writtenPaths: string[] = [];
-    for (const raw of files as Array<{ path?: string; content?: string }>) {
+    for (const raw of (files as Array<{ path?: string; content?: string }>).slice(0, 30)) {
       const rel = String(raw?.path ?? "")
         .replace(/\\/g, "/")
         .replace(/^\/+/, "");
-      if (!rel || rel.includes("..")) continue;
-      const full = path.join(tmpDir, rel);
+      if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
+      const full = path.resolve(tmpDir, rel);
+      if (!full.startsWith(tmpDir)) continue;
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, String(raw?.content ?? ""), "utf-8");
       writtenPaths.push(rel);
@@ -4378,27 +4420,33 @@ app.post("/api/homework/run-code", async (req: Request, res: Response) => {
       return;
     }
 
+    const targetAbs = path.resolve(tmpDir, target);
+    const targetDir = path.dirname(targetAbs);
+    const targetBase = path.basename(targetAbs);
     const ext = path.extname(target).toLowerCase();
     const stdinText = typeof stdin === "string" ? stdin : "";
-    const baseEnv = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
+    const baseEnv = buildSafeRunnerEnv({
+      PYTHONPATH: targetDir === tmpDir ? tmpDir : `${targetDir}${path.delimiter}${tmpDir}`,
+    });
 
     let runner = ext.replace(".", "") || "unknown";
     let result: { exitCode: number; stdout: string; stderr: string; timedOut: boolean; spawnError?: string };
 
     if (ext === ".py") {
       runner = "python3";
-      result = await spawnWithStdin(PYTHON_BIN, ["-X", "utf8", target], {
-        cwd: tmpDir,
+      result = await spawnWithStdin(PYTHON_BIN, ["-X", "utf8", targetBase], {
+        cwd: targetDir,
         stdin: stdinText,
         timeoutMs: 8000,
         env: baseEnv,
       });
     } else if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
       runner = "node";
-      result = await spawnWithStdin(process.execPath, [target], {
-        cwd: tmpDir,
+      result = await spawnWithStdin(process.execPath, [targetBase], {
+        cwd: targetDir,
         stdin: stdinText,
         timeoutMs: 8000,
+        env: baseEnv,
       });
     } else if (ext === ".ts" || ext === ".tsx") {
       runner = "tsx";
@@ -4660,15 +4708,15 @@ app.post("/api/homework/run-python", async (req: Request, res: Response) => {
     }
 
     const { spawn } = await import("node:child_process");
+    const entryAbs = path.resolve(tmpDir, cleanEntry);
+    const entryDir = path.dirname(entryAbs);
+    const entryBase = path.basename(entryAbs);
     const result = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn(PYTHON_BIN, [cleanEntry], {
-        cwd: tmpDir,
-        env: {
-          ...process.env,
-          PYTHONPATH: tmpDir,
-          PYTHONIOENCODING: "utf-8",
-          PYTHONUTF8: "1",
-        },
+      const child = spawn(PYTHON_BIN, [entryBase], {
+        cwd: entryDir,
+        env: buildSafeRunnerEnv({
+          PYTHONPATH: entryDir === tmpDir ? tmpDir : `${entryDir}${path.delimiter}${tmpDir}`,
+        }),
         windowsHide: true,
       });
       let stdout = "";
@@ -4806,12 +4854,9 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
     }
 
     const runPyInDir = async (cwdDir: string, args: string[], timeoutMs = 20_000) => {
-      const env = {
-        ...process.env,
+      const env = buildSafeRunnerEnv({
         PYTHONPATH: cwdDir === tmpDir ? tmpDir : `${cwdDir}${path.delimiter}${tmpDir}`,
-        PYTHONIOENCODING: "utf-8",
-        PYTHONUTF8: "1",
-      };
+      });
       try {
         const { stdout, stderr } = await execFileAsync(PYTHON_BIN, args, {
           cwd: cwdDir,
@@ -4842,6 +4887,7 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
     const parseTestOutputItems = (stdout: string, stderr: string) => {
       const passedItems: string[] = [];
       const failedItems: string[] = [];
+      let summaryIncomplete: { passed: number; total: number; line: string } | null = null;
       const lines = `${stdout}\n${stderr}`.split(/\r?\n/);
 
       for (const rawLine of lines) {
@@ -4853,13 +4899,24 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
           if (clean) passedItems.push(clean);
           continue;
         }
-        // Only match EXPLICIT test-runner failure markers (never bare "Lỗi: ..." printed by student CLI code!)
-        if (/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|\[FAIL\]|FAIL\s*[|:\-–]|FAILED\s*[|:\-–]|(?:✕|✖|✗|❌)\s*(?:LỖI|FAIL|CHƯA ĐẠT)?\s*[|:\-–]?)/i.test(line)) {
+        // Match explicit test-runner failure / not-done markers (never bare "Lỗi: ..." printed by student CLI code!)
+        if (/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|CHƯA LÀM|CHUA LAM|CHƯA HOÀN THÀNH|CHUA HOAN THANH|NOT DONE|\[FAIL\]|FAIL\s*[|:\-–]|FAILED\s*[|:\-–]|(?:✕|✖|✗|❌)\s*(?:LỖI|FAIL|CHƯA ĐẠT|CHƯA LÀM)?\s*[|:\-–]?)/i.test(line)) {
           const clean = line
-            .replace(/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|\[FAIL\]|FAIL\s*[|:\-–]|FAILED\s*[|:\-–]|(?:✕|✖|✗|❌)\s*(?:LỖI|FAIL|CHƯA ĐẠT)?\s*[|:\-–]?)\s*/i, "")
+            .replace(/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|CHƯA LÀM|CHUA LAM|CHƯA HOÀN THÀNH|CHUA HOAN THANH|NOT DONE|\[FAIL\]|FAIL\s*[|:\-–]|FAILED\s*[|:\-–]|(?:✕|✖|✗|❌)\s*(?:LỖI|FAIL|CHƯA ĐẠT|CHƯA LÀM)?\s*[|:\-–]?)\s*/i, "")
             .trim();
           if (clean) failedItems.push(clean);
           continue;
+        }
+
+        // Catch summary lines like "Kết quả: 0/7 mục đạt" or "Đạt: 5/7 test"
+        const sumMatch = line.match(/(?:kết\s*quả|ket\s*qua|tổng\s*kết|tong\s*ket|đạt|dat|passed)\s*[:\-]?\s*(\d+)\s*\/\s*(\d+)/i)
+          ?? line.match(/(\d+)\s*\/\s*(\d+)\s*(?:mục|muc|bài|bai|câu|cau|test|tests|case|cases)\s*(?:đạt|dat|pass|passed)/i);
+        if (sumMatch) {
+          const p = Number(sumMatch[1]);
+          const t = Number(sumMatch[2]);
+          if (Number.isFinite(p) && Number.isFinite(t) && t > 0 && p < t) {
+            summaryIncomplete = { passed: p, total: t, line };
+          }
         }
 
         const utMatch = line.match(/^(\S+\s*(?:\([^)]+\))?)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$/i);
@@ -4878,7 +4935,13 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
         }
       }
 
-      return { passedItems, failedItems };
+      if (summaryIncomplete && failedItems.length === 0) {
+        failedItems.push(
+          `Chưa đạt đủ tất cả mục kiểm tra (${summaryIncomplete.passed}/${summaryIncomplete.total} mục đạt)`
+        );
+      }
+
+      return { passedItems, failedItems, summaryIncomplete };
     };
 
     // Run ONLY the exact existing test files as-is (from each test file's own directory so relative imports & main.py work!)
