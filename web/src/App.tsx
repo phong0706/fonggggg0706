@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Bot,
+  Clock,
   FileCode2,
   Github,
   Home,
@@ -56,6 +57,13 @@ import { ClassQuizWorkspace } from "./components/ClassQuizWorkspace";
 import { Mascot3D } from "./components/Mascot3D";
 import { CyberHudBackdrop } from "./components/CyberHudBackdrop";
 import { DEFAULT_PAYLOAD_TEMPLATES, DEFAULT_UNLOCK_STEPS, tryParseJsonObject } from "./presets";
+import {
+  estimateCourseRemainingSec,
+  estimateMultiCourseRemainingSec,
+  estimateSessionRemainingSec,
+  formatEtaMinutes,
+  parseLiveWaitRemSec,
+} from "./unlockEta";
 import type {
   AiConfig,
   ApiEnvStatus,
@@ -413,6 +421,20 @@ export default function App() {
   const [multiSyncItems, setMultiSyncItems] = useState<MultiCourseProgressItem[]>([]);
   const [syncingFlashcards, setSyncingFlashcards] = useState(false);
   const [unlockRun, setUnlockRun] = useState<UnlockRunState>(INITIAL_RUN_STATE);
+  const [unlockStartedAtMs, setUnlockStartedAtMs] = useState<number | null>(null);
+  const [etaNowMs, setEtaNowMs] = useState<number>(() => Date.now());
+
+  const anyUnlockRunning = unlockRun.running || courseSyncRun.running || multiSyncRunning;
+  useEffect(() => {
+    if (!anyUnlockRunning) {
+      setUnlockStartedAtMs(null);
+      return;
+    }
+    setUnlockStartedAtMs((prev) => prev ?? Date.now());
+    setEtaNowMs(Date.now());
+    const t = setInterval(() => setEtaNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [anyUnlockRunning]);
 
   const courseSyncAbortRef = useRef<AbortController | null>(null);
   const multiSyncAbortRef = useRef<AbortController | null>(null);
@@ -1750,6 +1772,29 @@ export default function App() {
             ? courseSyncRun.failed
             : unlockRun.failed;
 
+        // Accurate live ETA in minutes based on real video durations + 3x server speed + parallelism
+        const elapsedSinceStartSec = unlockStartedAtMs
+          ? Math.max(0, Math.floor((etaNowMs - unlockStartedAtMs) / 1000))
+          : 0;
+        let rawEtaSec = 0;
+        if (multiSyncRunning) {
+          const baseMulti = estimateMultiCourseRemainingSec(multiSyncItems);
+          rawEtaSec = Math.max(15, baseMulti - Math.min(elapsedSinceStartSec, Math.floor(baseMulti * 0.8)));
+        } else if (courseSyncRun.running) {
+          const baseCourse = estimateCourseRemainingSec(sessions, syncConfig.maxSessions);
+          const liveWait = parseLiveWaitRemSec(courseSyncRun.waitingMessage);
+          const adjusted = Math.max(
+            liveWait ?? 10,
+            baseCourse - Math.min(elapsedSinceStartSec, Math.floor(baseCourse * 0.85))
+          );
+          rawEtaSec = adjusted;
+        } else if (unlockRun.sessionId) {
+          const activeSess = sessions.find((s) => s.id === unlockRun.sessionId);
+          const baseSess = activeSess ? estimateSessionRemainingSec(activeSess) : 90;
+          rawEtaSec = Math.max(10, baseSess - Math.min(elapsedSinceStartSec, Math.floor(baseSess * 0.9)));
+        }
+        const eta = formatEtaMinutes(rawEtaSec);
+
         return (
           <div
             style={{
@@ -1824,33 +1869,38 @@ export default function App() {
               {detailText}
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 10.5, color: "#7dd3fc", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <Clock size={11} />
+                Dự báo: <strong>{eta.durationLabel}</strong> (xong ~{eta.finishAtLabel})
+              </span>
               <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
                 OK: <strong style={{ color: "#34d399" }}>{okCount}</strong> · Lỗi:{" "}
                 <strong style={{ color: failCount > 0 ? "#f87171" : "inherit" }}>{failCount}</strong>
               </span>
-              <div style={{ display: "flex", gap: 6 }}>
-                {activeTab !== "unlock" && (
-                  <button
-                    type="button"
-                    className="btn btn-xs"
-                    onClick={() => setActiveTab("unlock")}
-                  >
-                    Xem tiến trình
-                  </button>
-                )}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+              {activeTab !== "unlock" && (
                 <button
                   type="button"
-                  className="btn btn-xs btn-danger"
-                  onClick={() => {
-                    abortRef.current?.abort();
-                    courseSyncAbortRef.current?.abort();
-                    multiSyncAbortRef.current?.abort();
-                  }}
+                  className="btn btn-xs"
+                  onClick={() => setActiveTab("unlock")}
                 >
-                  Dừng
+                  Xem tiến trình
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                className="btn btn-xs btn-danger"
+                onClick={() => {
+                  abortRef.current?.abort();
+                  courseSyncAbortRef.current?.abort();
+                  multiSyncAbortRef.current?.abort();
+                }}
+              >
+                Dừng
+              </button>
             </div>
           </div>
         );

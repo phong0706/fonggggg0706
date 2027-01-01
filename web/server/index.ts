@@ -2758,8 +2758,17 @@ app.post("/api/lms/sessions/:sessionId/unlock-run", async (req: Request, res: Re
     for (const item of parallelLessonBatch) {
       processedSessionLessonIds.add(item.lesson.id);
     }
+    const maxConcurrent = Math.min(3, parallelLessonBatch.length);
+    let cursor = 0;
     await Promise.all(
-      parallelLessonBatch.map(({ lesson, i }) => processSessionLesson(lesson, i))
+      Array.from({ length: maxConcurrent }, async (_, wIdx) => {
+        if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 180));
+        while (cursor < parallelLessonBatch.length && !aborted && !shouldStop) {
+          const item = parallelLessonBatch[cursor];
+          cursor += 1;
+          await processSessionLesson(item.lesson, item.i);
+        }
+      })
     );
   }
 

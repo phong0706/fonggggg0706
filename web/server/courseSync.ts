@@ -74,6 +74,43 @@ type TraceResult<T> =
   | { ok: true; data: T; trace: SyncTraceEntry }
   | { ok: false; error: string; status: number; payload?: unknown; trace: SyncTraceEntry };
 
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  staggerMs: number,
+  worker: (item: T, index: number) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  const maxWorkers = Math.max(1, Math.min(limit, items.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: maxWorkers }, async (_, workerIdx) => {
+      if (staggerMs > 0 && workerIdx > 0) {
+        await new Promise((r) => setTimeout(r, workerIdx * staggerMs));
+      }
+      while (cursor < items.length) {
+        const idx = cursor;
+        cursor += 1;
+        await worker(items[idx], idx);
+      }
+    })
+  );
+}
+
+function isTransientNetworkOrRateError(status: number, message: string): boolean {
+  // Never blindly quick-retry server "too fast / wait X seconds" 429s — callers parse exact wait seconds!
+  if (/hơi nhanh|nộp lại sau|too fast/i.test(message)) {
+    return false;
+  }
+  if (status === 429 || status === 408 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  if (status === 0) {
+    return /fetch failed|network|timeout|econnreset|etimedout|socket|aborted|rate.?limit/i.test(message);
+  }
+  return false;
+}
+
 async function traceCall<T>(
   meta: {
     label: string;
@@ -81,38 +118,70 @@ async function traceCall<T>(
     endpoint: string;
     requestBody?: unknown;
   },
-  fn: () => Promise<T>
+  fn: () => Promise<T>,
+  maxRetries = 2
 ): Promise<TraceResult<T>> {
   const startedAt = Date.now();
   const id = crypto.randomUUID();
   const timestamp = new Date().toISOString();
 
-  try {
-    const data = await fn();
-    return {
-      ok: true,
-      data,
-      trace: {
-        id,
-        timestamp,
-        label: meta.label,
-        method: meta.method,
-        endpoint: meta.endpoint,
-        requestBody: meta.requestBody,
-        status: 200,
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const data = await fn();
+      return {
         ok: true,
-        durationMs: Date.now() - startedAt,
-        response: data,
-      },
-    };
-  } catch (err: unknown) {
-    const durationMs = Date.now() - startedAt;
-    if (err instanceof RikkeiApiError) {
+        data,
+        trace: {
+          id,
+          timestamp,
+          label: attempt > 0 ? `${meta.label} (retry #${attempt})` : meta.label,
+          method: meta.method,
+          endpoint: meta.endpoint,
+          requestBody: meta.requestBody,
+          status: 200,
+          ok: true,
+          durationMs: Date.now() - startedAt,
+          response: data,
+        },
+      };
+    } catch (err: unknown) {
+      const status = err instanceof RikkeiApiError ? err.status : 0;
+      const message = err instanceof Error ? err.message : String(err);
+      const shouldRetry = attempt < maxRetries && isTransientNetworkOrRateError(status, message);
+      if (shouldRetry) {
+        const backoffMs = (attempt === 0 ? 1200 : 2800) + Math.floor(Math.random() * 450);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        continue;
+      }
+
+      const durationMs = Date.now() - startedAt;
+      if (err instanceof RikkeiApiError) {
+        return {
+          ok: false,
+          error: err.message,
+          status: err.status,
+          payload: err.payload,
+          trace: {
+            id,
+            timestamp,
+            label: meta.label,
+            method: meta.method,
+            endpoint: meta.endpoint,
+            requestBody: meta.requestBody,
+            status: err.status,
+            ok: false,
+            durationMs,
+            response: err.payload,
+            error: err.message,
+            messageCode: err.messageCode,
+          },
+        };
+      }
+
       return {
         ok: false,
-        error: err.message,
-        status: err.status,
-        payload: err.payload,
+        error: message,
+        status: 0,
         trace: {
           id,
           timestamp,
@@ -120,35 +189,32 @@ async function traceCall<T>(
           method: meta.method,
           endpoint: meta.endpoint,
           requestBody: meta.requestBody,
-          status: err.status,
+          status: 0,
           ok: false,
           durationMs,
-          response: err.payload,
-          error: err.message,
-          messageCode: err.messageCode,
+          error: message,
         },
       };
     }
-
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      error: message,
-      status: 0,
-      trace: {
-        id,
-        timestamp,
-        label: meta.label,
-        method: meta.method,
-        endpoint: meta.endpoint,
-        requestBody: meta.requestBody,
-        status: 0,
-        ok: false,
-        durationMs,
-        error: message,
-      },
-    };
   }
+
+  return {
+    ok: false,
+    error: "Unknown error",
+    status: 0,
+    trace: {
+      id,
+      timestamp,
+      label: meta.label,
+      method: meta.method,
+      endpoint: meta.endpoint,
+      requestBody: meta.requestBody,
+      status: 0,
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      error: "Unknown error",
+    },
+  };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -436,28 +502,27 @@ export async function completeLessonReading(params: {
     }
   }
 
-  // Avoid predictable HTTP 429 "đọc bài hơi nhanh" (~15s server window after /open) on fresh essay readings
+  // Smart pre-submit pacing so POST /reading passes on Attempt #1 with ZERO HTTP 429 "đọc bài hơi nhanh"!
   if (
-    readingQuestions.length > 0 &&
     typeof params.progressCreatedAtMs === "number" &&
     Number.isFinite(params.progressCreatedAtMs) &&
     !isAborted()
   ) {
-    const minReadWindowMs = 15_500;
+    const minReadWindowMs = readingQuestions.length > 0 ? 15_500 : 5_500;
     const remReadMs = params.progressCreatedAtMs + minReadWindowMs - Date.now();
-    if (remReadMs > 400 && remReadMs <= minReadWindowMs) {
+    if (remReadMs > 350 && remReadMs <= minReadWindowMs) {
       onEvent({
         type: "wait",
         sessionId,
         lessonId,
         lessonName,
-        message: `${labelPrefix} · Chờ đủ mốc đọc tối thiểu (${(remReadMs / 1000).toFixed(1)}s) để nộp 1 lần không dính 429...`,
+        message: `${labelPrefix} · Canh nhịp đọc tự nhiên (${(remReadMs / 1000).toFixed(1)}s) để nộp 1 lần không bị chặn 429...`,
       });
       await abortableSleep(remReadMs, isAborted);
     }
   }
 
-  // Submit POST /v1/student/progress/lessons/:id/reading (with automatic HTTP 429 "đọc bài hơi nhanh" retry!)
+  // Submit POST /v1/student/progress/lessons/:id/reading (maxRetries=0 here so exact server wait seconds are respected!)
   let readRes: TraceResult<unknown> | null = null;
   for (let submitAttempt = 1; submitAttempt <= 4 && !isAborted(); submitAttempt += 1) {
     executed += 1;
@@ -471,7 +536,8 @@ export async function completeLessonReading(params: {
         endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_READING(lessonId),
         requestBody: readingBody,
       },
-      () => client.submitReadingProgress(lessonId, readingBody)
+      () => client.submitReadingProgress(lessonId, readingBody),
+      0
     );
     readRes = attemptRes;
 
@@ -829,10 +895,43 @@ export async function completeLessonVideo(params: {
   // Use exact millisecond target (+250ms clock-skew margin) instead of +2s integer rounding waste!
   const targetWatchMs =
     durationTime > 0
-      ? Math.ceil(((durationTime * (minWatchPercent / 100)) / 3) * 1000) + 250
+      ? Math.ceil(((durationTime * (minWatchPercent / 100)) / 3) * 1000) + 350
       : 0;
   const targetWatchSec = Math.ceil(targetWatchMs / 1000);
   const targetReadyAtMs = createdAtMs + targetWatchMs;
+
+  // If video has NO in-video quiz questions and timer hasn't reached the 3x server threshold yet,
+  // wait directly to targetReadyAtMs BEFORE firing POST /video so we submit ONCE cleanly without triggering rate-limits!
+  if (
+    waitForVideoDone &&
+    videoQuestions.length === 0 &&
+    targetReadyAtMs - Date.now() > 1500 &&
+    !isAborted()
+  ) {
+    usedSmartTargetWait = true;
+    let remMs = Math.min(targetReadyAtMs - Date.now(), maxVideoWaitSec * 1000);
+    while (remMs > 0 && !isAborted()) {
+      const curElapsedSec = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
+      const remSecDisplay = Math.max(1, Math.ceil(remMs / 1000));
+      onEvent({
+        type: "wait",
+        sessionId,
+        lessonId,
+        lessonName,
+        waitedSec: curElapsedSec,
+        maxWaitSec: targetWatchSec,
+        nextRetryInSec: remSecDisplay,
+        attempt: 0,
+        message: `${labelPrefix} · Video ${durationTime}s · Chờ đúng ngưỡng 3×: ${curElapsedSec}s/${targetWatchSec}s (còn ${remSecDisplay}s — nộp 1 lần chuẩn)...`,
+      });
+      const tickMs = Math.min(5000, remMs);
+      await abortableSleep(tickMs, isAborted);
+      remMs = Math.min(
+        Math.max(0, targetReadyAtMs - Date.now()),
+        Math.max(0, maxVideoWaitSec * 1000 - (Date.now() - videoLoopStart))
+      );
+    }
+  }
 
   while (!isAborted() && !shouldStop && !videoDone) {
     attemptNum += 1;
@@ -943,6 +1042,17 @@ export async function completeLessonVideo(params: {
           reason: `Bỏ qua Video (${vidRes.error})`,
         });
         break;
+      }
+      if (isTransientNetworkOrRateError(vidRes.status, vidRes.error) && attemptNum <= 4) {
+        onEvent({
+          type: "wait",
+          sessionId,
+          lessonId,
+          lessonName,
+          message: `${labelPrefix} · Server LMS tạm bận (HTTP ${vidRes.status || "network"}) — tự chờ 2.5s rồi nộp lại Video...`,
+        });
+        await abortableSleep(2500, isAborted);
+        continue;
       }
       failed += 1;
       if (stopOnError) shouldStop = true;
@@ -1260,7 +1370,7 @@ export async function runCourseAutoSync(
     }
 
     const remainingBudget = Math.max(1, maxSessions - sessionsProcessed);
-    const MAX_PARALLEL_SESSIONS = 4;
+    const MAX_PARALLEL_SESSIONS = 2;
     const readySessions = state.sessions
       .filter((s) => !s.locked && !s.completed && !attemptedSessionIds.has(s.id))
       .slice(0, Math.min(remainingBudget, MAX_PARALLEL_SESSIONS));
@@ -1357,8 +1467,7 @@ export async function runCourseAutoSync(
       (l) => l?.id && !l.completed && !l.locked && (l.status ?? "").toUpperCase() !== "LOCKED"
     );
     if (opts.steps.openLesson && unlockedPendingLessons.length > 0 && !checkAborted() && !shouldStop) {
-      await Promise.all(
-        unlockedPendingLessons.map(async (l) => {
+      await runWithConcurrency(unlockedPendingLessons, 3, 150, async (l) => {
           executed += 1;
           const openRes = await traceCall(
             {
@@ -1414,8 +1523,7 @@ export async function runCourseAutoSync(
               });
             }
           }
-        })
-      );
+        });
     }
 
     // SPEED BOOST 2: Kick off session-level Flashcard Deck in parallel right away!
@@ -2028,9 +2136,9 @@ export async function runCourseAutoSync(
       for (const item of initialParallelBatch) {
         processedLessonIds.add(item.lesson.id);
       }
-      await Promise.all(
-        initialParallelBatch.map(({ lesson, lIdx }) => processSingleLesson(lesson, lIdx))
-      );
+      await runWithConcurrency(initialParallelBatch, 3, 180, async ({ lesson, lIdx }) => {
+        await processSingleLesson(lesson, lIdx);
+      });
     }
 
     for (let lIdx = 0; lIdx < lessons.length && !checkAborted() && !shouldStop; lIdx += 1) {
@@ -2081,9 +2189,9 @@ export async function runCourseAutoSync(
       }
     };
 
-    await Promise.all(
-      readySessions.map((sess, idx) => processSingleSession(sess, batchStartIdx + idx + 1))
-    );
+    await runWithConcurrency(readySessions, MAX_PARALLEL_SESSIONS, 250, async (sess, idx) => {
+      await processSingleSession(sess, batchStartIdx + idx + 1);
+    });
 
     const verifyAfter = await fetchLatestCourseState(cachedSessionsList);
     for (const sess of readySessions) {

@@ -43,6 +43,11 @@ import type {
   StudentProfile,
   UnlockRunState,
 } from "../types";
+import {
+  estimateCourseRemainingSec,
+  estimateSessionRemainingSec,
+  formatEtaMinutes,
+} from "../unlockEta";
 
 interface SessionWorkspaceProps {
   forceHome?: boolean;
@@ -456,6 +461,16 @@ export function SessionWorkspace({
                   <span>{courseSyncRun.currentSessionLabel || "Đang xử lý..."}</span>
                 </div>
                 <div className="btn-group">
+                  {courseSyncRun.running && (() => {
+                    const eta = formatEtaMinutes(
+                      estimateCourseRemainingSec(sessions, syncConfig.maxSessions)
+                    );
+                    return (
+                      <span className="badge badge-accent" title={`Dự kiến hoàn thành lúc ${eta.finishAtLabel}`}>
+                        <Clock size={10} /> Còn {eta.durationLabel} (~{eta.finishAtLabel})
+                      </span>
+                    );
+                  })()}
                   <span className="badge badge-success">+{courseSyncRun.sessionsCompletedNow} buổi</span>
                   <span className="badge">OK: {courseSyncRun.succeeded}</span>
                   {courseSyncRun.failed > 0 && (
@@ -490,6 +505,17 @@ export function SessionWorkspace({
                   <span>{unlockRun.sessionName}</span>
                 </div>
                 <div className="btn-group">
+                  {unlockRun.running && (() => {
+                    const activeSess = sessions.find((s) => s.id === unlockRun.sessionId);
+                    const eta = formatEtaMinutes(
+                      activeSess ? estimateSessionRemainingSec(activeSess) : 90
+                    );
+                    return (
+                      <span className="badge badge-accent" title={`Dự kiến hoàn thành lúc ${eta.finishAtLabel}`}>
+                        <Clock size={10} /> Còn {eta.durationLabel} (~{eta.finishAtLabel})
+                      </span>
+                    );
+                  })()}
                   <span className="badge badge-success">OK: {unlockRun.succeeded}</span>
                   {unlockRun.failed > 0 && <span className="badge badge-danger">Lỗi: {unlockRun.failed}</span>}
                   {unlockRun.durationMs !== undefined && (
