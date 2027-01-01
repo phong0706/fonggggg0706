@@ -1259,11 +1259,13 @@ export async function runCourseAutoSync(
       }
     }
 
-    const nextSession = state.sessions.find(
-      (s) => !s.locked && !s.completed && !attemptedSessionIds.has(s.id)
-    );
+    const remainingBudget = Math.max(1, maxSessions - sessionsProcessed);
+    const MAX_PARALLEL_SESSIONS = 4;
+    const readySessions = state.sessions
+      .filter((s) => !s.locked && !s.completed && !attemptedSessionIds.has(s.id))
+      .slice(0, Math.min(remainingBudget, MAX_PARALLEL_SESSIONS));
 
-    if (!nextSession) {
+    if (readySessions.length === 0) {
       const remainingLocked = state.sessions.filter((s) => s.locked).length;
       const remainingIncomplete = state.sessions.filter((s) => !s.completed).length;
       sendEvent({
@@ -1278,20 +1280,37 @@ export async function runCourseAutoSync(
       break;
     }
 
-    attemptedSessionIds.add(nextSession.id);
-    sessionsProcessed += 1;
+    const batchStartIdx = sessionsProcessed;
+    for (const s of readySessions) {
+      attemptedSessionIds.add(s.id);
+    }
+    sessionsProcessed += readySessions.length;
 
-    sendEvent({
-      type: "session-start",
-      sessionId: nextSession.id,
-      sessionName: nextSession.name,
-      position: nextSession.position,
-      sessionIndex: sessionsProcessed,
-      totalLessons: nextSession.lessons.length,
-    });
+    if (readySessions.length > 1) {
+      const labels = readySessions.map((s) => `S${s.position}`).join(", ");
+      sendEvent({
+        type: "status",
+        message: `⚡ Phát hiện ${readySessions.length} buổi đang mở (${labels}) — chạy song song toàn bộ video & bài học cùng lúc!`,
+      });
+    }
 
-    let lessons = nextSession.lessons;
-    let practices = nextSession.practices;
+    const processSingleSession = async (
+      nextSession: NormalizedSession,
+      sessionIndex: number
+    ): Promise<void> => {
+      if (checkAborted() || shouldStop) return;
+
+      sendEvent({
+        type: "session-start",
+        sessionId: nextSession.id,
+        sessionName: nextSession.name,
+        position: nextSession.position,
+        sessionIndex,
+        totalLessons: nextSession.lessons.length,
+      });
+
+      let lessons = nextSession.lessons;
+      let practices = nextSession.practices;
     if (lessons.length === 0 || opts.steps.submitPractice) {
       executed += 1;
       const detailCall = await traceCall(
@@ -2025,61 +2044,68 @@ export async function runCourseAutoSync(
       await sessionFlashcardPromise;
     }
 
-    if (opts.steps.submitPractice && practices.length > 0 && !checkAborted() && !shouldStop) {
-      for (const practice of practices) {
-        if (!practice?.id || practice.completed) continue;
-        executed += 1;
-        const pBody = interpolatePayload(
-          opts.payloadTemplates.practice ?? { answers: [], isCompleted: true },
-          {
+      if (opts.steps.submitPractice && practices.length > 0 && !checkAborted() && !shouldStop) {
+        for (const practice of practices) {
+          if (!practice?.id || practice.completed) continue;
+          executed += 1;
+          const pBody = interpolatePayload(
+            opts.payloadTemplates.practice ?? { answers: [], isCompleted: true },
+            {
+              sessionId: nextSession.id,
+              practiceId: practice.id,
+              courseId: opts.courseId,
+            }
+          );
+          const pRes = await traceCall(
+            {
+              label: `S${nextSession.position} · Practice · ${practice.name}`,
+              method: "POST",
+              endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_PRACTICE(
+                nextSession.id,
+                practice.id
+              ),
+              requestBody: pBody,
+            },
+            () => client.submitPracticeProgress(nextSession.id, practice.id, pBody)
+          );
+          if (pRes.ok) succeeded += 1;
+          else failed += 1;
+          sendEvent({
+            type: "step",
+            action: "practice",
             sessionId: nextSession.id,
             practiceId: practice.id,
-            courseId: opts.courseId,
-          }
-        );
-        const pRes = await traceCall(
-          {
-            label: `S${nextSession.position} · Practice · ${practice.name}`,
-            method: "POST",
-            endpoint: API_ENDPOINTS.STUDENT.PROGRESS_SUBMIT_PRACTICE(
-              nextSession.id,
-              practice.id
-            ),
-            requestBody: pBody,
-          },
-          () => client.submitPracticeProgress(nextSession.id, practice.id, pBody)
-        );
-        if (pRes.ok) succeeded += 1;
-        else failed += 1;
-        sendEvent({
-          type: "step",
-          action: "practice",
-          sessionId: nextSession.id,
-          practiceId: practice.id,
-          trace: pRes.trace,
-        });
+            trace: pRes.trace,
+          });
+        }
       }
-    }
+    };
+
+    await Promise.all(
+      readySessions.map((sess, idx) => processSingleSession(sess, batchStartIdx + idx + 1))
+    );
 
     const verifyAfter = await fetchLatestCourseState(cachedSessionsList);
-    const updatedThis = verifyAfter?.sessions.find((s) => s.id === nextSession.id);
-    if (updatedThis?.completed) {
-      sessionsCompletedNow += 1;
-      sendEvent({
-        type: "session-done",
-        sessionId: nextSession.id,
-        sessionName: nextSession.name,
-        position: nextSession.position,
-        completed: true,
-      });
-    } else {
-      sendEvent({
-        type: "session-done",
-        sessionId: nextSession.id,
-        sessionName: nextSession.name,
-        position: nextSession.position,
-        completed: false,
-      });
+    for (const sess of readySessions) {
+      const updatedThis = verifyAfter?.sessions.find((s) => s.id === sess.id);
+      if (updatedThis?.completed) {
+        sessionsCompletedNow += 1;
+        sendEvent({
+          type: "session-done",
+          sessionId: sess.id,
+          sessionName: sess.name,
+          position: sess.position,
+          completed: true,
+        });
+      } else {
+        sendEvent({
+          type: "session-done",
+          sessionId: sess.id,
+          sessionName: sess.name,
+          position: sess.position,
+          completed: false,
+        });
+      }
     }
   }
 

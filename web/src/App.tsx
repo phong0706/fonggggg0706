@@ -1267,12 +1267,20 @@ export default function App() {
               ...prev,
               waitingMessage: event.message ?? "Đang chờ ngưỡng video...",
             }));
+          } else if (event.type === "status" && event.message) {
+            setCourseSyncRun((prev) => ({
+              ...prev,
+              currentStepLabel: event.message || prev.currentStepLabel,
+            }));
           } else if (event.type === "session-done") {
             setCourseSyncRun((prev) => ({
               ...prev,
               sessionsCompletedNow: prev.sessionsCompletedNow + (event.completed ? 1 : 0),
               waitingMessage: null,
             }));
+            if (event.completed) {
+              showToast("success", `✓ Đã unlock xong Buổi S${event.position}: ${event.sessionName}`);
+            }
           } else if (event.type === "done") {
             setCourseSyncRun((prev) => ({
               ...prev,
@@ -1689,6 +1697,164 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Global Floating Live Unlock Progress Card (visible across ALL tabs!) */}
+      {(unlockRun.running || courseSyncRun.running || multiSyncRunning) && (() => {
+        const modeTitle = multiSyncRunning
+          ? `Unlock song song ${multiSyncItems.length} khóa`
+          : courseSyncRun.running
+            ? `Auto-Sync · ${courseSyncRun.currentSessionLabel || "Đang đồng bộ"}`
+            : `Unlock buổi · ${unlockRun.sessionName || "Đang chạy"}`;
+
+        const detailText = multiSyncRunning
+          ? (() => {
+              const doneCnt = multiSyncItems.filter((x) => x.done).length;
+              const activeItem = multiSyncItems.find((x) => !x.done);
+              return activeItem
+                ? `${doneCnt}/${multiSyncItems.length} khóa xong · ${activeItem.courseName}: ${activeItem.waitingMessage || activeItem.status || "Đang chạy..."}`
+                : `${doneCnt}/${multiSyncItems.length} khóa đã hoàn thành`;
+            })()
+          : courseSyncRun.running
+            ? courseSyncRun.waitingMessage || courseSyncRun.currentStepLabel || "Đang xử lý..."
+            : unlockRun.currentLabel || "Đang xử lý...";
+
+        const pct = multiSyncRunning
+          ? multiSyncItems.length > 0
+            ? Math.round(
+                (multiSyncItems.filter((x) => x.done).length / multiSyncItems.length) * 100
+              )
+            : 10
+          : courseSyncRun.running
+            ? courseSyncRun.totalSessions > 0
+              ? Math.min(
+                  99,
+                  Math.round(
+                    ((courseSyncRun.completedTotal + courseSyncRun.sessionsCompletedNow) /
+                      courseSyncRun.totalSessions) *
+                      100
+                  )
+                )
+              : 15
+            : unlockRun.totalLessons > 0
+              ? Math.min(99, Math.round((unlockRun.currentIndex / unlockRun.totalLessons) * 100))
+              : 15;
+
+        const okCount = multiSyncRunning
+          ? multiSyncItems.reduce((a, b) => a + b.sessionsCompletedNow, 0)
+          : courseSyncRun.running
+            ? courseSyncRun.succeeded
+            : unlockRun.succeeded;
+        const failCount = multiSyncRunning
+          ? multiSyncItems.filter((b) => b.hasWarning).length
+          : courseSyncRun.running
+            ? courseSyncRun.failed
+            : unlockRun.failed;
+
+        return (
+          <div
+            style={{
+              position: "fixed",
+              bottom: 46,
+              left: 16,
+              zIndex: 9450,
+              width: "min(400px, calc(100vw - 32px))",
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: "1px solid rgba(56, 189, 248, 0.45)",
+              background: "rgba(15, 23, 42, 0.96)",
+              backdropFilter: "blur(10px)",
+              boxShadow: "0 14px 36px rgba(0, 0, 0, 0.55)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: "#7dd3fc",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                <Loader2 size={13} className="spin" style={{ flexShrink: 0 }} />
+                {modeTitle}
+              </span>
+              <span className="mono" style={{ fontSize: 11, color: "#34d399", fontWeight: 700, flexShrink: 0 }}>
+                {pct}%
+              </span>
+            </div>
+
+            <div
+              style={{
+                height: 5,
+                borderRadius: 99,
+                background: "rgba(148, 163, 184, 0.2)",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.max(8, pct)}%`,
+                  height: "100%",
+                  borderRadius: 99,
+                  background: "linear-gradient(90deg, #38bdf8, #34d399)",
+                  transition: "width 0.35s ease",
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                fontSize: 11.5,
+                color: "#cbd5e1",
+                lineHeight: 1.35,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={detailText}
+            >
+              {detailText}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                OK: <strong style={{ color: "#34d399" }}>{okCount}</strong> · Lỗi:{" "}
+                <strong style={{ color: failCount > 0 ? "#f87171" : "inherit" }}>{failCount}</strong>
+              </span>
+              <div style={{ display: "flex", gap: 6 }}>
+                {activeTab !== "unlock" && (
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={() => setActiveTab("unlock")}
+                  >
+                    Xem tiến trình
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => {
+                    abortRef.current?.abort();
+                    courseSyncAbortRef.current?.abort();
+                    multiSyncAbortRef.current?.abort();
+                  }}
+                >
+                  Dừng
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {toast && (
         <div

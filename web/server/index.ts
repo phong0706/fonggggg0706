@@ -4763,32 +4763,49 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
 
     const targets = forcedTestFile ? [forcedTestFile] : detectedTestFiles;
     if (targets.length === 0) {
+      // No test file present: still verify Python syntax of every .py file so syntax errors are caught!
+      const syntaxErrors: string[] = [];
+      for (const pyRel of pyFiles) {
+        try {
+          await execFileAsync(PYTHON_BIN, ["-m", "py_compile", pyRel], {
+            cwd: tmpDir,
+            timeout: 8_000,
+            maxBuffer: 256 * 1024,
+            windowsHide: true,
+          });
+        } catch (err: unknown) {
+          const e = err as { stderr?: string; message?: string };
+          syntaxErrors.push(`[${pyRel}] ${String(e.stderr || e.message || err).trim()}`);
+        }
+      }
+      const syntaxOk = syntaxErrors.length === 0;
       res.json({
-        ok: true,
-        syntaxOk: true,
+        ok: syntaxOk,
+        syntaxOk,
         ranTestFile: null,
         testRuns: [],
         totalPassedItems: 0,
-        totalFailedItems: 0,
-        exitCode: 0,
-        stdout: "Không có file test có sẵn trong thư mục (chỉ chạy đúng file test sẵn có như kiem_tra.py, test_*.py).",
-        stderr: "",
+        totalFailedItems: syntaxErrors.length,
+        exitCode: syntaxOk ? 0 : 1,
+        stdout: syntaxOk
+          ? `Kiểm tra cú pháp ${pyFiles.length} tệp Python PASS ✓ (chưa có file test như kiem_tra.py / test_*.py).`
+          : "",
+        stderr: syntaxErrors.join("\n"),
         durationMs: Date.now() - startedAt,
       });
       return;
     }
 
-    const env = {
-      ...process.env,
-      PYTHONPATH: tmpDir,
-      PYTHONIOENCODING: "utf-8",
-      PYTHONUTF8: "1",
-    };
-
-    const runPy = async (args: string[], timeoutMs = 10_000) => {
+    const runPyInDir = async (cwdDir: string, args: string[], timeoutMs = 20_000) => {
+      const env = {
+        ...process.env,
+        PYTHONPATH: cwdDir === tmpDir ? tmpDir : `${cwdDir}${path.delimiter}${tmpDir}`,
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1",
+      };
       try {
         const { stdout, stderr } = await execFileAsync(PYTHON_BIN, args, {
-          cwd: tmpDir,
+          cwd: cwdDir,
           timeout: timeoutMs,
           maxBuffer: 1024 * 1024,
           env,
@@ -4822,14 +4839,15 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
         const line = rawLine.trim();
         if (!line) continue;
 
-        if (/^(?:ĐẠT|DAT|PASS|\[PASS\]|✓|✔)\s*[|:\-–]?\s*/i.test(line)) {
-          const clean = line.replace(/^(?:ĐẠT|DAT|PASS|\[PASS\]|✓|✔)\s*[|:\-–]?\s*/i, "").trim();
+        if (/^(?:ĐẠT|DAT|PASS|\[PASS\]|✓|✔|✅)\s*[|:\-–]?\s*/i.test(line)) {
+          const clean = line.replace(/^(?:ĐẠT|DAT|PASS|\[PASS\]|✓|✔|✅)\s*[|:\-–]?\s*/i, "").trim();
           if (clean) passedItems.push(clean);
           continue;
         }
-        if (/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|FAIL|FAILED|\[FAIL\]|✕|✖|✗|LỖI)\s*[|:\-–]?\s*/i.test(line)) {
+        // Only match EXPLICIT test-runner failure markers (never bare "Lỗi: ..." printed by student CLI code!)
+        if (/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|\[FAIL\]|FAIL\s*[|:\-–]|FAILED\s*[|:\-–]|(?:✕|✖|✗|❌)\s*(?:LỖI|FAIL|CHƯA ĐẠT)?\s*[|:\-–]?)/i.test(line)) {
           const clean = line
-            .replace(/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|FAIL|FAILED|\[FAIL\]|✕|✖|✗|LỖI)\s*[|:\-–]?\s*/i, "")
+            .replace(/^(?:KHÔNG ĐẠT|KHONG DAT|CHƯA ĐẠT|CHUA DAT|\[FAIL\]|FAIL\s*[|:\-–]|FAILED\s*[|:\-–]|(?:✕|✖|✗|❌)\s*(?:LỖI|FAIL|CHƯA ĐẠT)?\s*[|:\-–]?)\s*/i, "")
             .trim();
           if (clean) failedItems.push(clean);
           continue;
@@ -4854,7 +4872,7 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
       return { passedItems, failedItems };
     };
 
-    // Run ONLY the exact existing test files as-is (no extra synthetic tests or unrelated file checks)
+    // Run ONLY the exact existing test files as-is (from each test file's own directory so relative imports & main.py work!)
     const testRuns: Array<{
       file: string;
       runner: string;
@@ -4869,8 +4887,9 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
 
     // Minimal runner that ONLY executes existing `def test_*()` functions defined inside the test file (used when pytest isn't installed)
     const callExistingTestFnsCode = [
-      "import importlib.util, inspect, sys, traceback",
+      "import importlib.util, inspect, os, sys, traceback",
       "path = sys.argv[1]",
+      "sys.path.insert(0, os.path.dirname(os.path.abspath(path)))",
       "spec = importlib.util.spec_from_file_location('_user_test_mod', path)",
       "mod = importlib.util.module_from_spec(spec)",
       "spec.loader.exec_module(mod)",
@@ -4890,6 +4909,9 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
 
     for (const tf of targets) {
       const tfStart = Date.now();
+      const absTf = path.resolve(tmpDir, tf);
+      const tfDir = path.dirname(absTf);
+      const tfBase = path.basename(absTf);
       const src = fileContentMap.get(tf) ?? "";
       const usesUnittest = /\b(?:import\s+unittest|from\s+unittest)\b/.test(src);
       const usesPytest = /\bimport\s+pytest\b|\bfrom\s+pytest\b/.test(src);
@@ -4901,18 +4923,18 @@ app.post("/api/homework/test-python", async (req: Request, res: Response) => {
 
       if (usesUnittest) {
         runner = "unittest";
-        runRes = await runPy(["-m", "unittest", "-v", tf]);
+        runRes = await runPyInDir(tfDir, ["-m", "unittest", "-v", tfBase]);
       } else if (usesPytest || (hasDefTest && !hasMainGuard)) {
         // Pytest-style test file (e.g. `def test_...(): assert ...`): run pytest -v, fallback to calling its own test_*() functions
         runner = "pytest";
-        runRes = await runPy(["-m", "pytest", "-v", tf]);
+        runRes = await runPyInDir(tfDir, ["-m", "pytest", "-v", tfBase]);
         if (runRes.exitCode !== 0 && /no module named pytest/i.test(runRes.stderr)) {
           runner = "test-fn";
-          runRes = await runPy(["-c", callExistingTestFnsCode, tf]);
+          runRes = await runPyInDir(tfDir, ["-c", callExistingTestFnsCode, tfBase]);
         }
       } else {
         runner = "python";
-        runRes = await runPy([tf]);
+        runRes = await runPyInDir(tfDir, [tfBase]);
       }
 
       const { passedItems, failedItems } = parseTestOutputItems(runRes.stdout, runRes.stderr);

@@ -768,8 +768,8 @@ async function handleDirectAnalyzeReview(bodyBuffer, res) {
   const userPrompt = [
     `Bài tập: ${body.title || "Bài tập lập trình"}`,
     body.statusLabel ? `Trạng thái: ${body.statusLabel}` : "",
-    `## NHẬN XÉT GIẢNG VIÊN / BÁO CÁO CHẤM:\n${teacherFeedback.slice(0, 3200)}`,
-    body.description ? `## ĐỀ BÀI ĐẦY ĐỦ:\n${String(body.description).slice(0, 3600)}` : "",
+    `## NHẬN XÉT GIẢNG VIÊN / BÁO CÁO CHẤM:\n${teacherFeedback.slice(0, 3500)}`,
+    body.description ? `## ĐỀ BÀI ĐẦY ĐỦ:\n${String(body.description).slice(0, 5500)}` : "",
     `## TOÀN BỘ CODE HIỆN TẠI (ĐÃ ĐÁNH SỐ DÒNG):\n${numberedCodeBlock}`,
   ]
     .filter(Boolean)
@@ -1185,7 +1185,12 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     if (struck) removedPolicyLines.push(line);
     return !struck;
   });
-  const cleanedDesc = cleanedLines.join("\n").slice(0, 4200);
+  const fullCleanDesc = cleanedLines.join("\n");
+  // Keep BOTH top requirements AND bottom sample I/O tables if assignment is very long!
+  const cleanedDesc =
+    fullCleanDesc.length > 7500
+      ? `${fullCleanDesc.slice(0, 4800)}\n...(rút gọn phần giữa)...\n${fullCleanDesc.slice(-2700)}`
+      : fullCleanDesc;
 
   const existingFiles = Array.isArray(body.existingRepoFiles) ? body.existingRepoFiles : [];
   const starterFiles = Array.isArray(body.starterFiles) ? body.starterFiles : [];
@@ -1287,7 +1292,7 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   if (cfFirst || candidates.length === 0) {
     try {
       const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, {
-        maxTokens: editableFileNames.length <= 1 ? 1536 : 2560,
+        maxTokens: editableFileNames.length <= 1 ? 3072 : 4096,
       });
       const rawText = out.text;
       const files = [];
@@ -1340,8 +1345,8 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
 
     if (provider === "gemini" || apiKey.startsWith("AIza")) {
       const base = (cand.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
-      // Speed-first order: fastest healthy Gemini models first, rotating up to 5 on any error/timeout!
-      const models = pickGeminiFastModels(cand.model).slice(0, 5);
+      // High-accuracy + fast order: gemini-3-flash-preview (867ms) -> 3.1/3.5-flash-lite (624ms) -> 2.5-flash
+      const models = (isFixMode ? pickGeminiStrongModels(cand.model) : pickGeminiFastModels(cand.model)).slice(0, 5);
       let gErr = "Gemini thất bại";
       for (const m of models) {
         try {
@@ -1353,9 +1358,12 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                generationConfig: buildFastGeminiGenCfg(m, 4096, false),
+                generationConfig: {
+                  ...buildFastGeminiGenCfg(m, 6144, false),
+                  temperature: 0,
+                },
               }),
-              signal: AbortSignal.timeout(14000),
+              signal: AbortSignal.timeout(18000),
             }
           );
           const d = await r.json().catch(() => null);
@@ -1391,22 +1399,23 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
       let tryModels = ["gpt-5-mini"];
       if (isGroqCand) {
         if (isOpenAiDefault) baseUrl = "https://api.groq.com/openai/v1";
+        // Always prefer accurate 120B/27B over tiny 20B when solving or fixing homework!
         tryModels = isFixMode
-          ? ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-          : ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
+          ? ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+          : ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
       } else if (isCerebrasCand) {
         if (isOpenAiDefault) baseUrl = "https://api.cerebras.ai/v1";
         tryModels = ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"];
       } else if (isGrokCand) {
         if (isOpenAiDefault) baseUrl = "https://api.x.ai/v1";
-        tryModels = pickGrokFastModels(cand.model).slice(0, 3);
+        tryModels = (isFixMode ? pickGrokStrongModels(cand.model) : pickGrokFastModels(cand.model)).slice(0, 3);
       } else {
         if (!baseUrl) baseUrl = "https://api.openai.com/v1";
       }
 
-      // Adaptive budget for Groq 8K TPM free tier (auto-shrinks further on 413!)
-      let promptCap = isGroqCand ? 10500 : 32000;
-      let maxTok = isGroqCand ? 3000 : 4096;
+      // Adaptive budget for Groq 8K TPM free tier; generous 6144 tokens for Cerebras/Grok/OpenAI so code never truncates!
+      let promptCap = isGroqCand ? 11000 : 36000;
+      let maxTok = isGroqCand ? 3600 : 6144;
       let oErr = "AI thất bại";
 
       for (const model of tryModels) {
@@ -1467,6 +1476,21 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     }
     if (files.length === 0) {
       throw new Error("AI không trả về đúng khối ===FILE:...=== — tự động chuyển AI kế tiếp.");
+    }
+    // Truncation / syntax sanity guard: reject cut-off files (unclosed ===FILE: or unbalanced Python triple-quotes)
+    const openFileMarkers = (rawText.match(/===FILE:/gi) || []).length;
+    const closeFileMarkers = (rawText.match(/===END_FILE===/gi) || []).length;
+    if (openFileMarkers > closeFileMarkers && candidates.length > 1) {
+      throw new Error("AI trả về tệp bị cắt cụt (thiếu ===END_FILE===) — tự động chuyển AI kế tiếp.");
+    }
+    for (const f of files) {
+      if (f.path.toLowerCase().endsWith(".py")) {
+        const tqDouble = (f.content.match(/"""/g) || []).length;
+        const tqSingle = (f.content.match(/'''/g) || []).length;
+        if ((tqDouble % 2 !== 0 || tqSingle % 2 !== 0) && candidates.length > 1) {
+          throw new Error(`Tệp ${f.path} bị cắt cụt chuỗi docstring — tự động chuyển AI kế tiếp.`);
+        }
+      }
     }
     // Quality gate: reject incomplete stubs (# TODO / NotImplementedError) in fix mode so a better AI wins!
     if (isFixMode) {
