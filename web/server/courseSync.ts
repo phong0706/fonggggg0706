@@ -723,6 +723,7 @@ export async function completeLessonVideo(params: {
   courseName?: string;
   labelPrefix: string;
   durationTime: number;
+  hasKnownDuration?: boolean;
   minWatchPercent?: number;
   progressCreatedAtMs?: number;
   videoQuestions: QuizQuestionInput[];
@@ -754,6 +755,7 @@ export async function completeLessonVideo(params: {
     courseName,
     labelPrefix,
     durationTime,
+    hasKnownDuration = true,
     videoQuestions,
     existingVideoProgress,
     preSolvedVideoAnswers,
@@ -933,10 +935,10 @@ export async function completeLessonVideo(params: {
   let allVideoQsVerifiedCorrect = videoQuestions.length === 0;
 
   // Empirical Rikkei LMS server formula: elapsed >= (durationTime * minWatchPercent/100) / 3 (3x speed tolerance)
-  // Use exact millisecond target (+250ms clock-skew margin) instead of +2s integer rounding waste!
+  // Only pre-wait before 1st POST /video when real durationTime is reported by API (never blind-sleep 160s on synthetic 600s fallback!).
   const targetWatchMs =
-    durationTime > 0
-      ? Math.ceil(((durationTime * (minWatchPercent / 100)) / 3) * 1000) + 350
+    hasKnownDuration && durationTime > 0
+      ? Math.ceil(((durationTime * (minWatchPercent / 100)) / 3) * 1000) + 250
       : 0;
   const targetWatchSec = Math.ceil(targetWatchMs / 1000);
   const targetReadyAtMs = createdAtMs + targetWatchMs;
@@ -945,8 +947,9 @@ export async function completeLessonVideo(params: {
   // wait directly to targetReadyAtMs BEFORE firing POST /video so we submit ONCE cleanly without triggering rate-limits!
   if (
     waitForVideoDone &&
+    hasKnownDuration &&
     videoQuestions.length === 0 &&
-    targetReadyAtMs - Date.now() > 1500 &&
+    targetReadyAtMs - Date.now() > 1200 &&
     !isAborted()
   ) {
     usedSmartTargetWait = true;
@@ -1346,6 +1349,10 @@ export async function runCourseAutoSync(
 
   const attemptedSessionIds = new Set<string>();
   const completedFlashcardDecks = new Set<string>();
+  // Course-wide pre-open registry for Pipelined createdAt Warm-Up across waves (breaks effective 3x wall!)
+  const coursePreOpenedLessonIds = new Set<string>();
+  const courseOpenedAtByLessonId = new Map<string, number>();
+  const warmedUpSessionIds = new Set<string>();
   let resolvedCourseName = opts.courseName;
   let cachedSessionsList: unknown = undefined;
   let sweptPriorFlashcards = false;
@@ -1411,10 +1418,65 @@ export async function runCourseAutoSync(
     }
 
     const remainingBudget = Math.max(1, maxSessions - sessionsProcessed);
-    const MAX_PARALLEL_SESSIONS = 2;
-    const readySessions = state.sessions
-      .filter((s) => !s.locked && !s.completed && !attemptedSessionIds.has(s.id))
-      .slice(0, Math.min(remainingBudget, MAX_PARALLEL_SESSIONS));
+    const MAX_PARALLEL_SESSIONS = 4;
+    const allUnlockedIncomplete = state.sessions.filter(
+      (s) => !s.locked && !s.completed && !attemptedSessionIds.has(s.id)
+    );
+    const readySessions = allUnlockedIncomplete.slice(
+      0,
+      Math.min(remainingBudget, MAX_PARALLEL_SESSIONS)
+    );
+
+    // PIPELINED createdAt WARM-UP:
+    // While current wave waits on Rikkei's server-side 3x video clock, gently pre-open unlocked lessons
+    // in the next 4 upcoming unlocked sessions so their `progress.createdAt` starts ticking at t=0!
+    // When Wave 2 begins, those videos already have elapsed >= 3x threshold -> 0s wait!
+    const upcomingWarmupBudget = Math.max(0, remainingBudget - readySessions.length);
+    const upcomingSessionsToWarm =
+      opts.steps.openLesson && upcomingWarmupBudget > 0
+        ? allUnlockedIncomplete
+            .slice(readySessions.length, readySessions.length + Math.min(4, upcomingWarmupBudget))
+            .filter((s) => !warmedUpSessionIds.has(s.id))
+        : [];
+    if (upcomingSessionsToWarm.length > 0 && !checkAborted() && !shouldStop) {
+      for (const us of upcomingSessionsToWarm) warmedUpSessionIds.add(us.id);
+      void (async () => {
+        const lessonsToWarm: Array<{ id: string }> = [];
+        for (const us of upcomingSessionsToWarm) {
+          for (const l of us.lessons) {
+            if (
+              l?.id &&
+              !l.completed &&
+              !l.locked &&
+              (l.status ?? "").toUpperCase() !== "LOCKED" &&
+              !coursePreOpenedLessonIds.has(l.id)
+            ) {
+              lessonsToWarm.push({ id: l.id });
+            }
+          }
+        }
+        if (lessonsToWarm.length > 0) {
+          sendEvent({
+            type: "status",
+            message: `🚀 Pipeline Warm-Up: Đang mở trước ${lessonsToWarm.length} bài ở ${upcomingSessionsToWarm.length} buổi kế tiếp để đồng hồ 3× chạy ngầm sẵn (giảm thời gian chờ về 0s)...`,
+          });
+          await runWithConcurrency(lessonsToWarm, 2, 220, async (l) => {
+            if (checkAborted() || shouldStop || coursePreOpenedLessonIds.has(l.id)) return;
+            try {
+              const openData = await client.openLesson(l.id);
+              coursePreOpenedLessonIds.add(l.id);
+              const ts =
+                isRecord(openData) && typeof openData.createdAt === "string"
+                  ? Date.parse(openData.createdAt)
+                  : NaN;
+              courseOpenedAtByLessonId.set(l.id, Number.isFinite(ts) ? ts : Date.now());
+            } catch {
+              // ignore locked/transient warm-up errors; main wave will handle cleanly
+            }
+          });
+        }
+      })();
+    }
 
     if (readySessions.length === 0) {
       const remainingLocked = state.sessions.filter((s) => s.locked).length;
@@ -1501,14 +1563,19 @@ export async function runCourseAutoSync(
     }
 
     // SPEED BOOST 1: Pre-open ONLY currently UNLOCKED incomplete lessons in parallel at t=0
-    // (Never fire POST /open on LOCKED lessons upfront -> prevents translate.Lesson locked errors!)
-    const preOpenedLessonIds = new Set<string>();
-    const openedAtByLessonId = new Map<string, number>();
+    // (Reuses course-wide pipelined pre-open map so warmed-up lessons skip redundant POST /open!)
+    const preOpenedLessonIds = coursePreOpenedLessonIds;
+    const openedAtByLessonId = courseOpenedAtByLessonId;
     const unlockedPendingLessons = lessons.filter(
-      (l) => l?.id && !l.completed && !l.locked && (l.status ?? "").toUpperCase() !== "LOCKED"
+      (l) =>
+        l?.id &&
+        !l.completed &&
+        !l.locked &&
+        (l.status ?? "").toUpperCase() !== "LOCKED" &&
+        !preOpenedLessonIds.has(l.id)
     );
     if (opts.steps.openLesson && unlockedPendingLessons.length > 0 && !checkAborted() && !shouldStop) {
-      await runWithConcurrency(unlockedPendingLessons, 3, 150, async (l) => {
+      await runWithConcurrency(unlockedPendingLessons, 6, 120, async (l) => {
           executed += 1;
           const openRes = await traceCall(
             {
@@ -1777,7 +1844,12 @@ export async function runCourseAutoSync(
         ? studyCreatedAtMs
         : openedAtByLessonId.get(lesson.id) ?? Date.now();
 
-      const durationTime = normLesson?.durationTime ?? lesson.durationTime ?? 600;
+      const rawDurationCandidate = normLesson?.durationTime ?? lesson.durationTime;
+      const hasKnownDuration =
+        typeof rawDurationCandidate === "number" &&
+        Number.isFinite(rawDurationCandidate) &&
+        rawDurationCandidate > 0;
+      const durationTime = hasKnownDuration ? rawDurationCandidate : 600;
       const videoUnavailable = rawLesson.videoUnavailable === true;
       const hasUsableVideo =
         !videoUnavailable &&
@@ -1902,6 +1974,7 @@ export async function runCourseAutoSync(
               courseName: resolvedCourseName,
               labelPrefix: `S${nextSession.position}`,
               durationTime,
+              hasKnownDuration,
               minWatchPercent: videoMinWatchPercent,
               progressCreatedAtMs,
               videoQuestions,
@@ -2177,7 +2250,7 @@ export async function runCourseAutoSync(
       for (const item of initialParallelBatch) {
         processedLessonIds.add(item.lesson.id);
       }
-      await runWithConcurrency(initialParallelBatch, 3, 180, async ({ lesson, lIdx }) => {
+      await runWithConcurrency(initialParallelBatch, 6, 150, async ({ lesson, lIdx }) => {
         await processSingleLesson(lesson, lIdx);
       });
     }

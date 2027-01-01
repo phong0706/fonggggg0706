@@ -2,7 +2,7 @@ import type { MultiCourseProgressItem, NormalizedLesson, NormalizedSession } fro
 
 /**
  * Parallel LPT makespan calculator: simulates `concurrency` parallel workers
- * (matches MAX_PARALLEL_LESSONS = 3 and MAX_PARALLEL_SESSIONS = 2 on backend).
+ * (matches MAX_PARALLEL_LESSONS = 6 and MAX_PARALLEL_SESSIONS = 4 on backend).
  */
 function parallelMakespan(durationsSec: number[], concurrency: number): number {
   const valid = durationsSec.filter((d) => d > 0).sort((a, b) => b - a);
@@ -68,10 +68,10 @@ export function estimateSessionRemainingSec(
     // Session detail not yet loaded: scale by remaining lesson count if known
     const remLessons = Math.max(0, (session.totalLessons || 0) - (session.completedLessons || 0));
     if (remLessons > 0) {
-      // Average lesson at 3x speed (~85s), 3 in parallel if unlocked or sequential if locked
+      // Average lesson at 3x speed (~85s), 6 in parallel if unlocked or sequential if locked
       return session.locked
         ? remLessons * 85
-        : Math.ceil(remLessons / 3) * 85;
+        : Math.ceil(remLessons / 6) * 85;
     }
     return fallbackSessionSec;
   }
@@ -84,7 +84,7 @@ export function estimateSessionRemainingSec(
     if (l.locked) lockedSum += sec;
     else unlockedDurs.push(sec);
   }
-  const unlockedMakespan = parallelMakespan(unlockedDurs, 3);
+  const unlockedMakespan = parallelMakespan(unlockedDurs, 6);
   return unlockedMakespan + lockedSum;
 }
 
@@ -117,7 +117,7 @@ export function estimateCourseRemainingSec(
     if (s.locked) lockedSum += sec;
     else unlockedDurs.push(sec);
   }
-  return parallelMakespan(unlockedDurs, 2) + lockedSum;
+  return parallelMakespan(unlockedDurs, 4) + lockedSum;
 }
 
 /**
