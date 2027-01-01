@@ -5696,26 +5696,53 @@ app.post("/api/github/push", async (req: Request, res: Response) => {
 });
 
 // ----------------------------------------------------------------------------
-// #10 Ephemeral QR Phone Upload Relay (10-minute RAM-only session, max 25MB/file)
+// #10 Ultra-Fast QR Phone Upload Relay (Binary upload + Phone-side JPEG compress + Instant SSE push!)
 // ----------------------------------------------------------------------------
 interface MobileRelayFile {
   id: string;
   name: string;
   mimeType: string;
   size: number;
-  dataBase64: string;
+  buffer: Buffer;
   uploadedAt: number;
 }
-const mobileUploadSessions = new Map<
-  string,
-  { expiresAt: number; label: string; files: MobileRelayFile[] }
->();
+interface MobileRelaySession {
+  expiresAt: number;
+  label: string;
+  files: MobileRelayFile[];
+  sseClients: Set<Response>;
+}
+const mobileUploadSessions = new Map<string, MobileRelaySession>();
 
 function pruneMobileUploadSessions() {
   const now = Date.now();
   for (const [token, sess] of mobileUploadSessions.entries()) {
     if (sess.expiresAt <= now) {
+      for (const client of sess.sseClients) {
+        try {
+          client.end();
+        } catch {
+          // ignore
+        }
+      }
       mobileUploadSessions.delete(token);
+    }
+  }
+}
+
+function broadcastMobileFileEvent(sess: MobileRelaySession, item: MobileRelayFile) {
+  const payload = `event: file\ndata: ${JSON.stringify({
+    id: item.id,
+    name: item.name,
+    mimeType: item.mimeType,
+    size: item.size,
+    uploadedAt: item.uploadedAt,
+  })}\n\n`;
+  for (const client of sess.sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sess.sseClients.delete(client);
     }
   }
 }
@@ -5725,10 +5752,56 @@ app.post("/api/lang/mobile-session", (req: Request, res: Response) => {
   const token = crypto.randomBytes(12).toString("hex");
   const expiresAt = Date.now() + 10 * 60_000;
   const label = String((req.body as { label?: string } | undefined)?.label || "Bài tập Ngoại ngữ").slice(0, 100);
-  mobileUploadSessions.set(token, { expiresAt, label, files: [] });
+  mobileUploadSessions.set(token, { expiresAt, label, files: [], sseClients: new Set() });
   res.json({ ok: true, token, expiresAt });
 });
 
+// Instant SSE push stream (0ms polling delay when phone uploads!)
+app.get("/api/lang/mobile-session/:token/stream", (req: Request, res: Response) => {
+  pruneMobileUploadSessions();
+  const token = String(req.params.token || "").trim();
+  const sess = mobileUploadSessions.get(token);
+  if (!sess) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+  res.write(`event: ready\ndata: {"ok":true}\n\n`);
+
+  sess.sseClients.add(res);
+  // Flush any already-queued files immediately
+  for (const item of sess.files) {
+    res.write(
+      `event: file\ndata: ${JSON.stringify({
+        id: item.id,
+        name: item.name,
+        mimeType: item.mimeType,
+        size: item.size,
+        uploadedAt: item.uploadedAt,
+      })}\n\n`
+    );
+  }
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(`: ping\n\n`);
+    } catch {
+      clearInterval(keepAlive);
+      sess.sseClients.delete(res);
+    }
+  }, 20_000);
+
+  req.on("close", () => {
+    clearInterval(keepAlive);
+    sess.sseClients.delete(res);
+  });
+});
+
+// Metadata list fallback
 app.get("/api/lang/mobile-session/:token/files", (req: Request, res: Response) => {
   pruneMobileUploadSessions();
   const token = String(req.params.token || "").trim();
@@ -5737,13 +5810,93 @@ app.get("/api/lang/mobile-session/:token/files", (req: Request, res: Response) =
     res.status(404).json({ ok: false, error: "Phiên QR đã hết hạn hoặc không tồn tại." });
     return;
   }
-  const files = [...sess.files];
-  if (req.query.consume === "1") {
-    sess.files = [];
-  }
-  res.json({ ok: true, files, expiresAt: sess.expiresAt });
+  const metas = sess.files.map((f) => ({
+    id: f.id,
+    name: f.name,
+    mimeType: f.mimeType,
+    size: f.size,
+    uploadedAt: f.uploadedAt,
+  }));
+  res.json({ ok: true, files: metas, expiresAt: sess.expiresAt });
 });
 
+// Zero-Base64 raw binary file download for desktop
+app.get("/api/lang/mobile-session/:token/file/:fileId", (req: Request, res: Response) => {
+  pruneMobileUploadSessions();
+  const token = String(req.params.token || "").trim();
+  const fileId = String(req.params.fileId || "").trim();
+  const sess = mobileUploadSessions.get(token);
+  if (!sess) {
+    res.status(404).end();
+    return;
+  }
+  const idx = sess.files.findIndex((f) => f.id === fileId);
+  if (idx === -1) {
+    res.status(404).end();
+    return;
+  }
+  const item = sess.files[idx];
+  if (req.query.consume === "1") {
+    sess.files.splice(idx, 1);
+  }
+  res.setHeader("Content-Type", item.mimeType || "application/octet-stream");
+  res.setHeader("Cache-Control", "no-store");
+  res.send(item.buffer);
+});
+
+// Ultra-fast RAW binary upload endpoint (zero Base64 bloat!)
+app.post(
+  "/api/lang/mobile-session/:token/upload-raw",
+  express.raw({ type: "*/*", limit: "26mb" }),
+  (req: Request, res: Response) => {
+    pruneMobileUploadSessions();
+    const token = String(req.params.token || "").trim();
+    const sess = mobileUploadSessions.get(token);
+    if (!sess) {
+      res.status(404).json({ ok: false, error: "Phiên QR đã hết hạn. Hãy tạo lại mã QR mới trên máy tính." });
+      return;
+    }
+    const rawBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (rawBuf.length === 0) {
+      res.status(400).json({ ok: false, error: "File tải lên bị rỗng." });
+      return;
+    }
+    if (rawBuf.length > 25 * 1024 * 1024) {
+      res.status(413).json({ ok: false, error: "File vượt quá giới hạn 25MB." });
+      return;
+    }
+    if (sess.files.length >= 16) {
+      res.status(400).json({ ok: false, error: "Tối đa 16 file mỗi phiên QR." });
+      return;
+    }
+    const rawNameHeader = String(req.headers["x-file-name"] || "mobile_upload.jpg");
+    let decodedName = rawNameHeader;
+    try {
+      decodedName = decodeURIComponent(rawNameHeader);
+    } catch {
+      // keep raw
+    }
+    const name = decodedName.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120);
+    const mimeType = String(req.headers["x-file-type"] || req.headers["content-type"] || "application/octet-stream")
+      .split(";")[0]
+      .trim()
+      .slice(0, 80);
+
+    const item: MobileRelayFile = {
+      id: crypto.randomUUID(),
+      name,
+      mimeType,
+      size: rawBuf.length,
+      buffer: rawBuf,
+      uploadedAt: Date.now(),
+    };
+    sess.files.push(item);
+    broadcastMobileFileEvent(sess, item);
+    res.json({ ok: true, id: item.id, name: item.name, size: item.size });
+  }
+);
+
+// Legacy JSON/base64 upload fallback
 app.post("/api/lang/mobile-session/:token/upload", (req: Request, res: Response) => {
   pruneMobileUploadSessions();
   const token = String(req.params.token || "").trim();
@@ -5760,24 +5913,21 @@ app.post("/api/lang/mobile-session/:token/upload", (req: Request, res: Response)
     res.status(400).json({ ok: false, error: "File tải lên bị rỗng." });
     return;
   }
-  const approxBytes = Math.floor((dataBase64.length * 3) / 4);
-  if (approxBytes > 25 * 1024 * 1024) {
+  const buffer = Buffer.from(dataBase64, "base64");
+  if (buffer.length > 25 * 1024 * 1024) {
     res.status(413).json({ ok: false, error: "File vượt quá giới hạn 25MB." });
-    return;
-  }
-  if (sess.files.length >= 12) {
-    res.status(400).json({ ok: false, error: "Tối đa 12 file mỗi phiên QR." });
     return;
   }
   const item: MobileRelayFile = {
     id: crypto.randomUUID(),
     name,
     mimeType,
-    size: approxBytes,
-    dataBase64,
+    size: buffer.length,
+    buffer,
     uploadedAt: Date.now(),
   };
   sess.files.push(item);
+  broadcastMobileFileEvent(sess, item);
   res.json({ ok: true, id: item.id, name: item.name, size: item.size });
 });
 
@@ -5791,7 +5941,7 @@ app.get("/api/lang/mobile-page/:token", (req: Request, res: Response) => {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>TINH HOA RIKKEI · Gửi file từ Điện Thoại</title>
+<title>TINH HOA RIKKEI · Gửi nhanh từ Điện Thoại</title>
 <style>
   body{margin:0;padding:20px;background:#080b12;color:#f1f5f9;font-family:Inter,system-ui,sans-serif;}
   .card{max-width:440px;margin:0 auto;padding:20px;border-radius:16px;background:#111624;border:1px solid rgba(255,255,255,.1);}
@@ -5805,37 +5955,77 @@ app.get("/api/lang/mobile-page/:token", (req: Request, res: Response) => {
 </head>
 <body>
 <div class="card">
-  <h2>📱 Gửi Voice / Ảnh vở sang Máy tính</h2>
-  <p>Bài: <strong>${label}</strong><br/>Chọn chụp ảnh vở viết tay hoặc tải file ghi âm từ điện thoại — máy tính sẽ nhận ngay sau 1 giây.</p>
+  <h2>⚡ Gửi Siêu Tốc sang Máy tính</h2>
+  <p>Bài: <strong>${label}</strong><br/>Ảnh chụp tự động nén siêu nhẹ (~200KB) &amp; đẩy thẳng sang máy tính trong chưa đầy 1 giây.</p>
   <label class="btn btn-w">📷 Chụp / Chọn ảnh vở viết tay<input id="cam" type="file" accept="image/*" capture="environment" multiple style="display:none"/></label>
   <label class="btn btn-s">🎙️ Chọn file ghi âm / PDF<input id="aud" type="file" accept="audio/*,.pdf,.m4a,.mp3,.wav" multiple style="display:none"/></label>
-  <div id="log">${sess ? "Sẵn sàng gửi file..." : "⚠️ Phiên QR đã hết hạn — hãy tạo mã mới trên máy tính."}</div>
+  <div id="log">${sess ? "Sẵn sàng gửi siêu tốc..." : "⚠️ Phiên QR đã hết hạn — hãy tạo mã mới trên máy tính."}</div>
 </div>
 <script>
 const token = ${JSON.stringify(token)};
 const logEl = document.getElementById("log");
-async function sendFiles(list){
-  for(const f of list){
-    logEl.style.color="#a5b4fc";
-    logEl.textContent="Đang gửi " + f.name + "...";
-    const buf = await f.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for(let i=0;i<bytes.length;i++) bin += String.fromCharCode(bytes[i]);
-    const dataBase64 = btoa(bin);
-    const r = await fetch("/api/lang/mobile-session/" + token + "/upload", {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({name:f.name,mimeType:f.type||"application/octet-stream",dataBase64})
-    });
-    const j = await r.json();
-    if(!j.ok){ logEl.style.color="#f87171"; logEl.textContent="Lỗi: " + (j.error||"Thất bại"); return; }
-    logEl.style.color="#6ee7b7";
-    logEl.textContent="✓ Đã gửi " + f.name + " sang máy tính thành công!";
+
+async function compressImageOnPhone(file) {
+  if (!file.type || !file.type.startsWith("image/") || file.size < 260000) {
+    return { blob: file, name: file.name, type: file.type || "application/octet-stream" };
+  }
+  try {
+    const bmp = await createImageBitmap(file);
+    const maxDim = 1600;
+    let w = bmp.width, h = bmp.height;
+    if (w > maxDim || h > maxDim) {
+      const s = Math.min(maxDim / w, maxDim / h);
+      w = Math.max(1, Math.round(w * s));
+      h = Math.max(1, Math.round(h * s));
+    }
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(bmp, 0, 0, w, h);
+    bmp.close();
+    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.82));
+    if (blob && blob.size < file.size) {
+      return { blob, name: file.name.replace(/\\.[^.]+$/, "") + ".jpg", type: "image/jpeg" };
+    }
+  } catch {}
+  return { blob: file, name: file.name, type: file.type || "application/octet-stream" };
+}
+
+async function sendFiles(list) {
+  const arr = Array.from(list || []);
+  if (!arr.length) return;
+  const t0 = performance.now();
+  logEl.style.color = "#a5b4fc";
+  logEl.textContent = "⚡ Đang nén & gửi " + arr.length + " tệp song song...";
+  try {
+    let totalKb = 0;
+    await Promise.all(arr.map(async (f) => {
+      const ready = await compressImageOnPhone(f);
+      totalKb += Math.round(ready.blob.size / 1024);
+      const r = await fetch("/api/lang/mobile-session/" + token + "/upload-raw", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": encodeURIComponent(ready.name),
+          "X-File-Type": ready.type
+        },
+        body: ready.blob
+      });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || "Upload lỗi");
+    }));
+    const sec = ((performance.now() - t0) / 1000).toFixed(2);
+    logEl.style.color = "#6ee7b7";
+    logEl.textContent = "✓ Đã gửi " + arr.length + " tệp (" + totalKb + " KB) trong " + sec + "s!";
+  } catch (err) {
+    logEl.style.color = "#f87171";
+    logEl.textContent = "Lỗi: " + (err && err.message ? err.message : String(err));
   }
 }
-document.getElementById("cam").addEventListener("change", e => sendFiles(e.target.files));
-document.getElementById("aud").addEventListener("change", e => sendFiles(e.target.files));
+document.getElementById("cam").addEventListener("change", e => { sendFiles(e.target.files); e.target.value = ""; });
+document.getElementById("aud").addEventListener("change", e => { sendFiles(e.target.files); e.target.value = ""; });
 </script>
 </body>
 </html>`);

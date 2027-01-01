@@ -256,55 +256,93 @@ export function LanguageDriveStudio({
     return () => window.clearInterval(id);
   }, [teleprompterOn, isRecording, isPaused, teleprompterSpeed]);
 
-  // #10: Poll QR Phone Upload Relay every 2.5s while QR panel is open
+  // #10: Instant SSE Push Stream + Zero-Base64 Binary Download (sub-second sync from phone!)
   useEffect(() => {
     if (!qrSession) return;
-    const poll = async () => {
+    const seenIds = new Set<string>();
+    let disposed = false;
+
+    const pullBinaryFile = async (meta: { id: string; name: string; mimeType: string; size: number }) => {
+      if (disposed || seenIds.has(meta.id)) return;
+      seenIds.add(meta.id);
       try {
         const res = await fetch(
-          resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/files?consume=1`)
+          resolveApiUrl(
+            `/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/file/${encodeURIComponent(meta.id)}?consume=1`
+          )
+        );
+        if (!res.ok || disposed) return;
+        const blob = await res.blob();
+        const mime = meta.mimeType || blob.type || "application/octet-stream";
+        const item: StagedAttachment = {
+          id: `ph-${meta.id}`,
+          name: meta.name,
+          mimeType: mime,
+          size: blob.size,
+          blob,
+          previewUrl:
+            mime.startsWith("audio/") || mime.startsWith("image/")
+              ? URL.createObjectURL(blob)
+              : undefined,
+          source: "phone",
+        };
+        setAttachments((prev) => [...prev, item]);
+        onToast("success", `⚡ Đã nhận ${meta.name} (${formatBytes(blob.size)}) từ Điện thoại!`);
+      } catch {
+        seenIds.delete(meta.id);
+      }
+    };
+
+    // 1. Primary: Instant SSE push (0ms polling delay!)
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(
+        resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/stream`)
+      );
+      es.addEventListener("file", (ev) => {
+        try {
+          const meta = JSON.parse((ev as MessageEvent).data) as {
+            id: string;
+            name: string;
+            mimeType: string;
+            size: number;
+          };
+          void pullBinaryFile(meta);
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      });
+    } catch {
+      es = null;
+    }
+
+    // 2. Lightweight fallback poll (every 3.5s) in case proxy buffers SSE
+    const fallbackPoll = async () => {
+      try {
+        const res = await fetch(
+          resolveApiUrl(`/api/lang/mobile-session/${encodeURIComponent(qrSession.token)}/files`)
         );
         if (!res.ok) return;
         const rawText = await res.text();
         if (!rawText || rawText.trim().startsWith("<")) return;
         const data = JSON.parse(rawText) as {
           ok?: boolean;
-          files?: Array<{
-            id: string;
-            name: string;
-            mimeType: string;
-            size: number;
-            dataBase64: string;
-          }>;
+          files?: Array<{ id: string; name: string; mimeType: string; size: number }>;
         };
         if (data.ok && data.files && data.files.length > 0) {
-          const added: StagedAttachment[] = data.files.map((f) => {
-            const bin = atob(f.dataBase64);
-            const bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-            const blob = new Blob([bytes], { type: f.mimeType || "application/octet-stream" });
-            return {
-              id: `ph-${f.id}`,
-              name: f.name,
-              mimeType: f.mimeType || "application/octet-stream",
-              size: blob.size,
-              blob,
-              previewUrl:
-                f.mimeType.startsWith("audio/") || f.mimeType.startsWith("image/")
-                  ? URL.createObjectURL(blob)
-                  : undefined,
-              source: "phone",
-            };
-          });
-          setAttachments((prev) => [...prev, ...added]);
-          onToast("success", `📱 Đã nhận ${added.length} tệp từ Điện thoại!`);
+          await Promise.all(data.files.map((m) => pullBinaryFile(m)));
         }
       } catch {
         // ignore transient poll errors
       }
     };
-    const timer = window.setInterval(() => void poll(), 2500);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => void fallbackPoll(), 3500);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      if (es) es.close();
+    };
   }, [qrSession, onToast]);
 
   // Cleanup recorder, waveform & speech recognizer on unmount
@@ -1111,7 +1149,7 @@ export function LanguageDriveStudio({
         {qrSession && (
           <div className="lang-qr-panel">
             <img
-              src={`https://api.qrserver.com/v1/create-qr-code/?size=136x136&data=${encodeURIComponent(qrSession.url)}`}
+              src={`https://api.qrserver.com/v1/create-qr-code/?size=140x140&ecc=L&margin=4&data=${encodeURIComponent(qrSession.url)}`}
               alt="QR tải file từ điện thoại"
               className="lang-qr-img"
             />
