@@ -40,7 +40,7 @@ const RAW_API_BASE = (
 // Endpoints handled directly by Vercel Serverless (`web/api/proxy.js`) at ~0.2-3s with ZERO Render hop.
 // Always route these to same-origin `/api/...` even when `VITE_API_URL` (Render) is configured!
 const SAME_ORIGIN_SERVERLESS_RE =
-  /^\/api\/(?:auth\/verify|github\/fetch-starter|ai\/(?:default-status|code-complete|inline-edit|analyze-review|solve-homework|benchmark-gemini|benchmark-grok|benchmark-cerebras)|lms\/courses\/[^/]+\/homeworks-scan)(?:\?|$)/;
+  /^\/api\/(?:auth\/verify|pttc1\/(?:login|verify|courses)|github\/fetch-starter|ai\/(?:default-status|code-complete|inline-edit|analyze-review|solve-homework|benchmark-gemini|benchmark-grok|benchmark-cerebras)|lms\/courses\/[^/]+\/homeworks-scan)(?:\?|$)/;
 
 export function resolveApiUrl(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;

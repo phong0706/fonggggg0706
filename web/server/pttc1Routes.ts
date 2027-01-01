@@ -720,6 +720,7 @@ export function registerPttc1Routes(app: Express): void {
     let skipped = 0;
     let newlyCompleted = 0;
     let completedCounter = 0;
+    let totalPlanned = 0;
 
     try {
       const effectiveAuth = turboParallel ? { ...auth, delayMs: 0 } : auth;
@@ -731,8 +732,6 @@ export function registerPttc1Routes(app: Express): void {
         message: `Đang tải cấu trúc khóa học #${courseId} từ ${effectiveAuth.baseUrl}...`,
       });
 
-      // Fetch initial state & pre-warm sesskey (getCourseState already calls refreshSesskey internally if needed,
-      // and we capture sesskey once so ALL parallel quizzes reuse it with 0 extra round-trips!)
       const [sesskey, initialState] = await Promise.all([
         client.refreshSesskey(),
         client.getCourseState(courseId),
@@ -740,294 +739,319 @@ export function registerPttc1Routes(app: Express): void {
       const effectiveAuthWithSesskey = { ...effectiveAuth, sesskey };
       send({ type: "state", state: initialState });
 
-      const sectionTitleById = new Map<number, string>(
-        initialState.sections.map((s) => [s.id, s.title || `Chương ${s.number}`])
-      );
-
-      let candidates: CourseModule[] = [];
-      if (mode === "module" && targetCmId) {
-        candidates = initialState.modules.filter((m) => m.id === targetCmId);
-      } else if (mode === "section" && targetSectionId !== undefined) {
-        const sec = initialState.sections.find(
-          (s) => s.id === targetSectionId || s.number === targetSectionId
-        );
-        candidates = sec ? sec.modules : [];
-      } else if (mode === "sections" && targetSectionIds.length > 0) {
-        const idSet = new Set(targetSectionIds);
-        candidates = initialState.sections
-          .filter((s) => idSet.has(s.id) || idSet.has(s.number))
-          .flatMap((s) => s.modules);
-      } else {
-        candidates = initialState.modules;
-      }
-
-      // Filter to actionable modules
-      const queue = candidates.filter((m) => {
-        if (!m.visible || !m.userVisible) return false;
-        if (m.module === "label") return false;
-        if (!force && m.isOverallComplete) return false;
-        if (mode !== "module" && !m.isTrackedUser && !force) return false;
-        return true;
-      });
-
-      if (queue.length === 0) {
-        send({
-          type: "status",
-          level: "success",
-          message: "Không có bài học nào cần unlock (tất cả mục được theo dõi đã hoàn thành).",
-        });
-        send({
-          type: "done",
-          aborted: false,
-          total: 0,
-          succeeded: 0,
-          failed: 0,
-          skipped: candidates.length,
-          newlyCompleted: 0,
-          durationMs: Date.now() - runStartedAt,
-          state: initialState,
-        });
-        res.end();
-        return;
-      }
-
-      const fastQueue = queue.filter(
-        (m) => m.module !== "quiz" && !(m.module === "forum" && autoForum)
-      );
-      const aiQueue = queue.filter(
-        (m) => m.module === "quiz" || (m.module === "forum" && autoForum)
-      );
-
-      send({
-        type: "plan",
-        total: queue.length,
-        mode,
-        message: `Bắt đầu unlock ${queue.length} hoạt động (${turboParallel ? "Turbo song song 8 luồng" : "tuần tự"} · ${fastQueue.length} nhanh, ${aiQueue.length} AI Forum/Quiz)...`,
-      });
-
       const beforeCompletedIds = new Set(
         initialState.modules.filter((m) => m.isOverallComplete).map((m) => m.id)
       );
 
-      const processModule = async (mod: CourseModule): Promise<void> => {
-        if (aborted) return;
-        const modStartedAt = Date.now();
-        const sectionTitle = sectionTitleById.get(mod.sectionId);
-
-        send({
-          type: "module-start",
-          index: completedCounter + 1,
-          total: queue.length,
-          cmId: mod.id,
-          module: mod.module,
-          name: mod.name,
-          sectionNumber: mod.sectionNumber,
-        });
-
-        const stepNotes: string[] = [];
-        let modOk = false;
-        let modSkipped = false;
-        let modError: string | undefined;
-
-        try {
-          if (mod.module === "videotime") {
-            // Instant skip: PTTC1 completes videotime immediately on markVideoTimeViewed!
-            await client.markVideoTimeViewed(mod.id);
-            stepNotes.push("skip video tức thì (markVideoTimeViewed)");
-            modOk = true;
-
-            if (useVideoTimePro && !aborted) {
-              try {
-                const vt = await client.getVideoTimeActivity(mod.id);
-                const needsPro = Boolean(
-                  vt.completion_on_view_time ||
-                    vt.completion_on_finish ||
-                    vt.completion_on_percent
-                );
-                if (needsPro) {
-                  const proSession = await client.createVideoTimeProSession(mod.id);
-                  if (proSession && typeof proSession.id === "number" && proSession.id > 0) {
-                    const targetSeconds = Math.max(
-                      Number(vt.completion_on_view_time_second ?? 0),
-                      60
-                    );
-                    await client.recordVideoTimeProWatchTime(proSession.id, targetSeconds);
-                    await client.setVideoTimeProCurrentTime(proSession.id, targetSeconds);
-                    await client.setVideoTimeProPercent(proSession.id, 1);
-                    await client.setVideoTimeProSessionState(proSession.id, 1);
-                    stepNotes.push(`VideoTimePro(${targetSeconds}s, 100%)`);
-                  }
-                }
-              } catch {
-                // ignore if VideoTime Pro not enabled on this module
-              }
-            }
-          } else if (mod.module === "resource" || mod.module === "folder") {
-            const rf = await client.getResourceFiles(mod.id, mod.module);
-            stepNotes.push(
-              `view ${mod.module} (${rf.fileUrls.length} file${rf.fileUrls.length === 1 ? "" : "s"})`
-            );
-            modOk = true;
-          } else if (mod.module === "forum") {
-            if (autoForum) {
-              const fRes = await autoCompletePttc1Forum(client, effectiveAuthWithSesskey, mod, {
-                courseName,
-                sectionTitle,
-                aiConfig,
-              });
-              stepNotes.push(...fRes.actions);
-              modOk = fRes.ok;
-              modError = fRes.error;
-            } else {
-              const fd = await client.getForumDiscussions(mod.id, {
-                page: 0,
-                fetchAllPages: false,
-              });
-              stepNotes.push(`view forum (${fd.discussions.length} thảo luận)`);
-              modOk = true;
-            }
-          } else if (mod.module === "quiz") {
-            if (autoQuiz) {
-              const qRes = await autoCompletePttc1Quiz(client, effectiveAuthWithSesskey, mod, {
-                courseName,
-                sectionTitle,
-                aiConfig,
-              });
-              stepNotes.push(...qRes.actions);
-              modOk = qRes.ok;
-              modError = qRes.error;
-            } else {
-              modSkipped = true;
-              stepNotes.push("bỏ qua Quiz (đã tắt AI Quiz)");
-            }
-          } else if (mod.url) {
-            const ping = await pingViewUrl(mod.url, effectiveAuthWithSesskey);
-            if (ping.ok) {
-              stepNotes.push(`GET view (${ping.status})`);
-              modOk = true;
-            } else {
-              modError = ping.error || `HTTP ${ping.status}`;
-            }
-          } else {
-            modSkipped = true;
-            stepNotes.push("không có URL/phương thức unlock tự động");
-          }
-
-          if (
-            tryManualFallback &&
-            !aborted &&
-            !modSkipped &&
-            mod.module !== "quiz" &&
-            mod.module !== "assign" &&
-            mod.module !== "videotime"
-          ) {
-            try {
-              const manualRes = await client.updateManualActivityCompletion(mod.id, true);
-              if (manualRes?.status) {
-                stepNotes.push("manualComplete=true");
-                modOk = true;
-              }
-            } catch {
-              // Expected for automatic-completion activities
-            }
-          }
-        } catch (err) {
-          modError = err instanceof Error ? err.message : String(err);
-          modOk = false;
+      const getActionableQueue = (state: CourseState, attemptedIds: Set<number>): CourseModule[] => {
+        let candidates: CourseModule[] = [];
+        if (mode === "module" && targetCmId) {
+          candidates = state.modules.filter((m) => m.id === targetCmId);
+        } else if (mode === "section" && targetSectionId !== undefined) {
+          const sec = state.sections.find(
+            (s) => s.id === targetSectionId || s.number === targetSectionId
+          );
+          candidates = sec ? sec.modules : [];
+        } else if (mode === "sections" && targetSectionIds.length > 0) {
+          const idSet = new Set(targetSectionIds);
+          candidates = state.sections
+            .filter((s) => idSet.has(s.id) || idSet.has(s.number))
+            .flatMap((s) => s.modules);
+        } else {
+          candidates = state.modules;
         }
 
-        completedCounter += 1;
-        if (modSkipped) skipped += 1;
-        else if (modOk) succeeded += 1;
-        else failed += 1;
+        return candidates.filter((m) => {
+          if (!m.visible || !m.userVisible) return false;
+          if (m.module === "label" || m.module === "assign") return false;
+          if (attemptedIds.has(m.id)) return false;
+          if (!force && m.isOverallComplete) return false;
+          if (mode !== "module" && !m.isTrackedUser && !force) return false;
+          return true;
+        });
+      };
+
+      const MAX_PARALLEL_SECTIONS = 4;
+      const MAX_CHAIN_PASSES = mode === "course" ? 15 : 1;
+      const attemptedModuleIds = new Set<number>();
+      let currentState: CourseState = initialState;
+
+      for (let pass = 1; pass <= MAX_CHAIN_PASSES && !aborted; pass++) {
+        const queue = getActionableQueue(currentState, attemptedModuleIds);
+        if (queue.length === 0) {
+          if (pass === 1) {
+            send({
+              type: "status",
+              level: "success",
+              message: "Không có bài học nào cần unlock (tất cả mục được theo dõi đã hoàn thành).",
+            });
+          }
+          break;
+        }
+
+        for (const m of queue) attemptedModuleIds.add(m.id);
+        totalPlanned += queue.length;
+
+        const sectionTitleById = new Map<number, string>(
+          currentState.sections.map((s) => [s.id, s.title || `Chương ${s.number}`])
+        );
+
+        const sectionOrder: number[] = [];
+        const modulesBySection = new Map<number, CourseModule[]>();
+        for (const m of queue) {
+          if (!modulesBySection.has(m.sectionId)) {
+            sectionOrder.push(m.sectionId);
+            modulesBySection.set(m.sectionId, []);
+          }
+          modulesBySection.get(m.sectionId)!.push(m);
+        }
+        const waves: CourseModule[][] = [];
+        for (let i = 0; i < sectionOrder.length; i += MAX_PARALLEL_SECTIONS) {
+          const waveSecIds = sectionOrder.slice(i, i + MAX_PARALLEL_SECTIONS);
+          waves.push(waveSecIds.flatMap((sid) => modulesBySection.get(sid) ?? []));
+        }
 
         send({
-          type: "module-done",
-          index: completedCounter,
-          total: queue.length,
-          cmId: mod.id,
-          module: mod.module,
-          name: mod.name,
-          ok: modOk,
-          skipped: modSkipped,
-          message: modSkipped
-            ? `Bỏ qua: ${stepNotes.join(" · ")}`
-            : modOk
-              ? `✓ ${stepNotes.join(" → ")}`
-              : `Lỗi: ${modError ?? "Không rõ nguyên nhân"}`,
-          durationMs: Date.now() - modStartedAt,
-          trace: makeTrace(
-            `Unlock [${mod.module}] ${mod.name}`,
-            "POST",
-            mod.url || `${effectiveAuth.baseUrl}/lib/ajax/service.php`,
-            modStartedAt,
-            modOk || modSkipped,
-            modOk ? 200 : modSkipped ? 204 : 500,
-            modOk ? { response: { steps: stepNotes } } : { error: modError }
-          ),
+          type: "plan",
+          total: totalPlanned,
+          mode,
+          waves: waves.length,
+          message:
+            pass === 1
+              ? `Bắt đầu unlock ${queue.length} hoạt động (${sectionOrder.length} chương · tối đa ${MAX_PARALLEL_SECTIONS} chương song song/đợt)...`
+              : `🔓 Chương mới vừa mở khóa! Tiếp tục vòng ${pass}: ${queue.length} hoạt động (${sectionOrder.length} chương)...`,
         });
-      };
 
-      const runWithConcurrency = async (items: CourseModule[], limit: number) => {
-        let cursor = 0;
-        const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-          while (!aborted) {
-            const idx = cursor++;
-            if (idx >= items.length) break;
-            await processModule(items[idx]);
+        const processModule = async (mod: CourseModule): Promise<void> => {
+          if (aborted) return;
+          const modStartedAt = Date.now();
+          const sectionTitle = sectionTitleById.get(mod.sectionId);
+
+          send({
+            type: "module-start",
+            index: completedCounter + 1,
+            total: totalPlanned,
+            cmId: mod.id,
+            module: mod.module,
+            name: mod.name,
+            sectionNumber: mod.sectionNumber,
+          });
+
+          const stepNotes: string[] = [];
+          let modOk = false;
+          let modSkipped = false;
+          let modError: string | undefined;
+
+          try {
+            if (mod.module === "videotime") {
+              await client.markVideoTimeViewed(mod.id);
+              stepNotes.push("skip video tức thì (markVideoTimeViewed)");
+              modOk = true;
+
+              if (useVideoTimePro && !aborted) {
+                try {
+                  const vt = await client.getVideoTimeActivity(mod.id);
+                  const needsPro = Boolean(
+                    vt.completion_on_view_time ||
+                      vt.completion_on_finish ||
+                      vt.completion_on_percent
+                  );
+                  if (needsPro) {
+                    const proSession = await client.createVideoTimeProSession(mod.id);
+                    if (proSession && typeof proSession.id === "number" && proSession.id > 0) {
+                      const targetSeconds = Math.max(
+                        Number(vt.completion_on_view_time_second ?? 0),
+                        60
+                      );
+                      await client.recordVideoTimeProWatchTime(proSession.id, targetSeconds);
+                      await client.setVideoTimeProCurrentTime(proSession.id, targetSeconds);
+                      await client.setVideoTimeProPercent(proSession.id, 1);
+                      await client.setVideoTimeProSessionState(proSession.id, 1);
+                      stepNotes.push(`VideoTimePro(${targetSeconds}s, 100%)`);
+                    }
+                  }
+                } catch {
+                  // ignore if VideoTime Pro not enabled
+                }
+              }
+            } else if (mod.module === "resource" || mod.module === "folder") {
+              const rf = await client.getResourceFiles(mod.id, mod.module);
+              stepNotes.push(
+                `view ${mod.module} (${rf.fileUrls.length} file${rf.fileUrls.length === 1 ? "" : "s"})`
+              );
+              modOk = true;
+            } else if (mod.module === "forum") {
+              if (autoForum) {
+                const fRes = await autoCompletePttc1Forum(client, effectiveAuthWithSesskey, mod, {
+                  courseName,
+                  sectionTitle,
+                  aiConfig,
+                });
+                stepNotes.push(...fRes.actions);
+                modOk = fRes.ok;
+                modError = fRes.error;
+              } else {
+                const fd = await client.getForumDiscussions(mod.id, {
+                  page: 0,
+                  fetchAllPages: false,
+                });
+                stepNotes.push(`view forum (${fd.discussions.length} thảo luận)`);
+                modOk = true;
+              }
+            } else if (mod.module === "quiz") {
+              if (autoQuiz) {
+                const qRes = await autoCompletePttc1Quiz(client, effectiveAuthWithSesskey, mod, {
+                  courseName,
+                  sectionTitle,
+                  aiConfig,
+                });
+                stepNotes.push(...qRes.actions);
+                modOk = qRes.ok;
+                modError = qRes.error;
+              } else {
+                modSkipped = true;
+                stepNotes.push("bỏ qua Quiz (đã tắt AI Quiz)");
+              }
+            } else if (mod.url) {
+              const ping = await pingViewUrl(mod.url, effectiveAuthWithSesskey);
+              if (ping.ok) {
+                stepNotes.push(`GET view (${ping.status})`);
+                modOk = true;
+              } else {
+                modError = ping.error || `HTTP ${ping.status}`;
+              }
+            } else {
+              modSkipped = true;
+              stepNotes.push("không có URL/phương thức unlock tự động");
+            }
+
+            if (
+              tryManualFallback &&
+              !aborted &&
+              !modSkipped &&
+              mod.module !== "quiz" &&
+              mod.module !== "assign" &&
+              mod.module !== "videotime"
+            ) {
+              try {
+                const manualRes = await client.updateManualActivityCompletion(mod.id, true);
+                if (manualRes?.status) {
+                  stepNotes.push("manualComplete=true");
+                  modOk = true;
+                }
+              } catch {
+                // Expected for automatic-completion activities
+              }
+            }
+          } catch (err) {
+            modError = err instanceof Error ? err.message : String(err);
+            modOk = false;
           }
-        });
-        await Promise.all(workers);
-      };
 
-      // Launch BOTH fast modules (concurrency 12) AND forum/quiz (concurrency 6) SIMULTANEOUSLY!
-      // All sections overlap completely for maximum speed.
-      if (turboParallel) {
-        await Promise.all([
-          fastQueue.length > 0 ? runWithConcurrency(fastQueue, 12) : Promise.resolve(),
-          aiQueue.length > 0 ? runWithConcurrency(aiQueue, 6) : Promise.resolve(),
-        ]);
-      } else {
-        await runWithConcurrency([...fastQueue, ...aiQueue], 1);
+          completedCounter += 1;
+          if (modSkipped) skipped += 1;
+          else if (modOk) succeeded += 1;
+          else failed += 1;
+
+          send({
+            type: "module-done",
+            index: completedCounter,
+            total: totalPlanned,
+            cmId: mod.id,
+            module: mod.module,
+            name: mod.name,
+            ok: modOk,
+            skipped: modSkipped,
+            message: modSkipped
+              ? `Bỏ qua: ${stepNotes.join(" · ")}`
+              : modOk
+                ? `✓ ${stepNotes.join(" → ")}`
+                : `Lỗi: ${modError ?? "Không rõ nguyên nhân"}`,
+            durationMs: Date.now() - modStartedAt,
+            trace: makeTrace(
+              `Unlock [${mod.module}] ${mod.name}`,
+              "POST",
+              mod.url || `${effectiveAuth.baseUrl}/lib/ajax/service.php`,
+              modStartedAt,
+              modOk || modSkipped,
+              modOk ? 200 : modSkipped ? 204 : 500,
+              modOk ? { response: { steps: stepNotes } } : { error: modError }
+            ),
+          });
+        };
+
+        const runWithConcurrency = async (items: CourseModule[], limit: number) => {
+          let cursor = 0;
+          const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+            while (!aborted) {
+              const idx = cursor++;
+              if (idx >= items.length) break;
+              await processModule(items[idx]);
+            }
+          });
+          await Promise.all(workers);
+        };
+
+        for (let wIdx = 0; wIdx < waves.length; wIdx++) {
+          if (aborted) break;
+          const waveItems = waves[wIdx];
+          if (waves.length > 1) {
+            send({
+              type: "status",
+              level: "info",
+              message: `Đang chạy đợt ${wIdx + 1}/${waves.length} (${waveItems.length} hoạt động song song)...`,
+            });
+          }
+          const waveFast = waveItems.filter(
+            (m) => m.module !== "quiz" && !(m.module === "forum" && autoForum)
+          );
+          const waveAi = waveItems.filter(
+            (m) => m.module === "quiz" || (m.module === "forum" && autoForum)
+          );
+          if (turboParallel) {
+            await Promise.all([
+              waveFast.length > 0 ? runWithConcurrency(waveFast, 12) : Promise.resolve(),
+              waveAi.length > 0 ? runWithConcurrency(waveAi, 6) : Promise.resolve(),
+            ]);
+          } else {
+            await runWithConcurrency(waveItems, 1);
+          }
+        }
+
+        // Refresh live course state from Moodle to verify completion & detect newly unlocked prerequisite chapters!
+        if (!aborted) {
+          try {
+            currentState = await client.getCourseState(courseId);
+            send({ type: "state", state: currentState });
+          } catch (refreshErr) {
+            send({
+              type: "status",
+              level: "warning",
+              message: `Không thể làm mới trạng thái: ${
+                refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+              }`,
+            });
+            break;
+          }
+        }
       }
 
-      // Refresh live course state from Moodle to verify actual completion
-      let finalState: CourseState = initialState;
-      if (!aborted) {
-        send({
-          type: "status",
-          level: "info",
-          message: "Đang đồng bộ lại trạng thái hoàn thành thực tế từ Moodle...",
-        });
-        try {
-          finalState = await client.getCourseState(courseId);
-          for (const m of finalState.modules) {
-            if (m.isOverallComplete && !beforeCompletedIds.has(m.id)) {
-              newlyCompleted += 1;
-            }
-          }
-          send({ type: "state", state: finalState });
-        } catch (refreshErr) {
-          send({
-            type: "status",
-            level: "warning",
-            message: `Không thể làm mới trạng thái cuối: ${
-              refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
-            }`,
-          });
+      for (const m of currentState.modules) {
+        if (m.isOverallComplete && !beforeCompletedIds.has(m.id)) {
+          newlyCompleted += 1;
         }
       }
 
       send({
         type: "done",
         aborted,
-        total: queue.length,
+        total: totalPlanned,
         succeeded,
         failed,
         skipped,
         newlyCompleted,
         durationMs: Date.now() - runStartedAt,
-        state: finalState,
+        state: currentState,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

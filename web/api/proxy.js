@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { handleDirectPttc1Route } from "./pttc1Direct.js";
 
 export const config = {
   api: {
@@ -2197,6 +2198,12 @@ export default async function handler(req, res) {
     if (chunks.length > 0) {
       bodyBuffer = Buffer.concat(chunks);
     }
+  }
+
+  // Direct PTTC1 Moodle LMS endpoints on Vercel Serverless (~0.4s, zero Render cold start!)
+  if (normalizedSubPath.startsWith("pttc1/")) {
+    const handledPttc1 = await handleDirectPttc1Route(normalizedSubPath, req, bodyBuffer, parsed, res);
+    if (handledPttc1) return;
   }
 
   // Direct auth verify on Vercel Serverless (~250ms, never times out waiting for Render cold start!)

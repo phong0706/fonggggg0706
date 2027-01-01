@@ -13,7 +13,6 @@ import {
   Search,
   Settings,
   ShieldCheck,
-  Sparkles,
   UserCheck,
   Users,
   X,
@@ -1778,14 +1777,6 @@ export default function App() {
         <nav className="top-nav-tabs">
           <button
             type="button"
-            className={`top-nav-tab ${activeTab === "intro" ? "active" : ""}`}
-            onClick={() => setActiveTab("intro")}
-          >
-            <Sparkles size={13} />
-            Giới Thiệu
-          </button>
-          <button
-            type="button"
             className={`top-nav-tab ${activeTab === "home" ? "active" : ""}`}
             onClick={handleGoHome}
           >
@@ -1802,12 +1793,15 @@ export default function App() {
           </button>
           <button
             type="button"
-            className={`top-nav-tab ${activeTab === "pttc1" ? "active" : ""}`}
+            className={`top-nav-tab top-nav-tab-pttc1 ${activeTab === "pttc1" ? "active" : ""}`}
             onClick={() => setActiveTab("pttc1")}
-            title="Unlock Session PTTC1 Moodle LMS (trỏ trực tiếp lms-api)"
+            title="Unlock Session PTTC1 Moodle LMS (Skip Video · Diễn đàn · Quiz)"
           >
-            <Layers size={13} />
-            PTTC1 LMS
+            <span className="pttc1-tab-kicker">UNLOCK</span>
+            <span className="pttc1-tab-main">
+              <Layers size={12} />
+              PTTC1 LMS
+            </span>
           </button>
           <button
             type="button"
@@ -1860,22 +1854,9 @@ export default function App() {
             className="btn btn-xs"
             onClick={() => setGlobalSearchOpen(true)}
             title="Tìm nhanh khóa học, buổi học, bài học (Ctrl + K)"
-            style={{ gap: 5 }}
+            style={{ padding: "4px 7px" }}
           >
-            <Search size={12} />
-            <span className="topbar-hide-lg">Tìm nhanh</span>
-            <kbd
-              className="topbar-hide-xl"
-              style={{
-                fontSize: 9.5,
-                padding: "1px 4px",
-                borderRadius: 4,
-                border: "1px solid var(--border)",
-                opacity: 0.8,
-              }}
-            >
-              Ctrl+K
-            </kbd>
+            <Search size={13} />
           </button>
           <a
             href="https://www.facebook.com/nguyen.tan.phong.546333"
@@ -1883,9 +1864,9 @@ export default function App() {
             rel="noreferrer"
             className="btn btn-xs support-topbar-btn"
             title="Hỗ trợ & báo lỗi qua Facebook — Những góp ý của bạn rất cần thiết cho sự phát triển web !"
+            style={{ padding: "4px 7px" }}
           >
-            <MessageCircleHeart size={12} />
-            <span className="topbar-hide-md">Hỗ trợ</span>
+            <MessageCircleHeart size={13} />
           </a>
           <button
             type="button"
