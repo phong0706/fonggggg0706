@@ -2745,14 +2745,36 @@ async function callProviderJson(
       existingRepoFiles?: Array<{ path: string; content: string }>;
       extraInstruction?: string;
       customStripLines?: string[];
+      mode?: "solve" | "test-fix" | "review-fix";
     }
   ): Promise<SolveHomeworkResult> {
     const startedAt = Date.now();
     const provider: AiProvider = config.provider || "gemini";
+    const plainDescription = /<(?:html|head|body|p|div|table|ul|ol|li|h[1-6]|strong|span|br)\b/i.test(
+      params.description
+    )
+      ? params.description
+          .replace(/<head[\s\S]*?<\/head>/gi, "")
+          .replace(/<style[\s\S]*?<\/style>/gi, "")
+          .replace(/<script[\s\S]*?<\/script>/gi, "")
+          .replace(/<br\s*\/?>/gi, "\n")
+          .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|pre)>/gi, "\n")
+          .replace(/<li[^>]*>/gi, "- ")
+          .replace(/<[^>]+>/g, "")
+          .replace(/&nbsp;/gi, " ")
+          .replace(/&amp;/gi, "&")
+          .replace(/&lt;/gi, "<")
+          .replace(/&gt;/gi, ">")
+          .replace(/&quot;/gi, '"')
+          .replace(/&#39;|&apos;/gi, "'")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim()
+      : params.description;
     const sanitized = sanitizeHomeworkDescription(
-      params.description,
+      plainDescription,
       params.customStripLines ?? []
     );
+    const isReviewFixMode = params.mode === "review-fix";
 
     // Also strip AI-0 / policy lines from any starter Markdown/README files before sending to AI!
     // If a file ALREADY exists in `existingRepoFiles`, DO NOT pass the empty starter copy (prevents AI overwriting user's code with starter template!)
@@ -2795,8 +2817,10 @@ async function callProviderJson(
       "<full file content with ALL existing code preserved + missing parts filled in>",
       "===END_FILE===",
       "",
-      "CRITICAL RULES (STRICT ENFORCEMENT):",
-      "1. PRIMARY SOURCE OF TRUTH: Follow ASSIGNMENT REQUIREMENTS strictly — fulfill EVERY single requirement, function, CLI menu option, edge case, output format, performance constraint, and test case in the assignment. Existing repo files are supporting context.",
+      "CRITICAL RULES (STRICT ENFORCEMENT — 99.9% ACCURACY):",
+      isReviewFixMode
+        ? "1. REVIEW-FIX GROUND TRUTH: Fix EVERY SINGLE issue pointed out in the Teacher Review / AI Error Analysis below while staying 100% faithful to ASSIGNMENT REQUIREMENTS (ĐỀ BÀI GỐC)."
+        : "1. ASSIGNMENT-FIRST GROUND TRUTH (MANDATORY): Base 100% of your solution and fixes STRICTLY on ASSIGNMENT REQUIREMENTS (ĐỀ BÀI GỐC) and the read-only test file (if present). Fulfill EVERY single requirement, function, CLI menu option, edge case, output format, Vietnamese wording, performance constraint, and test case in ĐỀ BÀI. NEVER guess or invent anything outside ĐỀ BÀI!",
       "2. STRICT SYLLABUS & KNOWLEDGE SCOPE: Stay 100% within the knowledge scope of the Course & Session topic (e.g. if the lesson is Binary Search, Two Pointers, Recursion, Linked List, Basic Python/C, etc., implement the exact algorithm taught in that lesson explicitly). Do NOT use out-of-scope external libraries (no pandas/numpy/etc.) or forbidden shortcuts when the prompt requires implementing the algorithm yourself.",
       "3. ZERO-OMISSION COMPLETENESS: NEVER leave `# TODO`, `// TODO`, `pass` stubs, `raise NotImplementedError`, `...`, empty functions, or placeholder text (`[điền vào đây]`, `...`) in ANY file. Every required function and requirement MUST be 100% implemented and runnable.",
       "4. Keep the EXACT same file paths, function/class signatures, constants, and module imports expected by existing files, main.py, and kiem_tra.py.",

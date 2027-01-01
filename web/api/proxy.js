@@ -1184,7 +1184,30 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     ? body.customStripLines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)
     : [];
   const removedPolicyLines = [];
-  const cleanedLines = rawDesc.split(/\r?\n/).filter((line) => {
+  const stripHtmlForAi = (text) => {
+    if (!/<(?:html|head|body|p|div|table|ul|ol|li|h[1-6]|strong|span|br)\b/i.test(text)) {
+      return text;
+    }
+    return text
+      .replace(/<head[\s\S]*?<\/head>/gi, "")
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|pre)>/gi, "\n")
+      .replace(/<li[^>]*>/gi, "- ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  };
+
+  const normalizedRawDesc = stripHtmlForAi(rawDesc);
+  const cleanedLines = normalizedRawDesc.split(/\r?\n/).filter((line) => {
     const t = line.trim();
     const struck =
       t.length > 0 &&
@@ -1194,10 +1217,10 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     return !struck;
   });
   const fullCleanDesc = cleanedLines.join("\n");
-  // Keep BOTH top requirements AND bottom sample I/O tables if assignment is very long!
+  // Keep FULL assignment specification (up to 14,000 chars) so AI NEVER misses a single requirement or sample I/O table!
   const cleanedDesc =
-    fullCleanDesc.length > 7500
-      ? `${fullCleanDesc.slice(0, 4800)}\n...(rút gọn phần giữa)...\n${fullCleanDesc.slice(-2700)}`
+    fullCleanDesc.length > 14000
+      ? `${fullCleanDesc.slice(0, 9000)}\n...(rút gọn phần giữa)...\n${fullCleanDesc.slice(-5000)}`
       : fullCleanDesc;
 
   const existingFiles = Array.isArray(body.existingRepoFiles) ? body.existingRepoFiles : [];
@@ -1211,7 +1234,16 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   }
 
   const extraInstr = String(body.extraInstruction || "").trim();
-  const isFixMode = /lỗi|fail|fix|sửa|nhận xét|chưa đạt|test/i.test(extraInstr);
+  const explicitMode =
+    body.mode === "review-fix" || body.mode === "test-fix" || body.mode === "solve"
+      ? body.mode
+      : /nhận xét chấm bài|nhận xét giảng viên|danh sách dòng code lỗi/i.test(extraInstr)
+        ? "review-fix"
+        : /lỗi|fail|fix|sửa|chưa đạt|test/i.test(extraInstr)
+          ? "test-fix"
+          : "solve";
+  const isReviewFixMode = explicitMode === "review-fix";
+  const isFixMode = explicitMode === "test-fix" || explicitMode === "review-fix";
 
   const testContents = [];
   for (const [fPath, content] of mergedInputMap.entries()) {
@@ -1227,12 +1259,14 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   );
   const targetSet = new Set(requiredTargetFiles);
 
+  const mentionsMd = /phan_tich|\.md\b/i.test(`${extraInstr}\n${cleanedDesc}`);
   const codeContextBlocks = [];
   for (const [fPath, content] of mergedInputMap.entries()) {
     const isTest = isReadOnlyTestPath(fPath);
-    if (isFixMode && /\.md$/i.test(fPath)) continue;
-    // In fix mode, skip unrelated leftover files from other exercises when we know the exact target files!
-    if (isFixMode && !isTest && targetSet.size > 0 && !targetSet.has(fPath)) {
+    if (/^readme\.md$/i.test(fPath.trim())) continue;
+    if (isFixMode && /\.md$/i.test(fPath) && !isReviewFixMode && !mentionsMd) continue;
+    // In test-fix mode, skip unrelated leftover files from other exercises when we know the exact target files!
+    if (isFixMode && !isTest && !/\.md$/i.test(fPath) && targetSet.size > 0 && !targetSet.has(fPath)) {
       continue;
     }
     const tag = isTest
@@ -1248,40 +1282,47 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
   const editableFileNames = requiredTargetFiles;
 
   const systemPrompt = [
-    "You are an expert senior software engineer solving & fixing programming assignments across ANY language (Python, C, C++, JS, TS, HTML, CSS, SQL, Java, Shell) to 100% PASS standard.",
+    "You are a 99.9%-accuracy principal software engineer solving & fixing programming assignments across ANY language (Python, C, C++, JS, TS, HTML, CSS, SQL, Java, Shell).",
     "STRICT OUTPUT FORMAT — use ONLY these markers for every file you create or update:",
     "===SUMMARY===",
-    "1-2 short Vietnamese sentences summarizing ALL files fixed.",
+    "1-2 short Vietnamese sentences summarizing ALL files solved/fixed.",
     "===END_SUMMARY===",
     "===FILE: exact/path/filename.ext===",
     "<complete runnable file content here — NO markdown ``` fences>",
     "===END_FILE===",
-    "CRITICAL RULES:",
+    "CRITICAL ACCURACY RULES (ZERO TOLERANCE FOR MISTAKES):",
+    isReviewFixMode
+      ? "0. REVIEW-FIX MODE (TEACHER FEEDBACK + ASSIGNMENT SPEC): Fix EVERY SINGLE issue pointed out in the Teacher Review / AI Error Analysis below while staying 100% faithful to the original ASSIGNMENT SPECIFICATION. Verify every line before outputting."
+      : "0. ASSIGNMENT-FIRST GROUND TRUTH (MANDATORY): Base 100% of your solution and fixes STRICTLY on the ASSIGNMENT SPECIFICATION (ĐỀ BÀI) and the read-only test file (if present). Fulfill EVERY single requirement, formula, function signature, menu option, output format, Vietnamese wording, edge case, and time complexity stated in ĐỀ BÀI. If any existing file in the workspace belongs to a DIFFERENT exercise/topic than ĐỀ BÀI, IGNORE that unrelated file completely — NEVER confuse assignments!",
     "1. NEVER modify or output any test file (test_*.*, *_test.*, *.test.*, *.spec.*, kiem_tra*.*).",
     editableFileNames.length > 0
       ? isFixMode
         ? `2. MANDATORY MULTI-FILE OUTPUT: You MUST output a COMPLETE ===FILE: ...=== block for EVERY ONE of these target files: ${editableFileNames.join(", ")}. DO NOT stop after only 1 file — fix ALL failing tests/errors across ALL of them!`
         : `2. Use the EXACT existing filenames when updating code: ${editableFileNames.join(", ")}. Do NOT invent folder prefixes.`
       : "2. Output COMPLETE file contents (never leave TODO, pass, or NotImplementedError).",
-    "3. Match EXACT function/class/CSS/SQL names, signatures, output strings, Vietnamese accents, and performance complexity.",
+    "3. DOUBLE-CHECK BEFORE OUTPUT: Mentally trace every function with edge cases (empty input, boundary values, duplicates, invalid input, large N=100,000) and verify exact stdout formatting character-by-character against ĐỀ BÀI and the read-only test file.",
     isFixMode
       ? [
           "4. FIX MODE — 100% PASS ENGINEERING CHECKLIST:",
-          "   a) PERFORMANCE / TIME-LIMIT TESTS (e.g. 100,000 items in 2s): NEVER sort, copy, iterate O(N), or build key lists inside query functions! Use direct O(log N) binary search (e.g. Python `bisect_left(arr, (min_price,))` / `bisect_right(arr, (max_price, '\\uffff', '\\uffff'))` or pure index binary search without `key=lambda` overhead on 100k loops).",
-          "   b) CLI / STDIN-STDOUT TESTS (e.g. main.py interactive menu): Trace EVERY simulated keystroke & expected output line inside the READ-ONLY test file character-by-character! Match EXACT item numbering, `|` separators, currency formatting, ordering, and Vietnamese text.",
-          "   c) CROSS-FILE CONSISTENCY: Ensure helper modules and entrypoints (e.g. `loc_gia.py` + `main.py`, or `.h` + `.c`) agree on every function name, return value, and tuple/object layout.",
+          "   a) PERFORMANCE / TIME-LIMIT TESTS (e.g. 100,000 items in 2s): NEVER sort, copy, iterate O(N), or build key lists inside query functions! Use direct O(log N) binary search (e.g. Python `bisect_left` / `bisect_right` or pure index binary search without `key=lambda` overhead).",
+          "   b) CLI / STDIN-STDOUT TESTS (e.g. main.py interactive menu): Trace EVERY simulated keystroke & expected output line inside ĐỀ BÀI and the READ-ONLY test file character-by-character! Match EXACT item numbering, `|` separators, currency formatting, ordering, and Vietnamese text.",
+          "   c) CROSS-FILE CONSISTENCY: Ensure helper modules and entrypoints agree on every function name, return value, and tuple/object layout.",
           "   d) Rewrite EVERY broken section across ALL required target files so 100% of assertions PASS on the very next test run.",
         ].join("\n")
-      : "4. Preserve working existing code and complete all missing parts cleanly.",
-    "5. ANALYSIS MARKDOWN: If the workspace or prompt includes `PHAN_TICH.md` (or another analysis/design `.md` file) that has empty tables, placeholders, or TODOs, ALSO output a complete `===FILE: PHAN_TICH.md===` block filled out thoroughly in Vietnamese.",
+      : "4. Preserve working existing code and complete all missing parts cleanly so 100% of requirements in ĐỀ BÀI pass.",
+    "5. ANALYSIS MARKDOWN: If the workspace or ĐỀ BÀI includes `PHAN_TICH.md` (or another analysis/design `.md` file) that has empty tables, placeholders, or TODOs, ALSO output a complete `===FILE: PHAN_TICH.md===` block filled out thoroughly in Vietnamese.",
   ].join("\n");
 
   const userPrompt = [
     `## BÀI TẬP: ${body.title || "Bài tập lập trình"}`,
     body.courseName ? `Khóa học: ${body.courseName}` : "",
-    `## ĐỀ BÀI:\n${cleanedDesc}`,
+    `## ĐỀ BÀI GỐC (NGUỒN CHÂN LÝ SỐ 1 — BẮT BUỘC BÁM SÁT 100%):\n${cleanedDesc}`,
     codeContextBlocks.length > 0 ? `## CÁC TỆP HIỆN CÓ TRONG WORKSPACE:\n${codeContextBlocks.join("\n\n")}` : "",
-    extraInstr ? `## YÊU CẦU / LỖI CẦN SỬA NGAY:\n${extraInstr}` : "",
+    extraInstr
+      ? isReviewFixMode
+        ? `## NHẬN XÉT GIẢNG VIÊN & PHÂN TÍCH LỖI CẦN SỬA:\n${extraInstr}`
+        : `## YÊU CẦU / LOG TEST CẦN SỬA THEO ĐỀ BÀI:\n${extraInstr}`
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -1291,17 +1332,30 @@ async function handleDirectSolveHomework(bodyBuffer, res) {
     ...(Array.isArray(aiConfig.fallbackProviders) ? aiConfig.fallbackProviders : []),
   ].filter(isValidCandidateKey);
 
-  // Always prioritize valid fastest ultra-low-latency providers first (Cerebras / Groq), then Gemini / Grok / OpenAI!
-  const candidates = filterReadyCandidates([
-    ...rawCands.filter(isFastLowLatencyCandidate),
-    ...rawCands.filter((c) => !isFastLowLatencyCandidate(c)),
-  ]);
+  // In fix mode, prioritize strongest coding/reasoning models first (Cerebras 120B / Groq 120B / Gemini 3 Flash / Grok 4.7)
+  // so failing assertions are actually solved on attempt #1 instead of repeating mistakes on tiny models!
+  const isStrongFixCandidate = (c) => {
+    const k = String(c?.apiKey || "").trim();
+    const u = String(c?.baseUrl || "").toLowerCase();
+    return k.startsWith("csk-") || u.includes("cerebras.ai") || k.startsWith("AIza") || k.startsWith("xai-") || u.includes("api.x.ai");
+  };
+  const candidates = filterReadyCandidates(
+    isFixMode
+      ? [
+          ...rawCands.filter(isStrongFixCandidate),
+          ...rawCands.filter((c) => !isStrongFixCandidate(c)),
+        ]
+      : [
+          ...rawCands.filter(isFastLowLatencyCandidate),
+          ...rawCands.filter((c) => !isFastLowLatencyCandidate(c)),
+        ]
+  );
 
   const cfFirst = shouldTryCloudflareFirst(aiConfig);
   if (cfFirst || candidates.length === 0) {
     try {
       const out = await callCloudflareDefaultAi(systemPrompt, userPrompt, {
-        maxTokens: editableFileNames.length <= 1 ? 3072 : 4096,
+        maxTokens: 6144,
       });
       const rawText = out.text;
       const files = [];

@@ -877,6 +877,111 @@ export function HomeworkWorkspace({
     };
   }, [hwSubmissions, selectedHw]);
 
+  const immutableTestFilesRef = useRef<Map<string, string>>(new Map());
+
+  const recordImmutableTestFiles = useCallback((hwId: string | null, list: GithubFileInput[]) => {
+    const scope = hwId || "__global__";
+    for (const f of list) {
+      if (f?.path && isPythonTestPath(f.path)) {
+        immutableTestFilesRef.current.set(`${scope}::${f.path.toLowerCase()}`, f.content);
+      }
+    }
+  }, []);
+
+  const enforceImmutableTestFiles = useCallback(
+    (hwId: string | null, list: GithubFileInput[]): GithubFileInput[] => {
+      const scope = hwId || "__global__";
+      return list.map((f) => {
+        if (!f?.path || !isPythonTestPath(f.path)) return f;
+        const lockedOriginal = immutableTestFilesRef.current.get(
+          `${scope}::${f.path.toLowerCase()}`
+        );
+        if (lockedOriginal !== undefined && lockedOriginal !== f.content) {
+          return { ...f, content: lockedOriginal };
+        }
+        return f;
+      });
+    },
+    []
+  );
+
+  const extractFailingTestSnippets = useCallback(
+    (allFiles: GithubFileInput[], failedItems: string[]): string => {
+      const testFiles = allFiles.filter((f) => isPythonTestPath(f.path));
+      if (testFiles.length === 0 || failedItems.length === 0) return "";
+      const snippets: string[] = [];
+      const seenBlocks = new Set<string>();
+
+      for (const rawItem of failedItems.slice(0, 8)) {
+        // Strip "[kiem_tra.py] " prefix and detail after " - " or ": "
+        const noFile = rawItem.replace(/^\[[^\]]+\]\s*/, "").trim();
+        const phrase = noFile.split(/\s+[-–:]\s+/)[0]?.trim() || noFile;
+        const needles = Array.from(
+          new Set([
+            phrase.toLowerCase(),
+            noFile.slice(0, 36).toLowerCase(),
+            ...phrase
+              .toLowerCase()
+              .split(/[^a-z0-9_àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+/i)
+              .filter((w) => w.length >= 5),
+          ])
+        ).filter(Boolean);
+
+        for (const tf of testFiles) {
+          const lines = tf.content.split(/\r?\n/);
+          let hitLine = -1;
+          // 1. Prefer exact phrase match
+          for (let i = 0; i < lines.length; i += 1) {
+            const low = lines[i].toLowerCase();
+            if (phrase.length >= 4 && low.includes(phrase.toLowerCase())) {
+              hitLine = i;
+              break;
+            }
+          }
+          // 2. Fallback: line matching at least 2 keywords from the failed item
+          if (hitLine < 0 && needles.length >= 2) {
+            for (let i = 0; i < lines.length; i += 1) {
+              const low = lines[i].toLowerCase();
+              const hits = needles.filter((n) => low.includes(n)).length;
+              if (hits >= 2) {
+                hitLine = i;
+                break;
+              }
+            }
+          }
+          if (hitLine < 0) continue;
+
+          // Expand upward to enclosing `def ` (max 35 lines up) and downward to next top-level `def ` (max 45 lines down)
+          let start = Math.max(0, hitLine - 12);
+          for (let up = hitLine; up >= Math.max(0, hitLine - 35); up -= 1) {
+            if (/^\s*def\s+[a-zA-Z0-9_]+\s*\(/.test(lines[up])) {
+              start = up;
+              break;
+            }
+          }
+          let end = Math.min(lines.length, hitLine + 28);
+          for (let dn = hitLine + 1; dn < Math.min(lines.length, start + 55); dn += 1) {
+            if (/^def\s+[a-zA-Z0-9_]+\s*\(/.test(lines[dn]) || /^if\s+__name__\s*==/.test(lines[dn])) {
+              end = dn;
+              break;
+            }
+          }
+          const blockKey = `${tf.path}:${start}-${end}`;
+          if (seenBlocks.has(blockKey)) continue;
+          seenBlocks.add(blockKey);
+          const numbered = lines
+            .slice(start, end)
+            .map((l, idx) => `${start + idx + 1}: ${l}`)
+            .join("\n");
+          snippets.push(`### [${tf.path} · Dòng ${start + 1}–${end}] ứng với lỗi "${noFile}":\n${numbered}`);
+          break;
+        }
+      }
+      return snippets.join("\n\n").slice(0, 7500);
+    },
+    []
+  );
+
   const handleFetchStarter = async (
     url: string,
     opts?: { silent?: boolean }
@@ -887,8 +992,10 @@ export function HomeworkWorkspace({
       if (res.ok && res.files && res.files.length > 0) {
         const baseMap: Record<string, string> = {};
         for (const f of res.files) baseMap[f.path] = f.content;
+        recordImmutableTestFiles(selectedHwIdRef.current, res.files);
         setRepoBaseline(baseMap);
         setFiles(res.files);
+        setFilesOwnerHwId(selectedHwIdRef.current);
         setActiveFileIdx(0);
         if (!opts?.silent) {
           onToast("success", `Đã tải ${res.files.length} tệp khởi đầu từ GitHub.`);
@@ -927,8 +1034,10 @@ export function HomeworkWorkspace({
   const handleRunPythonTest = async (
     filesOverride?: GithubFileInput[]
   ): Promise<PyTestResultState | null> => {
-    const targetFiles = filesOverride ?? files;
-    if (targetFiles.length === 0) return null;
+    const rawTargetFiles = filesOverride ?? files;
+    if (rawTargetFiles.length === 0) return null;
+    // ALWAYS run the exact unmodified test file from repo/starter (byte-for-byte immutable!)
+    const targetFiles = enforceImmutableTestFiles(selectedHwIdRef.current, rawTargetFiles);
     setTestingPy(true);
     setPyTestResult(null);
     try {
@@ -1044,11 +1153,18 @@ export function HomeworkWorkspace({
       });
       if (res.ok && res.files) {
         if (res.files.length > 0) {
+          const curHwId = selectedHwIdRef.current;
+          recordImmutableTestFiles(curHwId, res.files);
           const baseMap: Record<string, string> = {};
           for (const f of res.files) baseMap[f.path] = f.content;
           setRepoBaseline(baseMap);
           let mergedAfterLoad: GithubFileInput[] = res.files;
           setFiles((prev) => {
+            // Only preserve previous editor files if they belong to the SAME homework (never leak another homework's files!)
+            if (filesOwnerHwId !== curHwId) {
+              mergedAfterLoad = res.files!;
+              return mergedAfterLoad;
+            }
             const map = new Map<string, GithubFileInput>();
             for (const f of res.files!) map.set(f.path, f);
             for (const pf of prev) {
@@ -1057,6 +1173,7 @@ export function HomeworkWorkspace({
             mergedAfterLoad = Array.from(map.values());
             return mergedAfterLoad;
           });
+          setFilesOwnerHwId(curHwId);
           setActiveFileIdx(0);
           if (!silent) {
             onToast(
@@ -1085,7 +1202,7 @@ export function HomeworkWorkspace({
   const handleAiSolveHomework = async (
     overrideExtraNote?: string,
     isFixFromTest = false,
-    options?: { isReviewFix?: boolean; isAutoRetry?: boolean; filesOverride?: GithubFileInput[] }
+    options?: { isReviewFix?: boolean; retryRound?: number; filesOverride?: GithubFileInput[] }
   ) => {
     if (!selectedHw) return;
     if (!isAiReady) {
@@ -1101,14 +1218,21 @@ export function HomeworkWorkspace({
     setPyTestResult(null);
     try {
       // 1. If fixing a failed test OR editor already holds files for THIS homework, keep those exact files (including locked kiem_tra.py!)
-      // Only read existing files from GitHub repo/folder when editor has no files for this homework yet.
+      // Drop any detected unrelated leftover files from other exercises so AI NEVER gets confused about the assignment!
+      const unrelatedSet = new Set(unrelatedCodePaths);
       const hasOwnEditorFiles =
         baseEditorFiles.length > 0 && (isFixFromTest || filesOwnerHwId === targetHwId);
       let existingRepoFiles: GithubFileInput[] = [];
       if (hasOwnEditorFiles) {
-        existingRepoFiles = baseEditorFiles;
+        existingRepoFiles = enforceImmutableTestFiles(
+          targetHwId,
+          baseEditorFiles.filter((f) => isPythonTestPath(f.path) || !unrelatedSet.has(f.path))
+        );
       } else if (readRepoBeforeAi && githubConfig.token.trim() && effectiveOwner && repoName.trim()) {
-        existingRepoFiles = await handleLoadExistingRepoFiles(true);
+        existingRepoFiles = enforceImmutableTestFiles(
+          targetHwId,
+          await handleLoadExistingRepoFiles(true)
+        );
       }
 
       // 2. Only auto-fetch starter files from LMS GitHub link if repo/folder had NO files yet
@@ -1133,6 +1257,7 @@ export function HomeworkWorkspace({
         existingRepoFiles: existingRepoFiles.length > 0 ? existingRepoFiles : undefined,
         extraInstruction: overrideExtraNote ?? extraAiNote,
         customStripLines: extraStripPhrases,
+        mode: options?.isReviewFix ? "review-fix" : isFixFromTest ? "test-fix" : "solve",
       });
       onTraces(res.traces);
 
@@ -1206,7 +1331,7 @@ export function HomeworkWorkspace({
             updatedPaths.push(targetPath);
           }
         }
-        const mergedList = Array.from(mergedMap.values());
+        const mergedList = enforceImmutableTestFiles(targetHwId, Array.from(mergedMap.values()));
 
         // Preserve old code as diff baseline so user can compare BEFORE vs AFTER visually
         if (hasBeforeCode) {
@@ -1246,29 +1371,39 @@ export function HomeworkWorkspace({
         if (hasPythonTestFile(mergedList)) {
           onToast("success", `AI đã giải xong ${res.files.length} tệp! Đang chạy file test có sẵn...`);
           const testOut = await handleRunPythonTest(mergedList);
+          const currentRound = options?.retryRound ?? 0;
           if (
-            isFixFromTest &&
-            !options?.isAutoRetry &&
+            currentRound < 2 &&
             testOut &&
             !testOut.ok &&
             selectedHwIdRef.current === targetHwId
           ) {
-            const failedItems = (testOut.testRuns ?? [])
-              .flatMap((tr) => (tr.failedItems ?? []).map((it) => `- [${tr.file}] ${it}`))
-              .join("\n");
+            const nextRound = currentRound + 1;
+            const failedListArr = (testOut.testRuns ?? []).flatMap((tr) =>
+              (tr.failedItems ?? []).map((it) => `[${tr.file}] ${it}`)
+            );
+            const failedItems = failedListArr.map((it) => `- ${it}`).join("\n");
+            const failingSnippets = extractFailingTestSnippets(mergedList, failedListArr);
             const freshLog = `${testOut.stdout || ""}\n${testOut.stderr || ""}`.trim().slice(-3200);
             const retryPrompt = [
-              "VÒNG SỬA LỖI TỰ ĐỘNG #2 (Vòng 1 vẫn chưa PASS hết — BẮT BUỘC sửa triệt để 100%):",
-              failedItems ? `CÁC TEST CASE VẪN ĐANG FAIL:\n${failedItems}` : "",
+              `VÒNG TỰ KIỂM CHỨNG & SỬA LỖI #${nextRound}/2 (BẮT BUỘC bám sát ĐỀ BÀI GỐC + FILE TEST KHÓA để đạt 100% PASS):`,
+              failedItems ? `CÁC MỤC CHƯA ĐẠT / FAIL TRONG FILE TEST:\n${failedItems}` : "",
+              failingSnippets
+                ? `ĐOẠN CODE THỰC TẾ TRONG FILE TEST ĐANG BỊ FAIL (HÃY ĐỌC TỪNG DÒNG ASSERT / INPUT / OUTPUT DƯỚI ĐÂY VÀ SỬA ĐÚNG CHÍNH XÁC):\n${failingSnippets}`
+                : "",
               `LOG CHẠY TEST MỚI NHẤT:\n${freshLog}`,
-              "HÃY ĐỌC KỸ FILE TEST CHỈ ĐỌC VÀ SỬA ĐÚNG TỪNG ASSERTION + HIỆU NĂNG O(log N) + ĐỊNH DẠNG IN RA.",
+              "YÊU CẦU: Đối chiếu TỪNG dòng assert/kịch bản phím ở trên với ĐỀ BÀI GỐC và sửa triệt để toàn bộ lỗi (thuật toán, giá trị trả về, định dạng in ra từng ký tự, hiệu năng O(log N)). TUYỆT ĐỐI KHÔNG sửa file test!",
             ]
               .filter(Boolean)
               .join("\n\n");
-            onToast("info", "Test vẫn còn lỗi — AI đang tự động sửa vòng 2 để đạt 100% PASS...");
+            onToast(
+              "info",
+              `Test chưa đạt 100% — AI đang tự động sửa vòng ${nextRound}/2 theo đúng đề bài...`
+            );
             setSolvingAi(false);
             void handleAiSolveHomework(retryPrompt, true, {
-              isAutoRetry: true,
+              retryRound: nextRound,
+              isReviewFix: options?.isReviewFix,
               filesOverride: mergedList,
             });
             return;
@@ -1303,6 +1438,7 @@ export function HomeworkWorkspace({
 
     setPushing(true);
     try {
+      const safeFilesToPush = enforceImmutableTestFiles(selectedHwIdRef.current, files);
       const pushRes = await pushGithubFilesApi(githubConfig.token, {
         owner:
           repoOwner ||
@@ -1312,7 +1448,7 @@ export function HomeworkWorkspace({
         branch: branch.trim() || "main",
         folderPath: folderPath.trim(),
         commitMessage: commitMessage.trim() || `Submit ${selectedHw?.title ?? "homework"}`,
-        files,
+        files: safeFilesToPush,
         createIfMissing: !repoOwner,
       });
       onTraces(pushRes.traces);
@@ -1400,9 +1536,11 @@ export function HomeworkWorkspace({
 
   const handleAiFixFromTest = () => {
     if (!pyTestResult) return;
-    const failedList = (pyTestResult.testRuns ?? [])
-      .flatMap((r) => r.failedItems.map((it) => `[${r.file}] ${it}`))
-      .join("\n");
+    const failedArr = (pyTestResult.testRuns ?? []).flatMap((r) =>
+      r.failedItems.map((it) => `[${r.file}] ${it}`)
+    );
+    const failedList = failedArr.join("\n");
+    const failingSnippets = extractFailingTestSnippets(files, failedArr);
     const testContents = files
       .filter((f) => isPythonTestPath(f.path))
       .map((f) => f.content)
@@ -1425,13 +1563,16 @@ export function HomeworkWorkspace({
     const fullLog = `${pyTestResult.stdout || ""}\n${pyTestResult.stderr || ""}`.trim();
     const tailLog = fullLog.length > 3200 ? `...\n${fullLog.slice(-3200)}` : fullLog;
     const fixPrompt = [
-      "CHẾ ĐỘ SỬA LỖI TEST TỰ ĐỘNG (TUYỆT ĐỐI KHÔNG sửa file test!):",
+      "CHẾ ĐỘ SỬA LỖI TEST TỰ ĐỘNG THEO ĐỀ BÀI GỐC (TUYỆT ĐỐI KHÔNG sửa file test!):",
       targetPaths.length > 0
         ? `BẮT BUỘC xuất ĐẦY ĐỦ ===FILE: ...=== cho TẤT CẢ các file bài làm sau (KHÔNG dừng ở 1 file): ${targetPaths.join(", ")}`
         : "",
-      failedList ? `CÁC TEST CASE ĐANG BỊ LỖI CẦN SỬA ĐỂ PASS 100%:\n${failedList}` : "",
+      failedList ? `CÁC MỤC TEST ĐANG CHƯA ĐẠT / FAIL CẦN SỬA ĐỂ PASS 100%:\n${failedList}` : "",
+      failingSnippets
+        ? `ĐOẠN CODE THỰC TẾ TRONG FILE TEST ĐANG BỊ FAIL (ĐỌC TỪNG DÒNG ASSERT / INPUT / OUTPUT BÊN DƯỚI ĐỂ SỬA ĐÚNG CHÍNH XÁC):\n${failingSnippets}`
+        : "",
       `LOG CHẠY TEST THỰC TẾ (stdout/stderr):\n${tailLog}`,
-      "YÊU CẦU: Đọc kỹ từng hàm kiểm tra trong file test chỉ đọc (kiem_tra.py / test_*.py), sửa triệt để cả thuật toán (độ phức tạp O(log n) nếu test giới hạn thời gian) lẫn định dạng in ra từng ký tự trên TẤT CẢ các file cần sửa.",
+      "YÊU CẦU: Đối chiếu TỪNG dòng test đang fail ở trên với ĐỀ BÀI GỐC, sửa triệt để cả thuật toán (độ phức tạp O(log n) nếu test giới hạn thời gian) lẫn định dạng in ra từng ký tự trên TẤT CẢ các file cần sửa.",
     ]
       .filter(Boolean)
       .join("\n\n");

@@ -4609,6 +4609,7 @@ app.post("/api/ai/solve-homework", async (req: Request, res: Response) => {
     existingRepoFiles,
     extraInstruction,
     customStripLines,
+    mode,
   } = req.body ?? {};
 
   if (!aiConfig || !aiConfig.provider) {
@@ -4638,6 +4639,7 @@ app.post("/api/ai/solve-homework", async (req: Request, res: Response) => {
       customStripLines: Array.isArray(customStripLines)
         ? (customStripLines as string[])
         : undefined,
+      mode: mode === "review-fix" || mode === "test-fix" || mode === "solve" ? mode : undefined,
     });
 
     const trace: ApiTraceEntry = {

@@ -1253,6 +1253,7 @@ export async function solveHomeworkWithAiApi(params: {
   existingRepoFiles?: GithubFileInput[];
   extraInstruction?: string;
   customStripLines?: string[];
+  mode?: "solve" | "test-fix" | "review-fix";
 }) {
   return fetchJson<{
     ok: boolean;
