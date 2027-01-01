@@ -15,6 +15,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   Users,
   X,
@@ -57,6 +58,10 @@ import { QuizModal } from "./components/QuizModal";
 import { SessionWorkspace } from "./components/SessionWorkspace";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TokenGuidePage } from "./components/TokenGuidePage";
+import {
+  WHATS_NEW_STORAGE_KEY,
+  WhatsNewModal,
+} from "./components/WhatsNewModal";
 import { ClassQuizWorkspace } from "./components/ClassQuizWorkspace";
 import { Pttc1Workspace } from "./components/Pttc1Workspace";
 import { Mascot3D } from "./components/Mascot3D";
@@ -370,6 +375,29 @@ export default function App() {
   const [courseResources, setCourseResources] = useState<CourseResourceItem[]>([]);
   const [loadingResources, setLoadingResources] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem(WHATS_NEW_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
+  const [hasUnseenWhatsNew, setHasUnseenWhatsNew] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem(WHATS_NEW_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
+  const handleCloseWhatsNew = useCallback(() => {
+    setWhatsNewOpen(false);
+    setHasUnseenWhatsNew(false);
+    try {
+      localStorage.setItem(WHATS_NEW_STORAGE_KEY, "1");
+    } catch {
+      // ignore
+    }
+  }, []);
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
   const [liveUserStats, setLiveUserStats] = useState<LiveUserStats>({
     totalUsers: 0,
@@ -2082,6 +2110,16 @@ export default function App() {
           </span>
           <button
             type="button"
+            className={`wn-topbar-btn ${hasUnseenWhatsNew ? "has-dot" : ""}`}
+            onClick={() => setWhatsNewOpen(true)}
+            title="Xem các tính năng mới nhất (v2.3)"
+          >
+            <Sparkles size={12} aria-hidden="true" />
+            <span>Mới</span>
+            {hasUnseenWhatsNew && <span className="wn-topbar-dot" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
             className="btn btn-xs"
             onClick={() => setGlobalSearchOpen(true)}
             aria-label="Tìm nhanh khóa học, buổi học, bài học (Ctrl + K)"
@@ -2681,6 +2719,12 @@ export default function App() {
         logs={logs}
         onClearLogs={() => setLogs([])}
         isSyncRunning={anyUnlockRunning}
+      />
+
+      <WhatsNewModal
+        open={whatsNewOpen}
+        onClose={handleCloseWhatsNew}
+        onNavigate={(tab) => setActiveTab(tab)}
       />
 
       <GlobalSearchModal

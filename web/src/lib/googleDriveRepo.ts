@@ -164,20 +164,27 @@ export async function requestGoogleDriveAccessToken(
   const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
   const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
 
-  const popup = window.open(
-    authUrl.toString(),
-    "tinh_hoa_gdrive_oauth",
-    `width=${width},height=${height},left=${left},top=${top},popup=yes,resizable=yes,scrollbars=yes`
-  );
+  let popup: Window | null = null;
+  if (typeof window.open === "function") {
+    try {
+      popup = window.open(
+        authUrl.toString(),
+        "tinh_hoa_gdrive_oauth",
+        `width=${width},height=${height},left=${left},top=${top},popup=yes,resizable=yes,scrollbars=yes`
+      );
+    } catch {
+      popup = null;
+    }
+  }
 
-  // If browser blocked popup (common on mobile), redirect in same tab — App.tsx catches #access_token on return!
+  // If browser/extension blocked or overwrote window.open, redirect cleanly in same tab — App.tsx catches #access_token on return!
   if (!popup || typeof popup.closed === "undefined") {
     try {
       sessionStorage.setItem("tinh_hoa_gdrive_oauth_pending", "1");
     } catch {
       // ignore
     }
-    window.location.href = authUrl.toString();
+    window.location.assign(authUrl.toString());
     return new Promise(() => {
       // Navigating away
     });

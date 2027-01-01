@@ -5377,6 +5377,288 @@ a:focus-visible {
   gap: 8px;
 }
 
+/* What's New Release Announcement Modal & Topbar Pill */
+.wn-topbar-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid rgba(129, 140, 248, 0.36);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.18), rgba(56, 189, 248, 0.12));
+  color: #e0e7ff;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.wn-topbar-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(165, 180, 252, 0.65);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(56, 189, 248, 0.18));
+}
+
+.wn-topbar-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+}
+
+.wn-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(4, 6, 11, 0.78);
+  backdrop-filter: blur(8px);
+  animation: wnFadeIn 180ms ease;
+}
+
+@keyframes wnFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.wn-modal {
+  width: 100%;
+  max-width: 780px;
+  max-height: min(88vh, 720px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #111524 0%, #090c14 100%);
+  border: 1px solid rgba(129, 140, 248, 0.26);
+  box-shadow:
+    0 30px 90px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+  overflow: hidden;
+  animation: wnSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes wnSlideUp {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.wn-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: radial-gradient(ellipse 60% 130% at 15% 0%, rgba(99, 102, 241, 0.18), transparent 72%);
+}
+
+.wn-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.wn-pill-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: rgba(99, 102, 241, 0.22);
+  border: 1px solid rgba(129, 140, 248, 0.48);
+  color: #e0e7ff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.wn-pill-sub {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+.wn-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #ffffff;
+}
+
+.wn-subtitle {
+  margin: 5px 0 0;
+  font-size: 13px;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+
+.wn-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #94a3b8;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.wn-close-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.wn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 18px 22px;
+  overflow-y: auto;
+}
+
+@media (max-width: 680px) {
+  .wn-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 15px;
+  border-radius: 13px;
+  background: rgba(17, 22, 36, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
+}
+
+.wn-card:hover {
+  transform: translateY(-2px);
+  background: rgba(22, 28, 46, 0.88);
+  border-color: rgba(129, 140, 248, 0.35);
+}
+
+.wn-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wn-card-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wn-card-icon.tone-indigo { background: rgba(99, 102, 241, 0.18); color: #a5b4fc; }
+.wn-card-icon.tone-emerald { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+.wn-card-icon.tone-amber { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+.wn-card-icon.tone-cyan { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; }
+
+.wn-card-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  letter-spacing: 0.03em;
+}
+
+.wn-card-tag.tone-indigo { background: rgba(99, 102, 241, 0.16); color: #c7d2fe; }
+.wn-card-tag.tone-emerald { background: rgba(16, 185, 129, 0.16); color: #a7f3d0; }
+.wn-card-tag.tone-amber { background: rgba(245, 158, 11, 0.16); color: #fde68a; }
+.wn-card-tag.tone-cyan { background: rgba(14, 165, 233, 0.16); color: #bae6fd; }
+
+.wn-card-title {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: -0.015em;
+}
+
+.wn-card-desc {
+  margin: 0;
+  font-size: 12.2px;
+  color: #94a3b8;
+  line-height: 1.52;
+  flex: 1;
+}
+
+.wn-card-cta {
+  margin-top: 4px;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.wn-card-cta:hover {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #090a0f;
+}
+
+.wn-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 22px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(8, 10, 16, 0.9);
+}
+
+.wn-footer-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.wn-footer-tip strong {
+  color: #e2e8f0;
+}
+
+.wn-done-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 15px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
 .hw-submitted-banner {
   margin-top: 10px;
   padding: 11px 13px;
