@@ -1920,10 +1920,7 @@ export default function App() {
               }
             >
               <Bot size={11} />{" "}
-              {lastAiProviderLabel ||
-                (aiConfig.preferDefaultAi === true || !hasPersonalAiKey
-                  ? "Cloudflare (Mặc định)"
-                  : "AI Ready")}
+              {lastAiProviderLabel || "AI Ready"}
             </span>
           )}
           {profile ? (

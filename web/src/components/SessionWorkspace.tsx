@@ -115,14 +115,13 @@ function formatDuration(sec?: number): string | null {
 
 export function SessionWorkspace({
   forceHome = false,
-  liveUserStats,
   profile,
   courses = [],
-  onSelectCourse,
   onQuickStartAllActive,
   onOpenClassQuizTab,
   onOpenHomeworkTab,
   onOpenPttc1Tab,
+  onOpenGuide,
   course,
   courseMeta,
   courseId,
@@ -165,6 +164,13 @@ export function SessionWorkspace({
   const [sessionFilter, setSessionFilter] = useState<"all" | "pending" | "done">("all");
   const [showResourcesDrawer, setShowResourcesDrawer] = useState(false);
   const [resourceSearch, setResourceSearch] = useState("");
+  const [dismissedExtBanner, setDismissedExtBanner] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem("dismiss_dual_ext_banner_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   // Reset slides drawer when switching course
   useEffect(() => {
@@ -840,7 +846,6 @@ export function SessionWorkspace({
             const completedCount = courses.filter(isCompleted).length;
             const totalDoneSessions = courses.reduce((s, c) => s + (c.completedSessions ?? 0), 0);
             const totalAllSessions = courses.reduce((s, c) => s + (c.totalSessions ?? 0), 0);
-            const candyThemes = ["candy-sky", "candy-violet", "candy-coral", "candy-mint"];
             let ptitHasSession = false;
             try {
               const rawPtit = localStorage.getItem("pttc1_lms_config_v1");
@@ -854,160 +859,126 @@ export function SessionWorkspace({
 
             return (
               <div className="swiss-home">
-                {/* Flagship Spatial Hero Stage — unmistakable TINH HOA RIKKEI focal point */}
-                <header className="swiss-hero-stage spatial-card">
-                  <div className="swiss-hero-spotlight" aria-hidden="true" />
-                  <div className="swiss-hero-inner">
-                    <h1 className="swiss-hero-display">
+                {/* 1. Compact Personalized Header + Inline Progress / System Status (Zero wasted space!) */}
+                <header className="swiss-home-header">
+                  <div className="swiss-home-brand-block">
+                    <h1 className="swiss-home-h1">TINH HOA RIKKEI</h1>
+                    <p className="swiss-home-sub">
                       {profile ? (
                         <>
-                          TINH HOA RIKKEI
-                          <span className="swiss-hero-greeting">Xin chào, {profile.fullName}</span>
+                          Xin chào, <strong>{profile.fullName}</strong> · Chọn nền tảng bên dưới hoặc chọn môn ở cột trái để bắt đầu.
                         </>
                       ) : (
-                        "TINH HOA RIKKEI"
+                        <>
+                          Tự động hóa tiến độ học tập, giải bài tập &amp; thực thi mã nguồn trực tiếp cho <strong>Rikkei</strong> và <strong>PTIT</strong>.
+                        </>
                       )}
-                    </h1>
-                    <p className="swiss-hero-lead">
-                      Hệ thống tự động hóa tiến độ học tập, giải bài tập &amp; thực thi mã nguồn trực tiếp cho <strong>Rikkei</strong> và <strong>PTIT</strong>.
                     </p>
-                    <div className="swiss-hero-cta-row">
-                      {onOpenPttc1Tab && (
-                        <button
-                          type="button"
-                          className="swiss-btn-primary swiss-btn-lg"
-                          onClick={onOpenPttc1Tab}
-                        >
-                          <Zap size={16} aria-hidden="true" />
-                          Mở Unlock LMS PTIT
-                        </button>
-                      )}
-                      {!profile && onOpenSettings ? (
-                        <button
-                          type="button"
-                          className="swiss-btn-secondary swiss-btn-lg"
-                          onClick={onOpenSettings}
-                        >
-                          <Unlock size={15} aria-hidden="true" />
-                          Đăng nhập Rikkei LMS
-                        </button>
-                      ) : onOpenHomeworkTab ? (
-                        <button
-                          type="button"
-                          className="swiss-btn-secondary swiss-btn-lg"
-                          onClick={onOpenHomeworkTab}
-                        >
-                          <FileCode2 size={15} aria-hidden="true" />
-                          Bài Tập &amp; IDE
-                        </button>
-                      ) : null}
-                    </div>
                   </div>
+
+                  {profile ? (
+                    <div className="swiss-inline-kpis mono" aria-label="Tiến độ học tập">
+                      <span className="swiss-kpi-chip">
+                        <strong>{activeCourses.length}</strong> đang học
+                      </span>
+                      <span className="swiss-kpi-chip">
+                        <strong>{completedCount}</strong> xong
+                      </span>
+                      <span className="swiss-kpi-chip">
+                        <strong>{totalDoneSessions}</strong>/{totalAllSessions || courses.length} buổi
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="swiss-inline-kpis" aria-label="Trạng thái kết nối">
+                      <button
+                        type="button"
+                        className="swiss-kpi-chip swiss-kpi-btn"
+                        onClick={onOpenSettings}
+                        title="Kết nối Token LMS Rikkei"
+                      >
+                        <span className="swiss-status-dot dot-muted" aria-hidden="true" />
+                        Rikkei: Chưa đăng nhập
+                      </button>
+                      <button
+                        type="button"
+                        className="swiss-kpi-chip swiss-kpi-btn"
+                        onClick={onOpenPttc1Tab}
+                        title="Mở LMS PTIT"
+                      >
+                        <span
+                          className={`swiss-status-dot ${ptitHasSession ? "dot-online" : "dot-accent"} has-ping`}
+                          aria-hidden="true"
+                        />
+                        PTIT: {ptitHasSession ? "Đã kết nối" : "Sẵn sàng"}
+                      </button>
+                      <button
+                        type="button"
+                        className="swiss-kpi-chip swiss-kpi-btn"
+                        onClick={onOpenSettings}
+                        title="Cấu hình AI"
+                      >
+                        <span
+                          className={`swiss-status-dot ${isAiReady ? "dot-online" : "dot-muted"}`}
+                          aria-hidden="true"
+                        />
+                        AI: {isAiReady ? "Sẵn sàng" : "Chưa bật"}
+                      </button>
+                    </div>
+                  )}
                 </header>
 
-                {/* Show REAL Progress Metrics when logged in; show ultra-minimal 1-line System Status Strip when logged out */}
-                {profile ? (
-                  <section className="swiss-metrics-grid" aria-label="Thống kê tiến độ cá nhân">
-                    <div className="swiss-metric-cell spatial-card">
-                      <div className="swiss-metric-label">Môn đang học</div>
-                      <div className="swiss-metric-value mono">{activeCourses.length}</div>
-                    </div>
-                    <div className="swiss-metric-cell spatial-card">
-                      <div className="swiss-metric-label">Đã hoàn thành</div>
-                      <div className="swiss-metric-value mono">{completedCount}</div>
-                    </div>
-                    <div className="swiss-metric-cell spatial-card">
-                      <div className="swiss-metric-label">Buổi đã mở khóa</div>
-                      <div className="swiss-metric-value mono">
-                        {totalDoneSessions}
-                        <span className="swiss-metric-denom"> / {totalAllSessions || courses.length}</span>
-                      </div>
-                    </div>
-                    <div className="swiss-metric-cell spatial-card">
-                      <div className="swiss-metric-label">Người sử dụng</div>
-                      <div className="swiss-metric-value mono">{liveUserStats?.totalUsers ?? 0}</div>
-                      {liveUserStats && (
-                        <div className="swiss-metric-foot">
-                          <span className="swiss-dot-online" aria-hidden="true" />
-                          <span>{liveUserStats.onlineUsers} trực tuyến</span>
-                          <span className="swiss-sep" aria-hidden="true">·</span>
-                          <span>{liveUserStats.offlineUsers} ngoại tuyến</span>
-                        </div>
-                      )}
-                    </div>
-                  </section>
-                ) : (
-                  <section className="swiss-status-strip spatial-card" aria-label="Trạng thái hệ thống">
+                {/* 2. Dismissible Dual-LMS Extension Spotlight Strip (with Mandatory Pre-Login Notice) */}
+                {onOpenGuide && !dismissedExtBanner && (
+                  <div className="swiss-ext-banner spatial-card">
                     <div className="swiss-status-beam" aria-hidden="true" />
                     <button
                       type="button"
-                      className="swiss-status-item"
-                      onClick={onOpenSettings}
-                      title="Nhấn để kết nối Token LMS Rikkei"
+                      className="swiss-ext-main-btn"
+                      onClick={onOpenGuide}
                     >
-                      <span className="swiss-status-dot dot-muted" aria-hidden="true" />
-                      <span className="swiss-status-key">Rikkei</span>
-                      <span className="swiss-status-pill pill-muted">Chưa đăng nhập</span>
+                      <div className="swiss-ext-icon" aria-hidden="true">
+                        <Zap size={17} />
+                      </div>
+                      <div className="swiss-ext-body">
+                        <div className="swiss-ext-head">
+                          <span className="swiss-ext-title">
+                            Đã có Extension đăng nhập nhanh LMS RIKKEI &amp; LMS PTIT
+                          </span>
+                          <span className="swiss-ext-pill">Mới · 1-Click</span>
+                        </div>
+                        <p className="swiss-ext-note">
+                          <span className="swiss-ext-note-label">Lưu ý bắt buộc:</span> Phải đăng nhập sẵn trên web{" "}
+                          <code>lms-student.rikkei.edu.vn</code> / <code>lms.pttc1.edu.vn</code> trước trên Chrome mới lấy được token đăng nhập.
+                        </p>
+                      </div>
+                      <span className="swiss-ext-cta">
+                        Xem hướng dẫn
+                        <ArrowRight size={14} className="swiss-cta-arrow" aria-hidden="true" />
+                      </span>
                     </button>
-
-                    <span className="swiss-status-div" aria-hidden="true" />
-
                     <button
                       type="button"
-                      className="swiss-status-item"
-                      onClick={onOpenPttc1Tab}
-                      title="Mở công cụ Unlock LMS PTIT"
+                      className="swiss-ext-close"
+                      title="Ẩn thông báo này trong phiên hiện tại"
+                      aria-label="Ẩn thông báo Extension"
+                      onClick={() => {
+                        setDismissedExtBanner(true);
+                        try {
+                          sessionStorage.setItem("dismiss_dual_ext_banner_v1", "1");
+                        } catch {
+                          // ignore
+                        }
+                      }}
                     >
-                      <span
-                        className={`swiss-status-dot ${ptitHasSession ? "dot-online" : "dot-accent"} has-ping`}
-                        aria-hidden="true"
-                      />
-                      <span className="swiss-status-key">PTIT</span>
-                      <span className={`swiss-status-pill ${ptitHasSession ? "pill-online" : "pill-accent"}`}>
-                        {ptitHasSession ? "Đã kết nối" : "Sẵn sàng"}
-                      </span>
+                      <X size={14} />
                     </button>
-
-                    <span className="swiss-status-div" aria-hidden="true" />
-
-                    <button
-                      type="button"
-                      className="swiss-status-item"
-                      onClick={onOpenSettings}
-                      title="Cấu hình AI giải bài tập & quiz"
-                    >
-                      <span
-                        className={`swiss-status-dot ${isAiReady ? "dot-online has-ping" : "dot-muted"}`}
-                        aria-hidden="true"
-                      />
-                      <span className="swiss-status-key">AI Engine</span>
-                      <span className={`swiss-status-pill ${isAiReady ? "pill-online" : "pill-muted"}`}>
-                        {isAiReady ? "Sẵn sàng" : "Chưa bật"}
-                      </span>
-                    </button>
-
-                    {liveUserStats && (
-                      <span className="swiss-status-item swiss-status-users mono">
-                        <span className="swiss-eq-bars" aria-hidden="true">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                        <span className="swiss-status-online-num">{liveUserStats.onlineUsers} online</span>
-                        <span className="swiss-status-sub">/ {liveUserStats.totalUsers} tổng</span>
-                      </span>
-                    )}
-                  </section>
+                  </div>
                 )}
 
-                {/* 2-Column Futuristic Spatial Platform Entry Cards */}
+                {/* 3. 2 Symmetric Platform Cards (100% visible above the fold, ZERO redundant static chips!) */}
                 <section className="swiss-platform-grid" aria-label="Nền tảng hỗ trợ">
                   {onOpenPttc1Tab && (
-                    <button
-                      type="button"
-                      className="swiss-platform-card swiss-platform-featured spatial-card spatial-card-interactive"
-                      onClick={onOpenPttc1Tab}
-                    >
+                    <div className="swiss-platform-card swiss-platform-featured spatial-card spatial-card-interactive">
                       <div className="swiss-card-grid-bg" aria-hidden="true" />
                       <div className="swiss-platform-top">
                         <span className="swiss-platform-tag">
@@ -1018,19 +989,20 @@ export function SessionWorkspace({
                       </div>
                       <h2 className="swiss-platform-title">Unlock LMS PTIT</h2>
                       <p className="swiss-platform-desc">
-                        Đã có Unlock LMS PTIT — bấm vào đây để trải nghiệm. Bỏ qua video tức thì, tự động diễn đàn tham luận, giải quiz ôn tập và mở chuỗi chương bị khóa.
+                        Bỏ qua video tức thì, tự động hoàn thành diễn đàn tham luận, giải quiz ôn tập 9–10/10 và mở khóa liên hoàn các chương bị khóa.
                       </p>
-                      <div className="swiss-cap-row mono" aria-hidden="true">
-                        <span>Video Skip 0.3s</span>
-                        <span>Auto Forum</span>
-                        <span>AI Quiz 9–10</span>
-                        <span>Turbo ×4</span>
+                      <div className="swiss-platform-links">
+                        <button
+                          type="button"
+                          className="swiss-btn-primary"
+                          onClick={onOpenPttc1Tab}
+                        >
+                          <Zap size={14} aria-hidden="true" />
+                          Mở Unlock LMS PTIT
+                          <ArrowRight size={14} className="swiss-cta-arrow" aria-hidden="true" />
+                        </button>
                       </div>
-                      <div className="swiss-platform-cta">
-                        <span>Trải nghiệm ngay</span>
-                        <ArrowRight size={14} className="swiss-cta-arrow" aria-hidden="true" />
-                      </div>
-                    </button>
+                    </div>
                   )}
 
                   <div className="swiss-platform-card swiss-platform-rikkei spatial-card spatial-card-interactive">
@@ -1047,41 +1019,49 @@ export function SessionWorkspace({
                         {profile ? "Đã kết nối" : "Multi-Course"}
                       </span>
                     </div>
-                    <h2 className="swiss-platform-title">Không gian Rikkei Studio</h2>
+                    <h2 className="swiss-platform-title">Rikkei LMS Studio</h2>
                     <p className="swiss-platform-desc">
-                      Đồng bộ buổi học song song nhiều môn, canh Radar Quiz đầu/cuối giờ theo thời gian thực và giải bài tập lập trình ngay trong VS Code Mini.
+                      Đồng bộ buổi học song song nhiều môn, canh Radar Quiz đầu/cuối giờ theo thời gian thực và giải bài tập lập trình trong VS Code Mini.
                     </p>
-                    <div className="swiss-cap-row mono" aria-hidden="true">
-                      <span>Parallel Sync</span>
-                      <span>Radar Quiz</span>
-                      <span>VS Code Mini</span>
-                    </div>
                     <div className="swiss-platform-links">
-                      {onQuickStartAllActive && activeCourses.length >= 2 && (
+                      {!profile && onOpenSettings ? (
                         <button
                           type="button"
-                          className="swiss-btn-secondary"
-                          onClick={onQuickStartAllActive}
-                          disabled={anyRunning}
+                          className="swiss-btn-primary"
+                          onClick={onOpenSettings}
                         >
-                          <Rocket size={13} aria-hidden="true" /> Unlock song song ({activeCourses.length})
+                          <Unlock size={14} aria-hidden="true" />
+                          Đăng nhập Rikkei LMS
                         </button>
-                      )}
-                      {onOpenClassQuizTab && (
-                        <button type="button" className="swiss-btn-secondary" onClick={onOpenClassQuizTab}>
-                          <Radio size={13} aria-hidden="true" /> Quiz Lớp
-                        </button>
-                      )}
-                      {onOpenHomeworkTab && (
-                        <button type="button" className="swiss-btn-secondary" onClick={onOpenHomeworkTab}>
-                          <FileCode2 size={13} aria-hidden="true" /> Bài Tập
-                        </button>
+                      ) : (
+                        <>
+                          {onQuickStartAllActive && activeCourses.length >= 2 && (
+                            <button
+                              type="button"
+                              className="swiss-btn-primary"
+                              onClick={onQuickStartAllActive}
+                              disabled={anyRunning}
+                            >
+                              <Rocket size={13} aria-hidden="true" /> Unlock song song ({activeCourses.length})
+                            </button>
+                          )}
+                          {onOpenClassQuizTab && (
+                            <button type="button" className="swiss-btn-secondary" onClick={onOpenClassQuizTab}>
+                              <Radio size={13} aria-hidden="true" /> Quiz Lớp
+                            </button>
+                          )}
+                          {onOpenHomeworkTab && (
+                            <button type="button" className="swiss-btn-secondary" onClick={onOpenHomeworkTab}>
+                              <FileCode2 size={13} aria-hidden="true" /> Bài Tập &amp; IDE
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
                 </section>
 
-                {/* Quiet Single-Line Footer Notice (Disclaimer + Support) */}
+                {/* 4. Quiet Single-Line Footer at the ABSOLUTE BOTTOM */}
                 <footer className="swiss-home-footer">
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     <ShieldAlert size={13} />
@@ -1098,46 +1078,6 @@ export function SessionWorkspace({
                     <ExternalLink size={11} />
                   </a>
                 </footer>
-
-                {/* Colorful 3D Course Cards Grid */}
-                {activeCourses.length > 0 && (
-                  <section>
-                    <div className="bento-section-title">Tiếp tục chiến ngay ({activeCourses.length})</div>
-                    <div className="bento-course-grid">
-                      {activeCourses.map((c, idx) => {
-                        const pct =
-                          c.progressPercent ??
-                          (c.totalSessions && c.totalSessions > 0
-                            ? Math.round(((c.completedSessions ?? 0) / c.totalSessions) * 100)
-                            : 0);
-                        return (
-                          <div
-                            key={c.id}
-                            className={`bento-course-card ${candyThemes[idx % candyThemes.length]}`}
-                            onClick={() => onSelectCourse?.(c.id)}
-                          >
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                              <span className="bento-course-code mono">{c.code || "LMS"}</span>
-                              <span className="bento-course-pct">{pct}%</span>
-                            </div>
-                            <div className="bento-course-name">{c.name}</div>
-                            <div className="progress-track" style={{ marginTop: "auto" }}>
-                              <div className="progress-fill" style={{ width: `${pct}%` }} />
-                            </div>
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
-                              <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 700 }}>
-                                {c.completedSessions ?? 0}/{c.totalSessions ?? "?"} buổi
-                              </span>
-                              <span className="bento-go-pill">
-                                Vào học <ArrowRight size={12} />
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
               </div>
             );
           })()

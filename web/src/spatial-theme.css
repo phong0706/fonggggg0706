@@ -385,12 +385,253 @@ textarea.input:focus {
    4. Home Workspace (/): Flagship Spatial Hero + Quick-Start / Live Metrics
    ============================================================================ */
 .swiss-home {
-  max-width: 1120px;
+  width: 100%;
+  max-width: 1080px;
   margin: 0 auto;
-  padding: 20px 24px 44px;
+  padding: 26px 24px 36px;
   display: flex;
   flex-direction: column;
+  gap: 20px;
+}
+
+.topbar-profile-name {
+  max-width: 240px !important;
+}
+
+/* 1. Compact Personalized Home Header + Inline KPIs (~68px tall) */
+.swiss-home-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
   gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.swiss-home-brand-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.swiss-home-h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+  color: #ffffff;
+}
+
+.swiss-home-sub {
+  margin: 0;
+  font-size: 13.5px;
+  color: #9ca3af;
+  line-height: 1.45;
+}
+
+.swiss-home-sub strong {
+  color: #f1f5f9;
+  font-weight: 600;
+}
+
+.swiss-inline-kpis {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swiss-kpi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 12px;
+  color: #cbd5e1;
+  font: inherit;
+}
+
+.swiss-kpi-chip strong {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+button.swiss-kpi-btn {
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+button.swiss-kpi-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(129, 140, 248, 0.4);
+  color: #ffffff;
+}
+
+/* 2. Dismissible Linear-Grade Dual-LMS Extension Spotlight Strip */
+.swiss-ext-banner {
+  position: relative;
+  width: 100%;
+  padding: 0;
+  border-radius: 14px !important;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 45% 120% at 0% 50%, rgba(99, 102, 241, 0.16), transparent 70%),
+    linear-gradient(180deg, rgba(20, 23, 35, 0.96) 0%, rgba(12, 14, 22, 0.99) 100%) !important;
+  border: 1px solid rgba(129, 140, 248, 0.28) !important;
+  box-shadow:
+    0 14px 36px -20px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.swiss-ext-banner:hover {
+  border-color: rgba(165, 180, 252, 0.5) !important;
+}
+
+.swiss-ext-main-btn {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px 14px 18px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.swiss-ext-close {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.swiss-ext-close:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+}
+
+.swiss-ext-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: linear-gradient(145deg, rgba(99, 102, 241, 0.26), rgba(129, 140, 248, 0.08));
+  border: 1px solid rgba(129, 140, 248, 0.4);
+  color: #c7d2fe;
+  box-shadow: 0 8px 20px -6px rgba(99, 102, 241, 0.45);
+}
+
+.swiss-ext-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.swiss-ext-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swiss-ext-title {
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+  line-height: 1.3;
+}
+
+.swiss-ext-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(129, 140, 248, 0.16);
+  border: 1px solid rgba(129, 140, 248, 0.34);
+  color: #c7d2fe;
+}
+
+.swiss-ext-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: #9ca3af;
+  line-height: 1.45;
+}
+
+.swiss-ext-note-label {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.swiss-ext-note code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.swiss-ext-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: rgba(129, 140, 248, 0.16);
+  border: 1px solid rgba(129, 140, 248, 0.38);
+  color: #e0e7ff;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.swiss-ext-banner:hover .swiss-ext-cta {
+  background: rgba(129, 140, 248, 0.26);
+  border-color: rgba(165, 180, 252, 0.6);
+  color: #ffffff;
+}
+
+.swiss-ext-banner:hover .swiss-cta-arrow {
+  transform: translateX(3px);
 }
 
 .swiss-hero-stage {

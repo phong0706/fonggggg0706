@@ -312,6 +312,9 @@ export function TokenGuidePage({ onOpenSettings }: TokenGuidePageProps) {
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#9ca3af", lineHeight: 1.5 }}>
               Đọc trực tiếp cookie <code>HttpOnly</code> của <b>Rikkei LMS</b> &amp; <b>LMS PTIT</b> trên trình duyệt rồi đẩy thẳng vào <b>lms-student-sigma.vercel.app</b> qua URL Hash cục bộ — không cần F12, không cần mật khẩu.
             </p>
+            <p style={{ margin: "6px 0 0", fontSize: 12.5, color: "#fde68a", lineHeight: 1.45 }}>
+              <b>⚠ Lưu ý bắt buộc:</b> Bạn phải <b>đăng nhập sẵn trên web</b> (<code>lms-student.rikkei.edu.vn</code> / <code>lms.pttc1.edu.vn</code>) trên Chrome trước thì Extension mới lấy được token đăng nhập.
+            </p>
           </div>
 
           <a
