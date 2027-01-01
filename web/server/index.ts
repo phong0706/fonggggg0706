@@ -5972,10 +5972,13 @@ app.get("/api/lang/mobile-page/:token", (req: Request, res: Response) => {
   .card{max-width:440px;margin:0 auto;padding:20px;border-radius:16px;background:#111624;border:1px solid rgba(255,255,255,.1);}
   h2{margin:0 0 6px;font-size:18px;}
   p{margin:0 0 16px;font-size:13px;color:#94a3b8;line-height:1.5;}
-  .btn{display:block;width:100%;padding:13px;margin-bottom:10px;border-radius:11px;border:0;font-weight:700;font-size:14px;cursor:pointer;text-align:center;box-sizing:border-box;}
+  .btn{display:block;width:100%;padding:13px;margin-bottom:10px;border-radius:11px;border:0;font-weight:700;font-size:14px;cursor:pointer;text-align:center;box-sizing:border-box;user-select:none;-webkit-user-select:none;}
   .btn-w{background:#fff;color:#090a0f;}
   .btn-s{background:rgba(99,102,241,.2);color:#e0e7ff;border:1px solid rgba(129,140,248,.4);}
-  .btn-g{background:rgba(16,185,129,.18);color:#d1fae5;border:1px solid rgba(52,211,153,.45);}
+  .btn-g{background:rgba(16,185,129,.22);color:#d1fae5;border:1px solid rgba(52,211,153,.5);}
+  .btn-f{background:rgba(245,158,11,.16);color:#fde68a;border:1px solid rgba(251,191,36,.4);}
+  .sr-input{position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;}
+  .hint{margin:-4px 0 12px;font-size:11.5px;color:#94a3b8;line-height:1.45;}
   .counter{margin:6px 0;font-size:13px;color:#cbd5e1;}
   .counter strong{color:#6ee7b7;font-size:16px;}
   .thumbs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}
@@ -5987,9 +5990,15 @@ app.get("/api/lang/mobile-page/:token", (req: Request, res: Response) => {
 <div class="card">
   <h2>⚡ Gửi Siêu Tốc sang Máy tính</h2>
   <p>Bài: <strong>${label}</strong><br/>Ảnh chụp tự động nén siêu nhẹ (~200KB) &amp; đẩy thẳng sang máy tính trong chưa đầy 1 giây.</p>
-  <label class="btn btn-w">📷 Chụp ảnh (chụp xong bấm “Chụp tiếp” để thêm)<input id="cam" type="file" accept="image/*" capture="environment" style="display:none"/></label>
-  <label class="btn btn-g">🖼️ Chọn NHIỀU ảnh từ thư viện<input id="gal" type="file" accept="image/*" multiple style="display:none"/></label>
-  <label class="btn btn-s">🎙️ Chọn file ghi âm / PDF<input id="aud" type="file" accept="audio/*,.pdf,.m4a,.mp3,.wav" multiple style="display:none"/></label>
+  <button type="button" class="btn btn-g" onclick="document.getElementById('gal').click()">🖼️ Chọn NHIỀU ảnh từ Thư viện</button>
+  <button type="button" class="btn btn-f" onclick="document.getElementById('galAll').click()">📁 Giữ lì chọn NHIỀU ảnh (Trình quản lý tệp)</button>
+  <div class="hint">Mẹo Android (Samsung/Xiaomi/Oppo): Bấm nút vàng ở trên để <strong>giữ lì tích chọn 10–20 ảnh cùng lúc</strong> nếu thư viện mặc định bị giới hạn.</div>
+  <button type="button" class="btn btn-w" onclick="document.getElementById('cam').click()">📷 Chụp ảnh mới (chụp liên tiếp từng trang)</button>
+  <button type="button" class="btn btn-s" onclick="document.getElementById('aud').click()">🎙️ Chọn nhiều file ghi âm / PDF</button>
+  <input id="gal" class="sr-input" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*" multiple />
+  <input id="galAll" class="sr-input" type="file" multiple />
+  <input id="cam" class="sr-input" type="file" accept="image/*" capture="environment" />
+  <input id="aud" class="sr-input" type="file" accept="audio/*,application/pdf,.m4a,.mp3,.wav,.pdf" multiple />
   <div id="counter" class="counter">Đã gửi: <strong id="cnt">0</strong> tệp</div>
   <div id="thumbs" class="thumbs"></div>
   <div id="log">${sess ? "Sẵn sàng gửi siêu tốc..." : "⚠️ Phiên QR đã hết hạn — hãy tạo mã mới trên máy tính."}</div>
@@ -6088,6 +6097,7 @@ async function sendFiles(list, fromCamera) {
 }
 document.getElementById("cam").addEventListener("change", e => { sendFiles(e.target.files, true); e.target.value = ""; });
 document.getElementById("gal").addEventListener("change", e => { sendFiles(e.target.files, false); e.target.value = ""; });
+document.getElementById("galAll").addEventListener("change", e => { sendFiles(e.target.files, false); e.target.value = ""; });
 document.getElementById("aud").addEventListener("change", e => { sendFiles(e.target.files, false); e.target.value = ""; });
 </script>
 </body>
