@@ -387,14 +387,14 @@ textarea.input:focus {
 .swiss-home {
   max-width: 1120px;
   margin: 0 auto;
-  padding: 28px 24px 52px;
+  padding: 20px 24px 44px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 16px;
 }
 
 .swiss-hero-stage {
-  padding: 44px 36px 40px;
+  padding: 34px 32px 30px;
   border-radius: 18px !important;
   background:
     radial-gradient(ellipse 70% 80% at 50% -15%, rgba(99, 102, 241, 0.26), rgba(56, 189, 248, 0.08) 45%, transparent 72%),
@@ -482,65 +482,227 @@ textarea.input:focus {
   border-radius: 10px !important;
 }
 
-.swiss-hero-live-stat {
+/* Futuristic Kinetic Telemetry Strip (1-line live system status when logged out) */
+@keyframes telemetrySweep {
+  0% {
+    transform: translateX(-120%);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.9;
+  }
+  82% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(420%);
+    opacity: 0;
+  }
+}
+
+@keyframes telemetryPing {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  75%,
+  100% {
+    transform: scale(2.7);
+    opacity: 0;
+  }
+}
+
+@keyframes eqPulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.swiss-status-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  border-radius: 13px !important;
+  background:
+    linear-gradient(90deg, rgba(99, 102, 241, 0.08) 0%, rgba(16, 19, 29, 0.92) 32%, rgba(14, 17, 26, 0.94) 68%, rgba(16, 185, 129, 0.07) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow:
+    0 12px 32px -18px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  overflow: hidden;
+}
+
+.swiss-status-beam {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 28%;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, rgba(165, 180, 252, 0.85), rgba(56, 189, 248, 0.7), transparent);
+  pointer-events: none;
+  animation: telemetrySweep 6.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.swiss-status-item {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 8px 13px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 12px;
+  gap: 8px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
   color: #cbd5e1;
+  transition: transform 150ms ease, background 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
-/* 3-Column Quick-Start Action Cards (Replaces empty 0/0/0 metrics when not logged in) */
-.swiss-quickstart-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+button.swiss-status-item {
+  cursor: pointer;
 }
 
-@media (max-width: 820px) {
-  .swiss-quickstart-grid {
-    grid-template-columns: 1fr;
+button.swiss-status-item:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.swiss-status-key {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #f1f5f9;
+}
+
+.swiss-status-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1.5px 7px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+  color: #94a3b8;
+}
+
+.swiss-status-pill.pill-online {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.3);
+  color: #6ee7b7;
+}
+
+.swiss-status-pill.pill-accent {
+  background: rgba(99, 102, 241, 0.15);
+  border-color: rgba(129, 140, 248, 0.35);
+  color: #c7d2fe;
+}
+
+.swiss-status-pill.pill-muted {
+  color: #94a3b8;
+}
+
+.swiss-status-div {
+  width: 1px;
+  height: 15px;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.15), transparent);
+}
+
+.swiss-status-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.swiss-status-dot.has-ping::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: telemetryPing 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.swiss-status-dot.dot-online {
+  background: #34d399;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.8);
+}
+
+.swiss-status-dot.dot-accent {
+  background: #818cf8;
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.8);
+}
+
+.swiss-status-dot.dot-muted {
+  background: #64748b;
+}
+
+.swiss-status-users {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+  color: #a7f3d0;
+}
+
+.swiss-status-online-num {
+  font-weight: 600;
+  color: #6ee7b7;
+}
+
+.swiss-status-sub {
+  color: #94a3b8;
+}
+
+.swiss-eq-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+}
+
+.swiss-eq-bars i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 2px;
+  background: #34d399;
+  transform-origin: bottom;
+  animation: eqPulse 1.3s ease-in-out infinite;
+}
+
+.swiss-eq-bars i:nth-child(2) {
+  animation-delay: 0.22s;
+}
+
+.swiss-eq-bars i:nth-child(3) {
+  animation-delay: 0.44s;
+}
+
+@media (max-width: 720px) {
+  .swiss-status-div {
+    display: none;
+  }
+  .swiss-status-users {
+    margin-left: 0;
   }
   .swiss-hero-stage {
-    padding: 32px 20px 28px;
+    padding: 28px 18px 24px;
   }
-}
-
-.swiss-quick-card {
-  width: 100%;
-  text-align: left;
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  color: inherit;
-  font: inherit;
-}
-
-.swiss-quick-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.swiss-quick-title {
-  font-family: var(--font-display);
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #ffffff;
-  letter-spacing: -0.015em;
-}
-
-.swiss-quick-desc {
-  margin: 0;
-  font-size: 12.5px;
-  color: #9ca3af;
-  line-height: 1.5;
 }
 
 /* Dimensional 4-Column Metric Strip */
@@ -628,21 +790,74 @@ textarea.input:focus {
 }
 
 .swiss-platform-card {
+  position: relative;
   width: 100%;
   text-align: left;
-  padding: 26px 26px 24px;
+  padding: 24px 26px 22px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   color: inherit;
   font: inherit;
+  overflow: hidden;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.swiss-platform-card > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* Subtle futuristic architectural dot-matrix fading from top-right */
+.swiss-card-grid-bg {
+  position: absolute !important;
+  inset: 0;
+  z-index: 0 !important;
+  background-image: radial-gradient(rgba(165, 180, 252, 0.16) 1px, transparent 1px);
+  background-size: 18px 18px;
+  mask-image: radial-gradient(ellipse 85% 75% at 100% 0%, #000 0%, transparent 72%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 100% 0%, #000 0%, transparent 72%);
+  opacity: 0.65;
+  pointer-events: none;
+  transition: opacity 240ms ease;
+}
+
+.swiss-platform-card:hover .swiss-card-grid-bg {
+  opacity: 1;
 }
 
 .swiss-platform-featured {
   background:
-    radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.16), transparent 58%),
-    linear-gradient(180deg, rgba(22, 25, 38, 0.95) 0%, rgba(13, 15, 23, 0.98) 100%) !important;
-  border-color: rgba(129, 140, 248, 0.3) !important;
+    radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.22), rgba(56, 189, 248, 0.06) 40%, transparent 65%),
+    linear-gradient(180deg, rgba(22, 26, 42, 0.96) 0%, rgba(11, 13, 21, 0.99) 100%) !important;
+  border-color: rgba(129, 140, 248, 0.34) !important;
+  box-shadow:
+    0 20px 50px -22px rgba(0, 0, 0, 0.85),
+    0 0 40px -20px rgba(99, 102, 241, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15) !important;
+}
+
+.swiss-platform-featured:hover {
+  border-color: rgba(165, 180, 252, 0.55) !important;
+  box-shadow:
+    0 24px 60px -20px rgba(0, 0, 0, 0.9),
+    0 0 55px -18px rgba(99, 102, 241, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+}
+
+.swiss-platform-rikkei {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(56, 189, 248, 0.14), transparent 60%),
+    linear-gradient(180deg, rgba(19, 22, 34, 0.95) 0%, rgba(11, 13, 20, 0.99) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+.swiss-platform-rikkei:hover {
+  border-color: rgba(125, 211, 252, 0.35) !important;
+  box-shadow:
+    0 24px 56px -22px rgba(0, 0, 0, 0.88),
+    0 0 44px -22px rgba(56, 189, 248, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
 }
 
 .swiss-platform-top {
@@ -653,33 +868,40 @@ textarea.input:focus {
 }
 
 .swiss-platform-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 11px;
   font-weight: 600;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 99px;
-  background: rgba(16, 185, 129, 0.14);
+  background: rgba(16, 185, 129, 0.13);
   border: 1px solid rgba(52, 211, 153, 0.32);
   color: #6ee7b7;
 }
 
 .swiss-tag-muted {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.12);
-  color: #cbd5e1;
+  background: rgba(99, 102, 241, 0.12);
+  border-color: rgba(129, 140, 248, 0.28);
+  color: #c7d2fe;
 }
 
 .swiss-platform-speed {
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: #9ca3af;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .swiss-platform-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   color: #ffffff;
 }
 
@@ -687,18 +909,48 @@ textarea.input:focus {
   margin: 0;
   font-size: 13.5px;
   color: #a1a8b8;
-  line-height: 1.6;
+  line-height: 1.58;
   flex: 1;
+}
+
+.swiss-cap-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.swiss-cap-row span {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  transition: border-color 180ms ease, background 180ms ease;
+}
+
+.swiss-platform-card:hover .swiss-cap-row span {
+  border-color: rgba(165, 180, 252, 0.24);
+  background: rgba(129, 140, 248, 0.07);
 }
 
 .swiss-platform-cta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   font-size: 13px;
   font-weight: 600;
-  color: #c7d2fe;
-  margin-top: 6px;
+  color: #e0e7ff;
+  margin-top: 4px;
+}
+
+.swiss-cta-arrow {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.swiss-platform-featured:hover .swiss-cta-arrow {
+  transform: translateX(4px);
 }
 
 .swiss-platform-links {
