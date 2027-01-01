@@ -324,7 +324,7 @@ export function SessionWorkspace({
             </div>
 
             <div className="btn-group">
-              {selectedMultiCourseIds.size >= 2 && (
+              {selectedMultiCourseIds.size >= 2 ? (
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -336,11 +336,42 @@ export function SessionWorkspace({
                   }}
                   disabled={anyRunning}
                   onClick={onStartMultiSync}
-                  title="Chạy song song các khóa đã tick ở cột trái để chồng thời gian chờ video lên nhau (nhanh gấp 2-3x)"
+                  title="Chạy song song các khóa đã tick ở cột trái để chồng thời gian chờ video lên nhau (nhanh gấp 2-5x)"
                 >
                   <Zap size={13} />
                   Unlock song song ({selectedMultiCourseIds.size} khóa)
                 </button>
+              ) : (
+                (() => {
+                  const activeMultiCount = courses.filter(
+                    (c) =>
+                      (c.totalSessions ?? 0) > 0 &&
+                      (c.completedSessions ?? 0) < (c.totalSessions ?? 0) &&
+                      ((c.completedSessions ?? 0) > 0 ||
+                        (c.progressPercent ?? 0) > 0 ||
+                        c.status === "in_progress")
+                  ).length;
+                  if (activeMultiCount < 2 || !onQuickStartAllActive) return null;
+                  const capped = Math.min(5, activeMultiCount);
+                  return (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{
+                        borderColor: "rgba(129, 140, 248, 0.45)",
+                        background: "rgba(99, 102, 241, 0.14)",
+                        color: "#c7d2fe",
+                        fontWeight: 600,
+                      }}
+                      disabled={anyRunning}
+                      onClick={onQuickStartAllActive}
+                      title="1-Click chạy song song tối đa 5 môn đang học cùng lúc để phá trần 3× trên môn tuần tự"
+                    >
+                      <Rocket size={13} />
+                      Song song {capped} môn đang học
+                    </button>
+                  );
+                })()
               )}
 
               {courseSyncRun.running ? (

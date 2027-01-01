@@ -1561,8 +1561,9 @@ export default function App() {
     }
   };
 
-  const handleStartMultiSync = async () => {
-    const picked = courses.filter((c) => selectedMultiCourseIds.has(c.id));
+  const handleStartMultiSync = async (overrideCourseIds?: string[]) => {
+    const idSet = overrideCourseIds ? new Set(overrideCourseIds) : selectedMultiCourseIds;
+    const picked = courses.filter((c) => idSet.has(c.id));
     if (picked.length < 2 || multiSyncRunning) return;
 
     const controller = new AbortController();
@@ -2267,11 +2268,14 @@ export default function App() {
                           (c.completedSessions ?? 0) < (c.totalSessions ?? 0) &&
                           ((c.completedSessions ?? 0) > 0 || (c.progressPercent ?? 0) > 0 || c.status === "in_progress")
                       )
+                      .slice(0, 5)
                       .map((c) => c.id);
                     if (activeIds.length >= 2) {
                       setSelectedMultiCourseIds(new Set(activeIds));
+                      setActiveTab("unlock");
                       handleSelectCourse(activeIds[0]);
-                      showToast("info", `Đã chọn ${activeIds.length} môn đang học — bấm 'Unlock song song' để chạy ngay!`);
+                      showToast("success", `Đang chạy song song ${activeIds.length} môn cùng lúc (chồng đồng hồ 3×)...`);
+                      void handleStartMultiSync(activeIds);
                     }
                   }}
                   onOpenClassQuizTab={() => setActiveTab("classquiz")}
@@ -2301,7 +2305,7 @@ export default function App() {
                   onChangeSyncConfig={setSyncConfig}
                   onStartCourseSync={handleStartCourseSync}
                   onAbortCourseSync={() => courseSyncAbortRef.current?.abort()}
-                  onStartMultiSync={handleStartMultiSync}
+                  onStartMultiSync={() => void handleStartMultiSync()}
                   onAbortMultiSync={() => multiSyncAbortRef.current?.abort()}
                   onSyncAllFlashcards={handleSyncAllFlashcards}
                   syncingFlashcards={syncingFlashcards}

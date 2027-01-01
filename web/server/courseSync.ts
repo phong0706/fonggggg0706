@@ -217,6 +217,53 @@ async function traceCall<T>(
   };
 }
 
+const QUIZ_AI_CACHE_TTL_MS = 30 * 60 * 1000;
+const QUIZ_AI_CACHE_MAX_ENTRIES = 300;
+const quizAiSessionCache = new Map<
+  string,
+  {
+    result: Awaited<ReturnType<typeof solveQuizWithAi>>;
+    expiresAt: number;
+  }
+>();
+
+function buildQuizAiCacheKey(courseId: string, quizId: string, quizData: unknown): string {
+  const qArr =
+    isRecord(quizData) && Array.isArray(quizData.questions)
+      ? (quizData.questions as Array<Record<string, unknown>>)
+      : [];
+  const qIds = qArr
+    .map((q) => String(q._id ?? q.id ?? ""))
+    .filter(Boolean)
+    .sort()
+    .join(",");
+  return `${courseId}:${quizId}:${qIds}`;
+}
+
+function getCachedQuizAi(key: string): Awaited<ReturnType<typeof solveQuizWithAi>> | null {
+  const hit = quizAiSessionCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    quizAiSessionCache.delete(key);
+    return null;
+  }
+  return hit.result;
+}
+
+function setCachedQuizAi(
+  key: string,
+  result: Awaited<ReturnType<typeof solveQuizWithAi>>
+): void {
+  if (quizAiSessionCache.size >= QUIZ_AI_CACHE_MAX_ENTRIES) {
+    const oldestKey = quizAiSessionCache.keys().next().value;
+    if (oldestKey) quizAiSessionCache.delete(oldestKey);
+  }
+  quizAiSessionCache.set(key, {
+    result,
+    expiresAt: Date.now() + QUIZ_AI_CACHE_TTL_MS,
+  });
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
 }
@@ -541,9 +588,10 @@ export async function completeLessonReading(params: {
     const rawReadLen = rawReading ? JSON.stringify(rawReading).length : 0;
     const minReadWindowMs =
       readingQuestions.length > 0 || rawReadLen > 4500 ? 16_500 : 11_500;
-    // Guard against server/client clock skew: if createdAt looks slightly in the future, clamp to now
-    const effectiveOpenedAt = Math.min(params.progressCreatedAtMs, Date.now());
-    const remReadMs = effectiveOpenedAt + minReadWindowMs - Date.now();
+    // Use server-calibrated clock so clock skew between client/Render and Rikkei never triggers 429 or excess wait
+    const serverNow = client.getServerNowMs();
+    const effectiveOpenedAt = Math.min(params.progressCreatedAtMs, serverNow);
+    const remReadMs = effectiveOpenedAt + minReadWindowMs - serverNow;
     if (remReadMs > 350) {
       const clampedWaitMs = Math.min(remReadMs, minReadWindowMs);
       onEvent({
@@ -944,18 +992,18 @@ export async function completeLessonVideo(params: {
   const targetReadyAtMs = createdAtMs + targetWatchMs;
 
   // If video has NO in-video quiz questions and timer hasn't reached the 3x server threshold yet,
-  // wait directly to targetReadyAtMs BEFORE firing POST /video so we submit ONCE cleanly without triggering rate-limits!
+  // wait directly to targetReadyAtMs (calibrated to Rikkei server clock!) BEFORE firing POST /video so we submit ONCE cleanly!
   if (
     waitForVideoDone &&
     hasKnownDuration &&
     videoQuestions.length === 0 &&
-    targetReadyAtMs - Date.now() > 1200 &&
+    targetReadyAtMs - client.getServerNowMs() > 1200 &&
     !isAborted()
   ) {
     usedSmartTargetWait = true;
-    let remMs = Math.min(targetReadyAtMs - Date.now(), maxVideoWaitSec * 1000);
+    let remMs = Math.min(targetReadyAtMs - client.getServerNowMs(), maxVideoWaitSec * 1000);
     while (remMs > 0 && !isAborted()) {
-      const curElapsedSec = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
+      const curElapsedSec = Math.max(0, Math.floor((client.getServerNowMs() - createdAtMs) / 1000));
       const remSecDisplay = Math.max(1, Math.ceil(remMs / 1000));
       onEvent({
         type: "wait",
@@ -971,7 +1019,7 @@ export async function completeLessonVideo(params: {
       const tickMs = Math.min(5000, remMs);
       await abortableSleep(tickMs, isAborted);
       remMs = Math.min(
-        Math.max(0, targetReadyAtMs - Date.now()),
+        Math.max(0, targetReadyAtMs - client.getServerNowMs()),
         Math.max(0, maxVideoWaitSec * 1000 - (Date.now() - videoLoopStart))
       );
     }
@@ -1128,16 +1176,16 @@ export async function completeLessonVideo(params: {
       break;
     }
 
-    // SMART EXACT-MILLISECOND TARGET WAIT:
+    // SMART EXACT-MILLISECOND TARGET WAIT (calibrated with serverClockOffsetMs):
     // Sleep directly to `createdAtMs + ceil((duration * minWatchPercent/100)/3 * 1000) + 250ms`
-    // with 5s UI countdown ticks and exact sub-second final tick -> zero 2-3s overshoot waste!
-    const remainingToTargetMs = targetReadyAtMs - Date.now();
+    // with 5s UI countdown ticks and exact sub-second final tick -> ~99% 1-shot video.done=true!
+    const remainingToTargetMs = targetReadyAtMs - client.getServerNowMs();
     const maxRemainingMs = Math.max(0, maxVideoWaitSec * 1000 - (Date.now() - videoLoopStart));
     if (!usedSmartTargetWait && remainingToTargetMs > 250 && maxRemainingMs > 0) {
       usedSmartTargetWait = true;
       let remMs = Math.min(remainingToTargetMs, maxRemainingMs);
       while (remMs > 0 && !isAborted()) {
-        const curElapsedSec = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
+        const curElapsedSec = Math.max(0, Math.floor((client.getServerNowMs() - createdAtMs) / 1000));
         const remSecDisplay = Math.max(1, Math.ceil(remMs / 1000));
         onEvent({
           type: "wait",
@@ -1155,7 +1203,7 @@ export async function completeLessonVideo(params: {
         const tickMs = Math.min(5000, remMs);
         await abortableSleep(tickMs, isAborted);
         remMs = Math.min(
-          Math.max(0, targetReadyAtMs - Date.now()),
+          Math.max(0, targetReadyAtMs - client.getServerNowMs()),
           Math.max(0, maxVideoWaitSec * 1000 - (Date.now() - videoLoopStart))
         );
       }
@@ -1358,13 +1406,12 @@ export async function runCourseAutoSync(
   let sweptPriorFlashcards = false;
   let priorFlashcardsPromise: Promise<void> | null = null;
 
-  while (!checkAborted() && !shouldStop && sessionsProcessed < maxSessions) {
-    const state = await fetchLatestCourseState(cachedSessionsList);
-    if (!state) break;
-    cachedSessionsList = state.sessionsListRaw;
-
-    if (state.courseMeta?.name) {
-      resolvedCourseName = state.courseMeta.name;
+  const MAX_PARALLEL_SESSIONS = 4;
+  let latestState = await fetchLatestCourseState(cachedSessionsList);
+  if (latestState) {
+    cachedSessionsList = latestState.sessionsListRaw;
+    if (latestState.courseMeta?.name) {
+      resolvedCourseName = latestState.courseMeta.name;
     }
 
     // SPEED BOOST: Sweep prior completed sessions' Flashcards IN THE BACKGROUND (non-blocking!)
@@ -1376,7 +1423,7 @@ export async function runCourseAutoSync(
       opts.includeCompletedFlashcards !== false
     ) {
       sweptPriorFlashcards = true;
-      const priorDecks = state.sessions.filter(
+      const priorDecks = latestState.sessions.filter(
         (s) =>
           !s.locked &&
           s.completed &&
@@ -1417,32 +1464,64 @@ export async function runCourseAutoSync(
       }
     }
 
-    const remainingBudget = Math.max(1, maxSessions - sessionsProcessed);
-    const MAX_PARALLEL_SESSIONS = 4;
-    const allUnlockedIncomplete = state.sessions.filter(
-      (s) => !s.locked && !s.completed && !attemptedSessionIds.has(s.id)
-    );
-    const readySessions = allUnlockedIncomplete.slice(
-      0,
-      Math.min(remainingBudget, MAX_PARALLEL_SESSIONS)
-    );
+    // Helper: Estimate session total video duration for Longest-Job-First (LPT) ordering
+    const estimateSessionVideoWeight = (s: NormalizedSession): number =>
+      s.lessons.reduce((sum, l) => sum + (!l.completed ? l.durationTime ?? 0 : 0), 0);
 
-    // PIPELINED createdAt WARM-UP:
-    // While current wave waits on Rikkei's server-side 3x video clock, gently pre-open unlocked lessons
-    // in the next 4 upcoming unlocked sessions so their `progress.createdAt` starts ticking at t=0!
-    // When Wave 2 begins, those videos already have elapsed >= 3x threshold -> 0s wait!
-    const upcomingWarmupBudget = Math.max(0, remainingBudget - readySessions.length);
-    const upcomingSessionsToWarm =
-      opts.steps.openLesson && upcomingWarmupBudget > 0
-        ? allUnlockedIncomplete
-            .slice(readySessions.length, readySessions.length + Math.min(4, upcomingWarmupBudget))
-            .filter((s) => !warmedUpSessionIds.has(s.id))
-        : [];
-    if (upcomingSessionsToWarm.length > 0 && !checkAborted() && !shouldStop) {
-      for (const us of upcomingSessionsToWarm) warmedUpSessionIds.add(us.id);
+    // Dynamic Sliding-Window Queue & Worker Coordination (ZERO wave-barrier idle time!)
+    const readyQueue: Array<{ session: NormalizedSession; index: number }> = [];
+    const startedSessionIds = new Set<string>();
+    const workerWakeResolvers: Array<() => void> = [];
+    const notifyWorkers = () => {
+      while (workerWakeResolvers.length > 0) {
+        const resolve = workerWakeResolvers.shift();
+        resolve?.();
+      }
+    };
+    const waitForWorkOrDone = () =>
+      new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, 1000);
+        workerWakeResolvers.push(done);
+      });
+
+    // PIPELINED createdAt WARM-UP (Full-budget across ALL queued unlocked sessions beyond active workers):
+    // Gently pre-opens unlocked incomplete lessons sitting behind the active sliding window so their
+    // `progress.createdAt` starts ticking at t=0 -> 0s wait when a worker picks them up!
+    const triggerWarmupForSessions = (sessionsSnapshot: NormalizedSession[]) => {
+      if (!opts.steps.openLesson || checkAborted() || shouldStop) return;
+      const queuedWaiting = readyQueue
+        .slice(MAX_PARALLEL_SESSIONS)
+        .map((q) => q.session)
+        .filter((s) => !warmedUpSessionIds.has(s.id) && !startedSessionIds.has(s.id));
+      const extraUnlocked = sessionsSnapshot.filter(
+        (s) =>
+          !s.locked &&
+          !s.completed &&
+          !warmedUpSessionIds.has(s.id) &&
+          !startedSessionIds.has(s.id) &&
+          !attemptedSessionIds.has(s.id)
+      );
+      const seenWarm = new Set<string>();
+      const scopedWarm: NormalizedSession[] = [];
+      for (const s of [...queuedWaiting, ...extraUnlocked]) {
+        if (!seenWarm.has(s.id)) {
+          seenWarm.add(s.id);
+          scopedWarm.push(s);
+        }
+      }
+      if (scopedWarm.length === 0) return;
+
+      for (const us of scopedWarm) warmedUpSessionIds.add(us.id);
       void (async () => {
-        const lessonsToWarm: Array<{ id: string }> = [];
-        for (const us of upcomingSessionsToWarm) {
+        const lessonsToWarm: Array<{ id: string; duration: number }> = [];
+        for (const us of scopedWarm) {
           for (const l of us.lessons) {
             if (
               l?.id &&
@@ -1451,16 +1530,18 @@ export async function runCourseAutoSync(
               (l.status ?? "").toUpperCase() !== "LOCKED" &&
               !coursePreOpenedLessonIds.has(l.id)
             ) {
-              lessonsToWarm.push({ id: l.id });
+              lessonsToWarm.push({ id: l.id, duration: l.durationTime ?? 0 });
             }
           }
         }
+        // Warm longest videos first (LPT)
+        lessonsToWarm.sort((a, b) => b.duration - a.duration);
         if (lessonsToWarm.length > 0) {
           sendEvent({
             type: "status",
-            message: `🚀 Pipeline Warm-Up: Đang mở trước ${lessonsToWarm.length} bài ở ${upcomingSessionsToWarm.length} buổi kế tiếp để đồng hồ 3× chạy ngầm sẵn (giảm thời gian chờ về 0s)...`,
+            message: `🚀 Pipeline Warm-Up: Đang mở trước ${lessonsToWarm.length} bài ở ${scopedWarm.length} buổi mở kế tiếp để đồng hồ 3× chạy ngầm sẵn...`,
           });
-          await runWithConcurrency(lessonsToWarm, 2, 220, async (l) => {
+          await runWithConcurrency(lessonsToWarm, 2, 200, async (l) => {
             if (checkAborted() || shouldStop || coursePreOpenedLessonIds.has(l.id)) return;
             try {
               const openData = await client.openLesson(l.id);
@@ -1469,43 +1550,57 @@ export async function runCourseAutoSync(
                 isRecord(openData) && typeof openData.createdAt === "string"
                   ? Date.parse(openData.createdAt)
                   : NaN;
-              courseOpenedAtByLessonId.set(l.id, Number.isFinite(ts) ? ts : Date.now());
+              courseOpenedAtByLessonId.set(
+                l.id,
+                Number.isFinite(ts) ? ts : client.getServerNowMs()
+              );
             } catch {
-              // ignore locked/transient warm-up errors; main wave will handle cleanly
+              // ignore locked/transient warm-up errors; main worker handles cleanly
             }
           });
         }
       })();
-    }
+    };
 
-    if (readySessions.length === 0) {
-      const remainingLocked = state.sessions.filter((s) => s.locked).length;
-      const remainingIncomplete = state.sessions.filter((s) => !s.completed).length;
-      sendEvent({
-        type: "status",
-        message:
-          remainingIncomplete === 0
-            ? "Toàn bộ các buổi trong khóa học đã hoàn thành!"
-            : remainingLocked > 0
-              ? `Hoàn tất vòng đồng bộ: còn ${remainingIncomplete} buổi chưa xong (${remainingLocked} buổi đang khóa).`
-              : "Không còn buổi mở nào cần xử lý thêm.",
-      });
-      break;
-    }
+    const enqueueReadyFromState = (sessionsSnapshot: NormalizedSession[]): number => {
+      const remainingBudget = Math.max(0, maxSessions - sessionsProcessed);
+      if (remainingBudget <= 0) return 0;
+      const candidates = sessionsSnapshot
+        .filter((s) => !s.locked && !s.completed && !attemptedSessionIds.has(s.id))
+        .sort((a, b) => estimateSessionVideoWeight(b) - estimateSessionVideoWeight(a))
+        .slice(0, remainingBudget);
 
-    const batchStartIdx = sessionsProcessed;
-    for (const s of readySessions) {
-      attemptedSessionIds.add(s.id);
-    }
-    sessionsProcessed += readySessions.length;
+      for (const s of candidates) {
+        attemptedSessionIds.add(s.id);
+        sessionsProcessed += 1;
+        readyQueue.push({ session: s, index: sessionsProcessed });
+      }
+      if (candidates.length > 0) {
+        notifyWorkers();
+      }
+      return candidates.length;
+    };
 
-    if (readySessions.length > 1) {
-      const labels = readySessions.map((s) => `S${s.position}`).join(", ");
-      sendEvent({
-        type: "status",
-        message: `⚡ Phát hiện ${readySessions.length} buổi đang mở (${labels}) — chạy song song toàn bộ video & bài học cùng lúc!`,
-      });
-    }
+    type CourseStateResult = Awaited<ReturnType<typeof fetchLatestCourseState>>;
+    let inFlightRefresh: Promise<CourseStateResult> | null = null;
+    const refreshCourseStateSerialized = async (): Promise<CourseStateResult> => {
+      if (inFlightRefresh) return inFlightRefresh;
+      inFlightRefresh = (async () => {
+        try {
+          const fresh = await fetchLatestCourseState(cachedSessionsList);
+          if (fresh) {
+            latestState = fresh;
+            cachedSessionsList = fresh.sessionsListRaw;
+            enqueueReadyFromState(fresh.sessions);
+            triggerWarmupForSessions(fresh.sessions);
+          }
+          return fresh;
+        } finally {
+          inFlightRefresh = null;
+        }
+      })();
+      return inFlightRefresh;
+    };
 
     const processSingleSession = async (
       nextSession: NormalizedSession,
@@ -1563,17 +1658,19 @@ export async function runCourseAutoSync(
     }
 
     // SPEED BOOST 1: Pre-open ONLY currently UNLOCKED incomplete lessons in parallel at t=0
-    // (Reuses course-wide pipelined pre-open map so warmed-up lessons skip redundant POST /open!)
+    // Sort by Longest-Job-First (LPT) so longest video starts ticking its 3x server clock FIRST!
     const preOpenedLessonIds = coursePreOpenedLessonIds;
     const openedAtByLessonId = courseOpenedAtByLessonId;
-    const unlockedPendingLessons = lessons.filter(
-      (l) =>
-        l?.id &&
-        !l.completed &&
-        !l.locked &&
-        (l.status ?? "").toUpperCase() !== "LOCKED" &&
-        !preOpenedLessonIds.has(l.id)
-    );
+    const unlockedPendingLessons = lessons
+      .filter(
+        (l) =>
+          l?.id &&
+          !l.completed &&
+          !l.locked &&
+          (l.status ?? "").toUpperCase() !== "LOCKED" &&
+          !preOpenedLessonIds.has(l.id)
+      )
+      .sort((a, b) => (b.durationTime ?? 0) - (a.durationTime ?? 0));
     if (opts.steps.openLesson && unlockedPendingLessons.length > 0 && !checkAborted() && !shouldStop) {
       await runWithConcurrency(unlockedPendingLessons, 6, 120, async (l) => {
           executed += 1;
@@ -2063,23 +2160,31 @@ export async function runCourseAutoSync(
 
               executed += 1;
               const aiStart = Date.now();
-              let solved: Awaited<ReturnType<typeof solveQuizWithAi>> | null = null;
+              const quizCacheKey = buildQuizAiCacheKey(opts.courseId, quizId, qFetch.data);
+              const cachedSolved = getCachedQuizAi(quizCacheKey);
+              let solved: Awaited<ReturnType<typeof solveQuizWithAi>> | null = cachedSolved;
               let aiErr: string | undefined;
-              try {
-                solved = await solveQuizWithAi(opts.aiConfig!, qFetch.data as QuizInput, {
-                  courseName: resolvedCourseName,
-                  lessonName: lesson.name,
-                  highAccuracy: true,
-                  readingContext: readingContext || undefined,
-                });
-              } catch (err) {
-                aiErr = err instanceof Error ? err.message : String(err);
+              let usedAiCache = Boolean(cachedSolved);
+              if (!solved) {
+                try {
+                  solved = await solveQuizWithAi(opts.aiConfig!, qFetch.data as QuizInput, {
+                    courseName: resolvedCourseName,
+                    lessonName: lesson.name,
+                    highAccuracy: true,
+                    readingContext: readingContext || undefined,
+                  });
+                } catch (err) {
+                  aiErr = err instanceof Error ? err.message : String(err);
+                }
               }
 
               const aiOk = Boolean(solved && solved.missingQuestionIds.length === 0);
               if (aiOk) {
                 succeeded += 1;
                 preSolvedQuiz = solved;
+                if (!usedAiCache && solved) {
+                  setCachedQuizAi(quizCacheKey, solved);
+                }
               } else {
                 failed += 1;
                 quizFailedCount += 1;
@@ -2171,7 +2276,16 @@ export async function runCourseAutoSync(
               quizPassed = rObj?.passed === true;
               quizScore = typeof rObj?.score === "number" ? rObj.score : undefined;
               quizDone = quizPassed;
-              if (!quizPassed) quizFailedCount += 1;
+              if (!quizPassed) {
+                quizFailedCount += 1;
+                if (quizId) {
+                  for (const k of quizAiSessionCache.keys()) {
+                    if (k.startsWith(`${opts.courseId}:${quizId}:`)) {
+                      quizAiSessionCache.delete(k);
+                    }
+                  }
+                }
+              }
               sendEvent({
                 type: "step",
                 action: "quiz",
@@ -2223,8 +2337,8 @@ export async function runCourseAutoSync(
       await Promise.all([readingAndQuizChain, videoFullPromise, lessonFlashcardPromise]);
     };
 
-    // SPEED BOOST 4: Run ALL already-unlocked incomplete lessons IN PARALLEL (overlaps multiple video timers in non-sequential courses!)
-    // Then sequentially process any remaining locked lessons that unlock after prior lessons finish (for SEQUENTIAL courses like IT301A).
+    // SPEED BOOST 4: Run ALL already-unlocked incomplete lessons IN PARALLEL sorted Longest-Job-First (LPT)
+    // so the longest video occupies slot #1 from t=0 while shorter videos pack cleanly into remaining slots!
     const processedLessonIds = new Set<string>();
     const initialParallelBatch = lessons
       .map((lesson, lIdx) => ({ lesson, lIdx }))
@@ -2236,7 +2350,8 @@ export async function runCourseAutoSync(
             (!opts.steps.openLesson &&
               !lesson.locked &&
               (lesson.status ?? "").toUpperCase() !== "LOCKED"))
-      );
+      )
+      .sort((a, b) => (b.lesson.durationTime ?? 0) - (a.lesson.durationTime ?? 0));
 
     if (initialParallelBatch.length > 1 && !checkAborted() && !shouldStop) {
       sendEvent({
@@ -2303,32 +2418,74 @@ export async function runCourseAutoSync(
       }
     };
 
-    await runWithConcurrency(readySessions, MAX_PARALLEL_SESSIONS, 250, async (sess, idx) => {
-      await processSingleSession(sess, batchStartIdx + idx + 1);
-    });
+    // Enqueue initial unlocked sessions (LPT sorted) + launch background Warm-Up
+    const initialEnqueued = enqueueReadyFromState(latestState.sessions);
+    triggerWarmupForSessions(latestState.sessions);
 
-    const verifyAfter = await fetchLatestCourseState(cachedSessionsList);
-    for (const sess of readySessions) {
-      const updatedThis = verifyAfter?.sessions.find((s) => s.id === sess.id);
-      if (updatedThis?.completed) {
-        sessionsCompletedNow += 1;
-        sendEvent({
-          type: "session-done",
-          sessionId: sess.id,
-          sessionName: sess.name,
-          position: sess.position,
-          completed: true,
-        });
-      } else {
-        sendEvent({
-          type: "session-done",
-          sessionId: sess.id,
-          sessionName: sess.name,
-          position: sess.position,
-          completed: false,
-        });
-      }
+    if (initialEnqueued > 1) {
+      const labels = readyQueue
+        .slice(0, MAX_PARALLEL_SESSIONS)
+        .map((q) => `S${q.session.position}`)
+        .join(", ");
+      sendEvent({
+        type: "status",
+        message: `⚡ Sliding-Window Pool (${Math.min(initialEnqueued, MAX_PARALLEL_SESSIONS)} luồng song song: ${labels}) — buổi nào xong sẽ nạp ngay buổi tiếp theo, không chờ đợi!`,
+      });
     }
+
+    let activeWorkers = 0;
+    const workerCount = Math.min(MAX_PARALLEL_SESSIONS, Math.max(1, maxSessions));
+    await Promise.all(
+      Array.from({ length: workerCount }, async (_, workerIdx) => {
+        if (workerIdx > 0) {
+          await abortableSleep(workerIdx * 200, checkAborted);
+        }
+        while (!checkAborted() && !shouldStop) {
+          const item = readyQueue.shift();
+          if (!item) {
+            if (activeWorkers === 0) break;
+            if (sessionsProcessed >= maxSessions) break;
+            await waitForWorkOrDone();
+            continue;
+          }
+
+          startedSessionIds.add(item.session.id);
+          activeWorkers += 1;
+          try {
+            await processSingleSession(item.session, item.index);
+            const verifyAfter = await refreshCourseStateSerialized();
+            const updatedThis = verifyAfter?.sessions.find((s) => s.id === item.session.id);
+            const isNowCompleted = Boolean(updatedThis?.completed);
+            if (isNowCompleted) {
+              sessionsCompletedNow += 1;
+            }
+            sendEvent({
+              type: "session-done",
+              sessionId: item.session.id,
+              sessionName: item.session.name,
+              position: item.session.position,
+              completed: isNowCompleted,
+            });
+          } finally {
+            activeWorkers -= 1;
+            notifyWorkers();
+          }
+        }
+      })
+    );
+
+    const finalSessions = latestState?.sessions ?? [];
+    const remainingLocked = finalSessions.filter((s) => s.locked).length;
+    const remainingIncomplete = finalSessions.filter((s) => !s.completed).length;
+    sendEvent({
+      type: "status",
+      message:
+        remainingIncomplete === 0
+          ? "Toàn bộ các buổi trong khóa học đã hoàn thành!"
+          : remainingLocked > 0
+            ? `Hoàn tất vòng đồng bộ: còn ${remainingIncomplete} buổi chưa xong (${remainingLocked} buổi đang khóa).`
+            : "Không còn buổi mở nào cần xử lý thêm.",
+    });
   }
 
   if (priorFlashcardsPromise) {

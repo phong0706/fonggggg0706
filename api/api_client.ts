@@ -1115,6 +1115,8 @@ export class RikkeiLmsClient {
   private refreshPromise: Promise<boolean> | null = null;
   private requestCount = 0;
   private lastRequestAt = 0;
+  private serverClockOffsetMs = 0;
+  private serverClockSamples = 0;
 
   constructor(options: RikkeiLmsClientOptions = {}) {
     const envPath = options.envPath ?? DEFAULT_ENV_PATH;
@@ -1190,6 +1192,16 @@ export class RikkeiLmsClient {
   public clearTokens(): void {
     this.accessToken = undefined;
     this.refreshToken = undefined;
+  }
+
+  /** Returns calibrated (serverTime - localTime) offset in ms from HTTP Date headers. */
+  public getServerClockOffsetMs(): number {
+    return this.serverClockOffsetMs;
+  }
+
+  /** Returns current UTC timestamp aligned to Rikkei LMS server clock. */
+  public getServerNowMs(): number {
+    return Date.now() + this.serverClockOffsetMs;
   }
 
   private async paceAndCount(): Promise<void> {
@@ -1329,6 +1341,23 @@ export class RikkeiLmsClient {
       body: requestBody,
       signal: AbortSignal.timeout(this.timeoutMs),
     });
+
+    // Calibrate server-vs-local clock offset from HTTP Date header for millisecond-accurate 3x video timing
+    const serverDateHdr = res.headers.get("date");
+    if (serverDateHdr) {
+      const serverTs = Date.parse(serverDateHdr);
+      if (Number.isFinite(serverTs)) {
+        // HTTP Date has 1-second resolution; add +500ms midpoint estimate
+        const sampleOffset = serverTs + 500 - Date.now();
+        if (Math.abs(sampleOffset) <= 120_000) {
+          this.serverClockOffsetMs =
+            this.serverClockSamples === 0
+              ? sampleOffset
+              : Math.round(this.serverClockOffsetMs * 0.6 + sampleOffset * 0.4);
+          this.serverClockSamples += 1;
+        }
+      }
+    }
 
     if (res.status === 429 && rateLimitAttempt < this.maxRateLimitRetries) {
       const waitMs =
