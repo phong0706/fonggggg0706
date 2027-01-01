@@ -5887,8 +5887,8 @@ app.post(
       res.status(413).json({ ok: false, error: "File vượt quá giới hạn 25MB." });
       return;
     }
-    if (sess.files.length >= 24) {
-      res.status(400).json({ ok: false, error: "Tối đa 24 file mỗi phiên QR." });
+    if (sess.files.length >= 60) {
+      res.status(400).json({ ok: false, error: "Tối đa 60 file mỗi phiên QR." });
       return;
     }
     const rawNameInput = String(req.query.name || req.headers["x-file-name"] || "mobile_upload.jpg");
@@ -5975,6 +5975,11 @@ app.get("/api/lang/mobile-page/:token", (req: Request, res: Response) => {
   .btn{display:block;width:100%;padding:13px;margin-bottom:10px;border-radius:11px;border:0;font-weight:700;font-size:14px;cursor:pointer;text-align:center;box-sizing:border-box;}
   .btn-w{background:#fff;color:#090a0f;}
   .btn-s{background:rgba(99,102,241,.2);color:#e0e7ff;border:1px solid rgba(129,140,248,.4);}
+  .btn-g{background:rgba(16,185,129,.18);color:#d1fae5;border:1px solid rgba(52,211,153,.45);}
+  .counter{margin:6px 0;font-size:13px;color:#cbd5e1;}
+  .counter strong{color:#6ee7b7;font-size:16px;}
+  .thumbs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}
+  .thumbs img{width:62px;height:62px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,.15);}
   #log{margin-top:12px;font-size:13px;color:#6ee7b7;line-height:1.5;}
 </style>
 </head>
@@ -5982,13 +5987,29 @@ app.get("/api/lang/mobile-page/:token", (req: Request, res: Response) => {
 <div class="card">
   <h2>⚡ Gửi Siêu Tốc sang Máy tính</h2>
   <p>Bài: <strong>${label}</strong><br/>Ảnh chụp tự động nén siêu nhẹ (~200KB) &amp; đẩy thẳng sang máy tính trong chưa đầy 1 giây.</p>
-  <label class="btn btn-w">📷 Chụp / Chọn ảnh vở viết tay<input id="cam" type="file" accept="image/*" capture="environment" multiple style="display:none"/></label>
+  <label class="btn btn-w">📷 Chụp ảnh (chụp xong bấm “Chụp tiếp” để thêm)<input id="cam" type="file" accept="image/*" capture="environment" style="display:none"/></label>
+  <label class="btn btn-g">🖼️ Chọn NHIỀU ảnh từ thư viện<input id="gal" type="file" accept="image/*" multiple style="display:none"/></label>
   <label class="btn btn-s">🎙️ Chọn file ghi âm / PDF<input id="aud" type="file" accept="audio/*,.pdf,.m4a,.mp3,.wav" multiple style="display:none"/></label>
+  <div id="counter" class="counter">Đã gửi: <strong id="cnt">0</strong> tệp</div>
+  <div id="thumbs" class="thumbs"></div>
   <div id="log">${sess ? "Sẵn sàng gửi siêu tốc..." : "⚠️ Phiên QR đã hết hạn — hãy tạo mã mới trên máy tính."}</div>
 </div>
 <script>
 const token = ${JSON.stringify(token)};
 const logEl = document.getElementById("log");
+const cntEl = document.getElementById("cnt");
+const thumbsEl = document.getElementById("thumbs");
+let sentCount = 0;
+let seq = 0;
+
+function pad(n){ return String(n).padStart(2,"0"); }
+function uniqueName(orig, type){
+  const ext = ((orig.split(".").pop()||"").toLowerCase()) || (type && type.startsWith("image/") ? "jpg" : "bin");
+  const d = new Date();
+  seq += 1;
+  const base = type && type.startsWith("image/") ? "anh_vo" : (orig.replace(/\\.[^.]+$/, "") || "tep");
+  return base + "_" + pad(seq) + "_" + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + "." + ext;
+}
 
 async function compressImageOnPhone(file) {
   if (!file.type || !file.type.startsWith("image/") || file.size < 260000) {
@@ -6018,39 +6039,56 @@ async function compressImageOnPhone(file) {
   return { blob: file, name: file.name, type: file.type || "application/octet-stream" };
 }
 
-async function sendFiles(list) {
+async function sendFiles(list, fromCamera) {
   const arr = Array.from(list || []);
   if (!arr.length) return;
   const t0 = performance.now();
   logEl.style.color = "#a5b4fc";
-  logEl.textContent = "⚡ Đang nén & gửi " + arr.length + " tệp song song...";
-  try {
-    let totalKb = 0;
-    await Promise.all(arr.map(async (f) => {
-      const ready = await compressImageOnPhone(f);
-      totalKb += Math.round(ready.blob.size / 1024);
-      const r = await fetch("/api/lang/mobile-session/" + token + "/upload-raw?name=" + encodeURIComponent(ready.name) + "&type=" + encodeURIComponent(ready.type), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "X-File-Name": encodeURIComponent(ready.name),
-          "X-File-Type": ready.type
-        },
-        body: ready.blob
-      });
-      const j = await r.json().catch(() => ({ ok: false, error: "Máy chủ trả về dữ liệu không hợp lệ (HTTP " + r.status + ")" }));
-      if (!r.ok || !j.ok) throw new Error(j.error || "Upload lỗi");
-    }));
-    const sec = ((performance.now() - t0) / 1000).toFixed(2);
+  logEl.textContent = "⚡ Đang nén & gửi " + arr.length + " tệp...";
+  let okCount = 0, totalKb = 0, lastErr = "";
+  // Limited concurrency (3 at a time) keeps phones smooth even with 10+ photos
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < arr.length) {
+      const f = arr[cursor++];
+      try {
+        const ready = await compressImageOnPhone(f);
+        const name = uniqueName(ready.name, ready.type);
+        const r = await fetch("/api/lang/mobile-session/" + token + "/upload-raw?name=" + encodeURIComponent(name) + "&type=" + encodeURIComponent(ready.type), {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(name), "X-File-Type": ready.type },
+          body: ready.blob
+        });
+        const j = await r.json().catch(() => ({ ok: false, error: "Máy chủ trả dữ liệu không hợp lệ (HTTP " + r.status + ")" }));
+        if (!r.ok || !j.ok) throw new Error(j.error || "Upload lỗi");
+        okCount += 1;
+        sentCount += 1;
+        totalKb += Math.round(ready.blob.size / 1024);
+        cntEl.textContent = String(sentCount);
+        if (ready.type.startsWith("image/")) {
+          const img = document.createElement("img");
+          img.src = URL.createObjectURL(ready.blob);
+          thumbsEl.appendChild(img);
+        }
+        logEl.textContent = "⚡ Đã gửi " + okCount + "/" + arr.length + "...";
+      } catch (err) {
+        lastErr = err && err.message ? err.message : String(err);
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  const sec = ((performance.now() - t0) / 1000).toFixed(2);
+  if (okCount === arr.length) {
     logEl.style.color = "#6ee7b7";
-    logEl.textContent = "✓ Đã gửi " + arr.length + " tệp (" + totalKb + " KB) trong " + sec + "s!";
-  } catch (err) {
+    logEl.textContent = "✓ Đã gửi " + okCount + " tệp (" + totalKb + " KB) trong " + sec + "s!" + (fromCamera ? " Bấm “Chụp ảnh” để chụp thêm trang tiếp theo." : "");
+  } else {
     logEl.style.color = "#f87171";
-    logEl.textContent = "Lỗi: " + (err && err.message ? err.message : String(err));
+    logEl.textContent = "Gửi được " + okCount + "/" + arr.length + " tệp. Lỗi: " + lastErr;
   }
 }
-document.getElementById("cam").addEventListener("change", e => { sendFiles(e.target.files); e.target.value = ""; });
-document.getElementById("aud").addEventListener("change", e => { sendFiles(e.target.files); e.target.value = ""; });
+document.getElementById("cam").addEventListener("change", e => { sendFiles(e.target.files, true); e.target.value = ""; });
+document.getElementById("gal").addEventListener("change", e => { sendFiles(e.target.files, false); e.target.value = ""; });
+document.getElementById("aud").addEventListener("change", e => { sendFiles(e.target.files, false); e.target.value = ""; });
 </script>
 </body>
 </html>`);
