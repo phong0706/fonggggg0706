@@ -50,7 +50,29 @@ import type { AiConfig, ApiTraceEntry } from "../types";
 
 const PTTC1_STORAGE_KEY = "pttc1_lms_unlocker_config_v1";
 const PTTC1_USER_KEY = "pttc1_lms_last_user_v1";
+const PTTC1_AUTO_RELOGIN_KEY = "pttc1_lms_auto_relogin_v1";
 const MAX_RECOMMENDED_PARALLEL_SECTIONS = 4;
+
+function readAutoReloginCreds(): { u: string; p: string } | null {
+  try {
+    const raw = localStorage.getItem(PTTC1_AUTO_RELOGIN_KEY);
+    if (!raw) return null;
+    const decoded = JSON.parse(decodeURIComponent(escape(atob(raw)))) as { u?: string; p?: string };
+    if (decoded.u && decoded.p) return { u: decoded.u, p: decoded.p };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveAutoReloginCreds(u: string, p: string): void {
+  try {
+    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify({ u, p }))));
+    localStorage.setItem(PTTC1_AUTO_RELOGIN_KEY, encoded);
+  } catch {
+    // ignore
+  }
+}
 
 const DEFAULT_PTTC1_CONFIG: Pttc1Config = {
   moodleSession: "",
@@ -163,6 +185,7 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
     }
   });
   const [loginPass, setLoginPass] = useState("");
+  const [rememberAutoRelogin, setRememberAutoRelogin] = useState(() => Boolean(readAutoReloginCreds()));
   const [loggingIn, setLoggingIn] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -290,21 +313,23 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
     setSelectedSectionIds(new Set());
     setLoginUser("");
     setLoginPass("");
+    setRememberAutoRelogin(false);
     setConfig(DEFAULT_PTTC1_CONFIG);
     try {
       localStorage.removeItem(PTTC1_STORAGE_KEY);
       localStorage.removeItem(PTTC1_USER_KEY);
+      localStorage.removeItem(PTTC1_AUTO_RELOGIN_KEY);
     } catch {
       // ignore
     }
-    onToast?.("info", "Đã xóa sạch phiên PTTC1 trên trình duyệt này.");
+    onToast?.("info", "Đã xóa sạch phiên & thông tin cục bộ trên trình duyệt này.");
   };
 
   const handleVerifyAndLoad = useCallback(
-    async (overrideCfg?: Pttc1Config) => {
+    async (overrideCfg?: Pttc1Config, silent = false) => {
       const targetCfg = overrideCfg ?? config;
       if (!targetCfg.moodleSession.trim()) {
-        onToast?.("error", "Vui lòng dán cookie MoodleSession trước khi kết nối.");
+        if (!silent) onToast?.("error", "Vui lòng dán cookie MoodleSession trước khi kết nối.");
         return;
       }
       setVerifying(true);
@@ -313,21 +338,63 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
         if (res.trace) onTraces?.([res.trace]);
         if (res.ok && res.profile) {
           setProfile(res.profile);
-          onToast?.("success", `Đã kết nối PTTC1 LMS (${res.profile.maskedName})`);
+          if (!silent) onToast?.("success", `Đã kết nối PTTC1 LMS (${res.profile.maskedName})`);
           await loadCourses(targetCfg, classification);
         } else {
+          // Silent Auto Re-login if user opted in locally and session expired!
+          const savedCreds = readAutoReloginCreds();
+          if (savedCreds) {
+            const relogin = await loginPttc1Api(savedCreds.u, savedCreds.p, targetCfg.baseUrl);
+            if (relogin.ok && relogin.moodleSession && relogin.profile) {
+              const refreshedCfg: Pttc1Config = { ...targetCfg, moodleSession: relogin.moodleSession };
+              setConfig(refreshedCfg);
+              setProfile(relogin.profile);
+              onToast?.("success", `Đã tự gia hạn phiên mới (${relogin.profile.maskedName})`);
+              await loadCourses(refreshedCfg, classification);
+              return;
+            }
+          }
           setProfile(null);
-          onToast?.("error", res.error || "Token MoodleSession không hợp lệ hoặc đã hết hạn.");
+          if (!silent) {
+            onToast?.("error", res.error || "Token MoodleSession không hợp lệ hoặc đã hết hạn.");
+          }
         }
       } catch (err) {
         setProfile(null);
-        onToast?.("error", err instanceof Error ? err.message : String(err));
+        if (!silent) onToast?.("error", err instanceof Error ? err.message : String(err));
       } finally {
         setVerifying(false);
       }
     },
     [classification, config, loadCourses, onToast, onTraces]
   );
+
+  // Auto-connect on mount (from Extension URL hash #pttc1_token=... OR saved localStorage session)
+  const autoConnectedRef = useRef(false);
+  useEffect(() => {
+    if (autoConnectedRef.current) return;
+    autoConnectedRef.current = true;
+
+    if (typeof window !== "undefined" && window.location.hash.includes("pttc1_token=")) {
+      const m = window.location.hash.match(/pttc1_token=([^&]+)/);
+      if (m && m[1]) {
+        const extToken = decodeURIComponent(m[1]).trim();
+        // Immediately clean token from URL bar / browser history
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        if (extToken) {
+          const nextCfg: Pttc1Config = { ...config, moodleSession: extToken };
+          setConfig(nextCfg);
+          setAuthMode("token");
+          void handleVerifyAndLoad(nextCfg, false);
+          return;
+        }
+      }
+    }
+
+    if (config.moodleSession.trim()) {
+      void handleVerifyAndLoad(config, true);
+    }
+  }, [config, handleVerifyAndLoad]);
 
   const handleLoginWithCredentials = async () => {
     if (!loginUser.trim() || !loginPass) {
@@ -343,6 +410,15 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
           localStorage.setItem(PTTC1_USER_KEY, loginUser.trim());
         } catch {
           // ignore
+        }
+        if (rememberAutoRelogin) {
+          saveAutoReloginCreds(loginUser.trim(), loginPass);
+        } else {
+          try {
+            localStorage.removeItem(PTTC1_AUTO_RELOGIN_KEY);
+          } catch {
+            // ignore
+          }
         }
         const nextCfg: Pttc1Config = { ...config, moodleSession: res.moodleSession };
         setConfig(nextCfg);
@@ -470,6 +546,26 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
     [applySmartCollapse, config, onToast, onTraces]
   );
 
+  const syncCourseCardProgress = useCallback(
+    (courseId: number, completed: number, tracked: number) => {
+      setCourses((prev) =>
+        prev.map((c) => {
+          if (c.id !== courseId) return c;
+          const total = Math.max(c.totalActivities ?? 0, tracked, completed);
+          const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : c.progressPercent ?? 0;
+          return {
+            ...c,
+            hasProgress: true,
+            progressPercent: pct,
+            completedActivities: completed,
+            totalActivities: total,
+            activityProgressText: `${completed} trong ${total} hoạt động đã hoàn thành`,
+          };
+        })
+      );
+    },
+    []
+  );
   const handleRunUnlock = async (opts: {
     mode: "module" | "section" | "sections" | "course";
     cmId?: number;
@@ -518,6 +614,11 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
           if (ev.trace) onTraces?.([ev.trace]);
           if (ev.type === "state" && ev.state) {
             setCourseState(ev.state);
+            syncCourseCardProgress(
+              selectedCourseId,
+              ev.state.completionSummary.completedModules,
+              ev.state.completionSummary.trackedModules
+            );
           } else if (ev.type === "plan") {
             setProgress((p) => ({
               ...p,
@@ -541,21 +642,70 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
               succeeded: p.succeeded + (ev.ok ? 1 : 0),
               failed: p.failed + (!ev.ok && !ev.skipped ? 1 : 0),
             }));
+            // Live optimistic update so both the chapter badge AND left sidebar % tick up in real time!
+            if (ev.ok && !ev.skipped && ev.cmId) {
+              const doneCmId = ev.cmId;
+              setCourseState((prev) => {
+                if (!prev) return prev;
+                let newlyMarked = false;
+                const nextModules = prev.modules.map((m) => {
+                  if (m.id === doneCmId && !m.isOverallComplete) {
+                    newlyMarked = true;
+                    return { ...m, isOverallComplete: true, completionState: 1 };
+                  }
+                  return m;
+                });
+                if (!newlyMarked) return prev;
+                const nextSections = prev.sections.map((s) => ({
+                  ...s,
+                  modules: s.modules.map((m) =>
+                    m.id === doneCmId ? { ...m, isOverallComplete: true, completionState: 1 } : m
+                  ),
+                }));
+                const completedModules = prev.completionSummary.completedModules + 1;
+                const trackedModules = prev.completionSummary.trackedModules;
+                syncCourseCardProgress(selectedCourseId, completedModules, trackedModules);
+                return {
+                  ...prev,
+                  modules: nextModules,
+                  sections: nextSections,
+                  completionSummary: {
+                    ...prev.completionSummary,
+                    completedModules,
+                    incompleteModules: Math.max(0, trackedModules - completedModules),
+                    completionPercent:
+                      trackedModules > 0
+                        ? Math.min(100, Math.round((completedModules / trackedModules) * 100))
+                        : prev.completionSummary.completionPercent,
+                  },
+                };
+              });
+            }
           } else if (ev.type === "done") {
             if (ev.state) {
               setCourseState(ev.state);
               applySmartCollapse(ev.state);
+              syncCourseCardProgress(
+                selectedCourseId,
+                ev.state.completionSummary.completedModules,
+                ev.state.completionSummary.trackedModules
+              );
             }
             const newly = ev.newlyCompleted ?? 0;
             const sec = Number(((ev.durationMs ?? 0) / 1000).toFixed(1));
-            setProgress((p) => ({
-              ...p,
-              newlyCompleted: newly,
-              lastDurationSec: sec,
-              label: ev.aborted
-                ? `Đã dừng sau ${sec}s.`
-                : `Hoàn tất trong ${sec}s · +${newly} mục mới hoàn thành`,
-            }));
+            setProgress((p) => {
+              const finalTotal = ev.total ?? p.total;
+              return {
+                ...p,
+                current: ev.aborted ? p.current : finalTotal,
+                total: finalTotal,
+                newlyCompleted: newly,
+                lastDurationSec: sec,
+                label: ev.aborted
+                  ? `Đã dừng sau ${sec}s.`
+                  : `Hoàn tất trong ${sec}s · +${newly} mục mới hoàn thành`,
+              };
+            });
             if (!ev.aborted) {
               onToast?.(
                 "success",
@@ -674,6 +824,19 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
     }
     setSelectedSectionIds(new Set(top4));
     onToast?.("info", `Đã chọn nhanh ${top4.length} chương chưa xong (mức song song tối ưu).`);
+  };
+
+  const handleSelectAllIncomplete = () => {
+    const allIds = sectionStats.incompleteSections.map((s) => s.id);
+    if (allIds.length === 0) {
+      onToast?.("info", "Không còn chương mở nào chưa hoàn thành.");
+      return;
+    }
+    if (selectedSectionIds.size === allIds.length) {
+      setSelectedSectionIds(new Set());
+    } else {
+      setSelectedSectionIds(new Set(allIds));
+    }
   };
 
   const handleExpandAll = (expand: boolean) => {
@@ -855,35 +1018,75 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
             </button>
           </div>
         ) : (
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <input
-              type="text"
-              className="input"
-              style={{ flex: "1 1 180px" }}
-              placeholder="Tài khoản (VD: b25dtcn120)"
-              value={loginUser}
-              onChange={(e) => setLoginUser(e.target.value)}
-            />
-            <input
-              type="password"
-              className="input"
-              style={{ flex: "1 1 180px" }}
-              placeholder="Mật khẩu"
-              value={loginPass}
-              onChange={(e) => setLoginPass(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleLoginWithCredentials();
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <input
+                type="text"
+                className="input"
+                style={{ flex: "1 1 180px" }}
+                placeholder="Tài khoản (VD: b25dtcn120)"
+                value={loginUser}
+                onChange={(e) => setLoginUser(e.target.value)}
+              />
+              <input
+                type="password"
+                className="input"
+                style={{ flex: "1 1 180px" }}
+                placeholder="Mật khẩu"
+                value={loginPass}
+                onChange={(e) => setLoginPass(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleLoginWithCredentials();
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleLoginWithCredentials}
+                disabled={loggingIn || !loginUser.trim() || !loginPass}
+              >
+                {loggingIn ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
+                Đăng nhập &amp; Lấy Token
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+                padding: "6px 10px",
+                borderRadius: 8,
+                background: "rgba(52, 211, 153, 0.08)",
+                border: "1px solid rgba(52, 211, 153, 0.25)",
+                fontSize: 11.5,
+                color: "#a7f3d0",
               }}
-            />
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleLoginWithCredentials}
-              disabled={loggingIn || !loginUser.trim() || !loginPass}
             >
-              {loggingIn ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
-              Đăng nhập &amp; Lấy Token
-            </button>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <ShieldCheck size={13} style={{ color: "#34d399", flexShrink: 0 }} />
+                <span>
+                  <strong>Cam kết bảo mật:</strong> Web <strong>không lưu TK/MK hay Token trên máy chủ</strong> (100% Stateless). Mật khẩu chỉ gửi thẳng sang hệ thống trường để đổi lấy <code className="mono">MoodleSession</code>; có thể dùng tab <strong>Dán MoodleSession</strong> hoặc <strong>Extension 1-Click</strong> nếu bạn không muốn nhập mật khẩu.
+                </span>
+              </span>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", color: "#e2e8f0", flexShrink: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={rememberAutoRelogin}
+                  onChange={(e) => {
+                    setRememberAutoRelogin(e.target.checked);
+                    if (!e.target.checked) {
+                      try {
+                        localStorage.removeItem(PTTC1_AUTO_RELOGIN_KEY);
+                      } catch {}
+                    }
+                  }}
+                />
+                Tự gia hạn token trên máy này
+              </label>
+            </div>
           </div>
         )}
 
@@ -1053,7 +1256,12 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
                       {c.fullname}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--text-secondary)" }}>
-                      <span>{c.category || c.shortname}</span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                        {isSelected && unlockRunning && (
+                          <Loader2 size={11} className="spin" style={{ color: "#38bdf8", flexShrink: 0 }} />
+                        )}
+                        {isSelected && unlockRunning ? "Đang unlock..." : (c.category || c.shortname)}
+                      </span>
                       {c.hasProgress && (
                         <span className="mono" style={{ color: pct >= 100 ? "#34d399" : "#38bdf8", fontWeight: 700 }}>
                           {pct}%
@@ -1067,6 +1275,7 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
                             width: `${Math.min(100, Math.max(0, pct))}%`,
                             height: "100%",
                             background: pct >= 100 ? "#34d399" : "linear-gradient(90deg, #38bdf8, #34d399)",
+                            transition: "width 0.3s ease",
                           }}
                         />
                       </div>
@@ -1219,15 +1428,29 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
                       <strong>Mẹo Unlock song song:</strong> Tick <strong>2–{MAX_RECOMMENDED_PARALLEL_SECTIONS} chương</strong> để chạy cùng lúc (~2.5s/chương). Hệ thống tự chia tối đa <strong>{MAX_RECOMMENDED_PARALLEL_SECTIONS} chương/đợt</strong> để tránh nghẽn máy chủ trường khi bấm <strong>UNLOCK TẤT CẢ</strong>.
                     </span>
                   </span>
-                  {sectionStats.incompleteSections.length >= 2 && !unlockRunning && (
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      style={{ borderColor: "var(--accent)", color: "#7dd3fc", flexShrink: 0 }}
-                      onClick={handleQuickPickTop4Incomplete}
-                    >
-                      Chọn nhanh {Math.min(MAX_RECOMMENDED_PARALLEL_SECTIONS, sectionStats.incompleteSections.length)} chương chưa xong
-                    </button>
+                  {sectionStats.incompleteSections.length >= 1 && !unlockRunning && (
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
+                      {sectionStats.incompleteSections.length >= 2 && (
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          style={{ borderColor: "var(--accent)", color: "#7dd3fc" }}
+                          onClick={handleQuickPickTop4Incomplete}
+                        >
+                          Chọn nhanh {Math.min(MAX_RECOMMENDED_PARALLEL_SECTIONS, sectionStats.incompleteSections.length)} chương
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        style={{ borderColor: "rgba(52, 211, 153, 0.5)", color: "#6ee7b7" }}
+                        onClick={handleSelectAllIncomplete}
+                      >
+                        {selectedSectionIds.size === sectionStats.incompleteSections.length
+                          ? "Bỏ chọn hết"
+                          : `Chọn hết (${sectionStats.incompleteSections.length} chương)`}
+                      </button>
+                    </div>
                   )}
                 </div>
 

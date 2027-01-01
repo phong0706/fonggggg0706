@@ -425,26 +425,31 @@ export function registerPttc1Routes(app: Express): void {
         return;
       }
 
-      // Follow testsession redirect to finalize Moodle session
+      // Follow testsession redirect directly to /my/courses.php (saves 2 full HTTP round-trips!)
       const r3 = await fetch(loc, {
         headers: {
           Cookie: `MoodleSession=${moodleSession}`,
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0",
+          "User-Agent": STEALTH_BROWSER_UA,
+          "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
         },
-        redirect: "manual",
+        redirect: "follow",
       });
       const sc3 = typeof r3.headers.getSetCookie === "function" ? r3.headers.getSetCookie() : [];
       for (const sc of sc3) {
         const m = sc.match(/MoodleSession=([^;]+)/);
         if (m) moodleSession = m[1];
       }
+      const html3 = r3.ok ? await r3.text() : "";
+      const extractedName =
+        html3.match(/class="[^"]*usertext[^"]*"[^>]*>([\s\S]*?)<\/span>/i)?.[1]?.replace(/<[^>]+>/g, "").trim() ||
+        html3.match(/aria-label="Menu người dùng[^"]*"[\s\S]*?title="([^"]+)"/i)?.[1]?.trim() ||
+        "";
 
-      // Verify & return sanitized (PII-masked) profile immediately
-      const auth = resolveRequestAuth(req, { moodleSession, baseUrl });
-      const client = makeDashboardClient(auth);
-      await client.bootstrapSession();
-      const rawProfile = await client.getUserProfile();
-      const profile = sanitizePublicProfile(rawProfile);
+      const profile = sanitizePublicProfile({
+        id: 0,
+        username,
+        fullname: extractedName || username,
+      });
 
       res.json({
         ok: true,

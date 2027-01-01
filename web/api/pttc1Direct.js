@@ -208,17 +208,30 @@ export async function handleDirectPttc1Route(normalizedSubPath, req, bodyBuffer,
         return true;
       }
 
+      // Follow testsession redirect directly to /my/courses.php (saves 2 full HTTP round-trips!)
       const r3 = await fetch(loc, {
-        headers: { Cookie: `MoodleSession=${moodleSession}`, "User-Agent": STEALTH_UA },
-        redirect: "manual",
+        headers: {
+          Cookie: `MoodleSession=${moodleSession}`,
+          "User-Agent": STEALTH_UA,
+          "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+        },
+        redirect: "follow",
       });
       const sc3 = typeof r3.headers.getSetCookie === "function" ? r3.headers.getSetCookie() : [];
       for (const sc of sc3) {
         const m = sc.match(/MoodleSession=([^;]+)/);
         if (m) moodleSession = m[1];
       }
+      const html3 = r3.ok ? await r3.text() : "";
+      const extractedName =
+        stripHtml(html3.match(/class="[^"]*usertext[^"]*"[^>]*>([\s\S]*?)<\/span>/i)?.[1] || "") ||
+        username;
 
-      const profile = await fetchMaskedProfile({ moodleSession, moodleId: "", baseUrl });
+      const profile = {
+        maskedName: maskFullName(extractedName),
+        maskedUsername: maskUsername(username),
+        authenticated: true,
+      };
       res.status(200).json({ ok: true, moodleSession, profile });
       return true;
     } catch (err) {

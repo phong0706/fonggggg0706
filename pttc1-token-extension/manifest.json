@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "PTTC1 Token 1-Click",
+  "version": "1.0.0",
+  "description": "Lấy nhanh cookie MoodleSession (HttpOnly) từ lms.pttc1.edu.vn trong 1 click — không cần nhập mật khẩu.",
+  "permissions": ["cookies", "clipboardWrite"],
+  "host_permissions": ["https://lms.pttc1.edu.vn/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Lấy Token PTTC1 1-Click"
+  }
+}
