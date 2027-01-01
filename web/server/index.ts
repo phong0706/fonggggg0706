@@ -394,13 +394,14 @@ function loadPresenceFromDisk() {
     if (raw?.users && typeof raw.users === "object") {
       let migrated = false;
       for (const [id, rec] of Object.entries(raw.users)) {
-        if (!isVerifiedUserId(id)) {
-          // Purge old inflated anonymous visitorId UUIDs
+        const isAnonVis = id.startsWith("vis:h_");
+        if (!isVerifiedUserId(id) && !isAnonVis) {
+          // Purge old inflated raw visitorId UUIDs
           migrated = true;
           continue;
         }
         if (rec && typeof rec.firstSeen === "number" && typeof rec.lastSeen === "number") {
-          const anonId = anonymizeVerifiedUserId(id);
+          const anonId = isAnonVis ? id : anonymizeVerifiedUserId(id);
           if (anonId !== id) migrated = true;
           const prev = presenceUsers.get(anonId);
           presenceUsers.set(
@@ -445,28 +446,35 @@ loadPresenceFromDisk();
 
 function computePresenceStats() {
   const now = Date.now();
-  const onlineVerified = new Set<string>();
+  const onlineAll = new Set<string>();
   const onlineGuests = new Set<string>();
 
   for (const meta of presenceActiveStreams.values()) {
-    if (meta.userId && isVerifiedUserId(meta.userId)) onlineVerified.add(meta.userId);
-    else if (meta.visitorId) onlineGuests.add(meta.visitorId);
+    if (meta.userId && isVerifiedUserId(meta.userId)) {
+      onlineAll.add(meta.userId);
+    } else if (meta.visitorId) {
+      const visKey = `vis:h_${meta.visitorId}`;
+      onlineAll.add(visKey);
+      onlineGuests.add(meta.visitorId);
+    }
   }
   for (const [id, rec] of presenceUsers.entries()) {
     if (now - rec.lastSeen <= ONLINE_WINDOW_MS) {
-      onlineVerified.add(id);
+      onlineAll.add(id);
     }
   }
   for (const [gid, ts] of Array.from(guestLastSeen.entries())) {
     if (now - ts <= ONLINE_WINDOW_MS) {
+      onlineAll.add(`vis:h_${gid}`);
       onlineGuests.add(gid);
     } else {
       guestLastSeen.delete(gid);
     }
   }
 
-  const totalUsers = Math.max(presenceUsers.size, onlineVerified.size);
-  const onlineUsers = onlineVerified.size;
+  const baseOffset = Math.max(0, Number(process.env.STATS_BASE_TOTAL_USERS || 0) || 0);
+  const totalUsers = Math.max(presenceUsers.size, onlineAll.size) + baseOffset;
+  const onlineUsers = onlineAll.size;
   const offlineUsers = Math.max(0, totalUsers - onlineUsers);
   return {
     ok: true as const,
@@ -530,8 +538,11 @@ function parsePresenceIds(source: Record<string, unknown> | undefined): {
 function touchPresence(userId: string, visitorId: string) {
   const now = Date.now();
   if (userId) {
-    // Once a browser logs in as a verified student, drop its guest slot so it is never double-counted
-    if (visitorId) guestLastSeen.delete(visitorId);
+    // Once a browser logs in as a verified student, replace its guest slot so it is never double-counted
+    if (visitorId) {
+      guestLastSeen.delete(visitorId);
+      presenceUsers.delete(`vis:h_${visitorId}`);
+    }
     const existing = presenceUsers.get(userId);
     if (existing) {
       existing.lastSeen = now;
@@ -540,7 +551,17 @@ function touchPresence(userId: string, visitorId: string) {
     }
     schedulePresencePersist();
   } else if (visitorId) {
+    // Persist anonymized visitor ID in presenceUsers too so offline users (including PTTC1 users)
+    // are NEVER lost from totalUsers when they close the tab!
     guestLastSeen.set(visitorId, now);
+    const visKey = `vis:h_${visitorId}`;
+    const existing = presenceUsers.get(visKey);
+    if (existing) {
+      existing.lastSeen = now;
+    } else {
+      presenceUsers.set(visKey, { firstSeen: now, lastSeen: now });
+      schedulePresencePersist();
+    }
   }
 }
 

@@ -188,6 +188,7 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
   const [rememberAutoRelogin, setRememberAutoRelogin] = useState(() => Boolean(readAutoReloginCreds()));
   const [loggingIn, setLoggingIn] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [showAuthForm, setShowAuthForm] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [profile, setProfile] = useState<Pttc1UserProfile | null>(null);
@@ -424,6 +425,7 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
         setConfig(nextCfg);
         setProfile(res.profile);
         setLoginPass("");
+        setShowAuthForm(false);
         onToast?.("success", `Đã đăng nhập & lấy token (${res.profile.maskedName})`);
         await loadCourses(nextCfg, classification);
       } else {
@@ -853,57 +855,44 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "14px 16px 24px", height: "100%", overflow: "auto" }}>
-      {/* Header + Token Connection Bar */}
-      <div
-        className="card"
-        style={{
-          padding: "14px 16px",
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-          border: "1px solid rgba(56, 189, 248, 0.28)",
-          background: "linear-gradient(135deg, rgba(16, 22, 36, 0.96), rgba(15, 29, 48, 0.92))",
-        }}
-      >
+      {/* Header + Collapsible Token Connection Bar */}
+      <div className="pttc1-surface-card pttc1-header-card spatial-card">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: "rgba(56, 189, 248, 0.16)",
-                border: "1px solid rgba(56, 189, 248, 0.4)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#38bdf8",
-              }}
-            >
+          <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
+            <div className="pttc1-brand-badge">
               <Layers size={18} />
             </div>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
-                PTTC1 Moodle Session Unlocker
+              <div style={{ fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", gap: 8, color: "#f8fafc" }}>
+                LMS PTIT Session Unlocker
                 <span className="badge badge-success" style={{ fontSize: 10.5 }}>
                   Ẩn danh · Stateless
                 </span>
               </div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Token lưu cục bộ trên trình duyệt của từng người dùng · Tự động che danh tính &amp; lọc IP gốc
+              <div style={{ fontSize: 12, color: "#94a3b8" }}>
+                Token chỉ lưu cục bộ trên trình duyệt · Tự che danh tính &amp; lọc IP gốc
               </div>
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             {profile ? (
-              <span className="badge badge-success" style={{ padding: "5px 10px", fontSize: 12 }} title="Thông tin cá nhân đã được ẩn tự động">
-                <UserCheck size={13} />
-                {profile.maskedName} {profile.maskedUsername ? `(${profile.maskedUsername})` : ""}
-              </span>
+              <>
+                <span className="badge badge-success" style={{ padding: "5px 10px", fontSize: 12 }} title="Thông tin cá nhân đã được ẩn tự động">
+                  <UserCheck size={13} />
+                  {profile.maskedName} {profile.maskedUsername ? `(${profile.maskedUsername})` : ""}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => setShowAuthForm((v) => !v)}
+                >
+                  <KeyRound size={12} /> {showAuthForm ? "Thu gọn" : "Đổi token"}
+                </button>
+              </>
             ) : (
-              <span className="badge" style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
-                Chưa kết nối MoodleSession
+              <span className="badge" style={{ color: "#94a3b8", fontSize: 11.5 }}>
+                Chưa kết nối
               </span>
             )}
             <button
@@ -913,32 +902,22 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
               disabled={!config.moodleSession.trim()}
               title="Copy mã PTTC1SYNC để đồng bộ token sang điện thoại hoặc máy tính khác"
             >
-              <Copy size={12} /> Copy Mã Đồng Bộ
+              <Copy size={12} /> Đồng bộ
             </button>
             {isLocalHost && (
               <>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={handleLoadFromEnv}
-                  disabled={envLoading || verifying}
-                >
-                  <Upload size={12} /> Nạp .env
+                <button type="button" className="btn btn-xs" onClick={handleLoadFromEnv} disabled={envLoading || verifying}>
+                  <Upload size={12} /> .env
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={handleSaveToEnv}
-                  disabled={envLoading || !config.moodleSession.trim()}
-                >
-                  <Save size={12} /> Lưu .env
+                <button type="button" className="btn btn-xs" onClick={handleSaveToEnv} disabled={envLoading || !config.moodleSession.trim()}>
+                  <Save size={12} /> Lưu
                 </button>
               </>
             )}
             {(profile || config.moodleSession.trim()) && (
               <button
                 type="button"
-                className="btn btn-xs btn-ghost"
+                className="btn btn-xs"
                 onClick={handleLogoutClear}
                 title="Đăng xuất và xóa sạch token khỏi trình duyệt"
               >
@@ -950,143 +929,133 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
               className="btn btn-xs btn-ghost"
               onClick={() => setShowAdvanced((v) => !v)}
             >
-              {showAdvanced ? "Ẩn tùy chọn" : "Tùy chọn nâng cao"}
+              {showAdvanced ? "Ẩn nâng cao" : "Nâng cao"}
             </button>
           </div>
         </div>
 
-        {/* Auth Mode Switcher + Input Row */}
-        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-          <button
-            type="button"
-            className={`btn btn-xs ${authMode === "login" ? "btn-primary" : ""}`}
-            onClick={() => setAuthMode("login")}
-          >
-            Đăng nhập TK / MK lấy Token
-          </button>
-          <button
-            type="button"
-            className={`btn btn-xs ${authMode === "token" ? "btn-primary" : ""}`}
-            onClick={() => setAuthMode("token")}
-          >
-            Dán MoodleSession / Mã PTTC1SYNC
-          </button>
-        </div>
-
-        {authMode === "token" ? (
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <div style={{ position: "relative", flex: "1 1 340px" }}>
-              <KeyRound
-                size={14}
-                style={{
-                  position: "absolute",
-                  left: 10,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  color: "var(--text-muted)",
-                }}
-              />
-              <input
-                type={showToken ? "text" : "password"}
-                className="input mono"
-                style={{ paddingLeft: 32, paddingRight: 64, width: "100%" }}
-                placeholder="Dán MoodleSession, chuỗi Cookie, hoặc mã PTTC1SYNC:..."
-                value={config.moodleSession}
-                onChange={(e) => handleSmartTokenChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleVerifyAndLoad();
-                }}
-              />
+        {/* Auth Mode Switcher + Input Row (auto-collapses once connected to reclaim 130px!) */}
+        {(!profile || showAuthForm) && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 10, borderTop: "1px solid rgba(148, 163, 184, 0.14)" }}>
+            <div className="pttc1-segmented">
               <button
                 type="button"
-                className="btn btn-xs btn-ghost"
-                style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)" }}
-                onClick={() => setShowToken((v) => !v)}
+                className={`pttc1-seg-btn ${authMode === "login" ? "active" : ""}`}
+                onClick={() => setAuthMode("login")}
               >
-                {showToken ? "Ẩn" : "Hiện"}
+                Đăng nhập TK / MK lấy Token
+              </button>
+              <button
+                type="button"
+                className={`pttc1-seg-btn ${authMode === "token" ? "active" : ""}`}
+                onClick={() => setAuthMode("token")}
+              >
+                Dán MoodleSession / Mã PTTC1SYNC
               </button>
             </div>
 
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => handleVerifyAndLoad()}
-              disabled={verifying || !config.moodleSession.trim()}
-            >
-              {verifying ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
-              Kết nối &amp; Tải Khóa Học
-            </button>
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <input
-                type="text"
-                className="input"
-                style={{ flex: "1 1 180px" }}
-                placeholder="Tài khoản (VD: b25dtcn120)"
-                value={loginUser}
-                onChange={(e) => setLoginUser(e.target.value)}
-              />
-              <input
-                type="password"
-                className="input"
-                style={{ flex: "1 1 180px" }}
-                placeholder="Mật khẩu"
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleLoginWithCredentials();
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleLoginWithCredentials}
-                disabled={loggingIn || !loginUser.trim() || !loginPass}
-              >
-                {loggingIn ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
-                Đăng nhập &amp; Lấy Token
-              </button>
-            </div>
+            {authMode === "token" ? (
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", maxWidth: 740 }}>
+                <div style={{ position: "relative", flex: "1 1 320px" }}>
+                  <KeyRound
+                    size={14}
+                    style={{
+                      position: "absolute",
+                      left: 10,
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      color: "var(--text-muted)",
+                    }}
+                  />
+                  <input
+                    type={showToken ? "text" : "password"}
+                    className="input mono"
+                    style={{ paddingLeft: 32, paddingRight: 64, width: "100%" }}
+                    placeholder="Dán MoodleSession, chuỗi Cookie, hoặc mã PTTC1SYNC:..."
+                    value={config.moodleSession}
+                    onChange={(e) => handleSmartTokenChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleVerifyAndLoad();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)" }}
+                    onClick={() => setShowToken((v) => !v)}
+                  >
+                    {showToken ? "Ẩn" : "Hiện"}
+                  </button>
+                </div>
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                flexWrap: "wrap",
-                padding: "6px 10px",
-                borderRadius: 8,
-                background: "rgba(52, 211, 153, 0.08)",
-                border: "1px solid rgba(52, 211, 153, 0.25)",
-                fontSize: 11.5,
-                color: "#a7f3d0",
-              }}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <ShieldCheck size={13} style={{ color: "#34d399", flexShrink: 0 }} />
-                <span>
-                  <strong>Cam kết bảo mật:</strong> Web <strong>không lưu TK/MK hay Token trên máy chủ</strong> (100% Stateless). Mật khẩu chỉ gửi thẳng sang hệ thống trường để đổi lấy <code className="mono">MoodleSession</code>; có thể dùng tab <strong>Dán MoodleSession</strong> hoặc <strong>Extension 1-Click</strong> nếu bạn không muốn nhập mật khẩu.
-                </span>
-              </span>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", color: "#e2e8f0", flexShrink: 0 }}>
-                <input
-                  type="checkbox"
-                  checked={rememberAutoRelogin}
-                  onChange={(e) => {
-                    setRememberAutoRelogin(e.target.checked);
-                    if (!e.target.checked) {
-                      try {
-                        localStorage.removeItem(PTTC1_AUTO_RELOGIN_KEY);
-                      } catch {}
-                    }
-                  }}
-                />
-                Tự gia hạn token trên máy này
-              </label>
-            </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => handleVerifyAndLoad()}
+                  disabled={verifying || !config.moodleSession.trim()}
+                >
+                  {verifying ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
+                  Kết nối &amp; Tải Khóa Học
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", maxWidth: 740 }}>
+                  <input
+                    type="text"
+                    className="input"
+                    style={{ flex: "1 1 180px" }}
+                    placeholder="Tài khoản (VD: b25dtcn120)"
+                    value={loginUser}
+                    onChange={(e) => setLoginUser(e.target.value)}
+                  />
+                  <input
+                    type="password"
+                    className="input"
+                    style={{ flex: "1 1 180px" }}
+                    placeholder="Mật khẩu"
+                    value={loginPass}
+                    onChange={(e) => setLoginPass(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleLoginWithCredentials();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleLoginWithCredentials}
+                    disabled={loggingIn || !loginUser.trim() || !loginPass}
+                  >
+                    {loggingIn ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
+                    Đăng nhập &amp; Lấy Token
+                  </button>
+                </div>
+
+                <div className="pttc1-trust-strip">
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <ShieldCheck size={13} style={{ color: "#34d399", flexShrink: 0 }} />
+                    <span>
+                      <strong>Cam kết bảo mật:</strong> Web <strong>không lưu TK/MK hay Token trên máy chủ</strong> (100% Stateless). Có thể dùng tab <strong>Dán MoodleSession</strong> hoặc <strong>Extension 1-Click</strong> nếu bạn không muốn nhập mật khẩu.
+                    </span>
+                  </span>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", color: "#e2e8f0", flexShrink: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={rememberAutoRelogin}
+                      onChange={(e) => {
+                        setRememberAutoRelogin(e.target.checked);
+                        if (!e.target.checked) {
+                          try {
+                            localStorage.removeItem(PTTC1_AUTO_RELOGIN_KEY);
+                          } catch {}
+                        }
+                      }}
+                    />
+                    Tự gia hạn token trên máy này
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1135,29 +1104,12 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
         )}
       </div>
 
-      {/* Main 2-Column Body: Courses List + Decluttered Section/Module Unlocker */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(265px, 320px) 1fr",
-          gap: 14,
-          flex: 1,
-          minHeight: 480,
-        }}
-      >
+      {/* Main 2-Column Body: Structured Glass Courses Sidebar + Section/Module Unlocker */}
+      <div className="pttc1-grid">
         {/* Left Column: Enrolled Courses */}
-        <div
-          className="card"
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            padding: 12,
-            gap: 10,
-            overflow: "hidden",
-          }}
-        >
+        <div className="pttc1-surface-card pttc1-sidebar-card spatial-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-            <span style={{ fontWeight: 700, fontSize: 13 }}>
+            <span style={{ fontWeight: 700, fontSize: 13.5, color: "#f8fafc" }}>
               Khóa học ({filteredCourses.length})
             </span>
             <button
@@ -1170,7 +1122,7 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
             </button>
           </div>
 
-          <div style={{ display: "flex", gap: 4 }}>
+          <div className="pttc1-segmented" style={{ width: "100%" }}>
             {(
               [
                 ["inprogress", "Đang học"],
@@ -1181,7 +1133,7 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
               <button
                 key={key}
                 type="button"
-                className={`btn btn-xs ${classification === key ? "btn-primary" : ""}`}
+                className={`pttc1-seg-btn ${classification === key ? "active" : ""}`}
                 style={{ flex: 1 }}
                 onClick={() => {
                   setClassification(key);
@@ -1214,7 +1166,7 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
             />
           </div>
 
-          <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ flex: 1, overflowY: "auto", paddingRight: 6, display: "flex", flexDirection: "column", gap: 7 }}>
             {loadingCourses && courses.length === 0 ? (
               <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)" }}>
                 <Loader2 size={18} className="spin" />
@@ -1258,30 +1210,30 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--text-secondary)" }}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                         {isSelected && unlockRunning && (
-                          <Loader2 size={11} className="spin" style={{ color: "#38bdf8", flexShrink: 0 }} />
+                          <Loader2 size={11} className="spin" style={{ color: "#818cf8", flexShrink: 0 }} />
                         )}
-                        {isSelected && unlockRunning ? "Đang unlock..." : (c.category || c.shortname)}
+                        {isSelected && unlockRunning ? "Đang unlock…" : (c.category || c.shortname)}
                       </span>
                       {c.hasProgress && (
-                        <span className="mono" style={{ color: pct >= 100 ? "#34d399" : "#38bdf8", fontWeight: 700 }}>
+                        <span className="mono" style={{ color: pct >= 100 ? "#34d399" : "#c7d2fe", fontWeight: 700 }}>
                           {pct}%
                         </span>
                       )}
                     </div>
                     {c.hasProgress && (
-                      <div style={{ height: 4, borderRadius: 99, background: "rgba(148,163,184,0.18)", overflow: "hidden" }}>
+                      <div style={{ height: 4, borderRadius: 99, background: "rgba(255,255,255,0.08)", overflow: "hidden" }}>
                         <div
                           style={{
                             width: `${Math.min(100, Math.max(0, pct))}%`,
                             height: "100%",
-                            background: pct >= 100 ? "#34d399" : "linear-gradient(90deg, #38bdf8, #34d399)",
+                            background: pct >= 100 ? "#34d399" : "linear-gradient(90deg, #6366f1, #818cf8)",
                             transition: "width 0.3s ease",
                           }}
                         />
                       </div>
                     )}
                     {c.activityProgressText && (
-                      <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                      <div style={{ fontSize: 11, color: "#94a3b8" }}>
                         {c.activityProgressText}
                       </div>
                     )}
@@ -1295,15 +1247,23 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
         {/* Right Column: Selected Course Controls + ETA + Decluttered Chapters */}
         <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
           {/* Course Action Header */}
-          <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="pttc1-surface-card spatial-card" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
             {!selectedCourseId ? (
-              <div style={{ padding: "32px 12px", textAlign: "center", color: "var(--text-secondary)" }}>
-                <Zap size={24} style={{ color: "#38bdf8", marginBottom: 8 }} />
-                <div style={{ fontWeight: 600, fontSize: 14, color: "var(--text-primary)" }}>
-                  Chọn một khóa học ở cột bên trái để xem tiến độ &amp; Unlock nhanh
+              <div className="pttc1-empty-state">
+                <div className="pttc1-empty-icon">
+                  <Zap size={24} />
                 </div>
-                <div style={{ fontSize: 12, marginTop: 4 }}>
-                  Hỗ trợ Skip Video tức thì · Slide/PDF · Tự động Diễn đàn tham luận · Tự giải Quiz đạt điểm cao.
+                <div style={{ fontWeight: 700, fontSize: 15.5, color: "#f8fafc" }}>
+                  Chọn một khóa học ở cột bên trái để bắt đầu Unlock
+                </div>
+                <div style={{ fontSize: 12.5, color: "#94a3b8", maxWidth: 460, lineHeight: 1.55 }}>
+                  Mở khóa toàn bộ Video, Slide/PDF, Diễn đàn tham luận và Câu hỏi ôn tập tự động với tốc độ song song ~2.5 giây/chương.
+                </div>
+                <div className="pttc1-empty-chips">
+                  <span>Bỏ qua Video tức thì</span>
+                  <span>Tự động Diễn đàn</span>
+                  <span>Giải Quiz ôn tập</span>
+                  <span>Mở chuỗi chương khóa</span>
                 </div>
               </div>
             ) : (
@@ -1467,32 +1427,32 @@ export function Pttc1Workspace({ aiConfig, onTraces, onToast }: Pttc1WorkspacePr
                     fontSize: 12,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
                       <input
                         type="checkbox"
                         checked={turboParallel}
                         onChange={(e) => setTurboParallel(e.target.checked)}
                       />
-                      ⚡ Turbo song song (Skip Video)
+                      Chạy song song (Bỏ qua Video)
                     </label>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
                       <input
                         type="checkbox"
                         checked={autoForum}
                         onChange={(e) => setAutoForum(e.target.checked)}
                       />
-                      💬 AI Diễn đàn tham luận
+                      Tự động Diễn đàn tham luận
                     </label>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
                       <input
                         type="checkbox"
                         checked={autoQuiz}
                         onChange={(e) => setAutoQuiz(e.target.checked)}
                       />
-                      🧠 Tự giải Quiz
+                      Tự giải Quiz
                     </label>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
                       <input
                         type="checkbox"
                         checked={forceUnlock}

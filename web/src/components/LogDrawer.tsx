@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import {
+  AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -16,12 +18,21 @@ interface LogDrawerProps {
 
 type DrawerSize = "collapsed" | "open" | "tall";
 
+function extractSafeStepSummary(response: unknown): string | null {
+  if (!response || typeof response !== "object") return null;
+  const obj = response as Record<string, unknown>;
+  if (Array.isArray(obj.steps) && obj.steps.length > 0) {
+    return obj.steps.map(String).join(" → ");
+  }
+  return null;
+}
+
 export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
   const [size, setSize] = useState<DrawerSize>("collapsed");
   const [filter, setFilter] = useState<"all" | "ok" | "error">("all");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedErr, setCopiedErr] = useState(false);
 
   const okCount = useMemo(() => logs.filter((l) => l.ok).length, [logs]);
   const errCount = logs.length - okCount;
@@ -34,9 +45,7 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
       if (!q) return true;
       return (
         item.label.toLowerCase().includes(q) ||
-        item.endpoint.toLowerCase().includes(q) ||
-        (item.error ?? "").toLowerCase().includes(q) ||
-        String(item.status).includes(q)
+        (item.error ?? "").toLowerCase().includes(q)
       );
     });
   }, [logs, filter, search]);
@@ -46,10 +55,10 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
     [filtered, selectedId]
   );
 
-  const copyJson = (key: string, data: unknown) => {
-    navigator.clipboard?.writeText(JSON.stringify(data, null, 2));
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1200);
+  const copyErrorText = (text: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedErr(true);
+    setTimeout(() => setCopiedErr(false), 1200);
   };
 
   return (
@@ -63,7 +72,7 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
             style={{ color: "var(--text-primary)", fontWeight: 700 }}
           >
             <TerminalSquare size={14} style={{ color: "var(--accent)" }} />
-            Live API Request / Response Log
+            Nhật ký hoạt động &amp; lỗi
             {size === "collapsed" ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
 
@@ -78,13 +87,13 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
               <input
                 id="log-filter-input"
                 name="logFilter"
-                aria-label="Lọc log"
+                aria-label="Lọc nhật ký"
                 type="text"
                 className="input"
-                placeholder="Lọc log..."
+                placeholder="Tìm hoạt động / lỗi..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                style={{ width: 160, padding: "3px 8px", fontSize: 11.5 }}
+                style={{ width: 170, padding: "3px 8px", fontSize: 11.5 }}
               />
               <button
                 type="button"
@@ -111,7 +120,7 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
                 type="button"
                 className="btn btn-xs"
                 onClick={() => setSize((s) => (s === "tall" ? "open" : "tall"))}
-                title="Đổi chiều cao bảng log"
+                title="Đổi chiều cao bảng nhật ký"
               >
                 <Maximize2 size={11} />
                 {size === "tall" ? "Thu gọn" : "Mở rộng"}
@@ -121,7 +130,7 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
                 className="btn btn-xs btn-ghost"
                 onClick={onClearLogs}
                 disabled={logs.length === 0}
-                title="Xóa toàn bộ log"
+                title="Xóa toàn bộ nhật ký"
               >
                 <Trash2 size={12} />
               </button>
@@ -136,13 +145,9 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
           <div className="log-list">
             {filtered.length === 0 ? (
               <div style={{ padding: 20, color: "var(--text-muted)", fontSize: 12 }}>
-                {logs.length === 0 ? (
-                  <>
-                    Chưa có log request nào. Mọi lệnh gọi tới <code>api_client.ts</code> sẽ hiện trực tiếp ở đây.
-                  </>
-                ) : (
-                  "Không có log nào khớp bộ lọc hiện tại."
-                )}
+                {logs.length === 0
+                  ? "Chưa có hoạt động nào. Tiến trình unlock bài học và thông báo lỗi sẽ hiển thị tại đây."
+                  : "Không có dòng nào khớp bộ lọc hiện tại."}
               </div>
             ) : (
               filtered.map((item) => {
@@ -150,6 +155,7 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
                 const timeStr = new Date(item.timestamp).toLocaleTimeString("vi-VN", {
                   hour12: false,
                 });
+                const stepSummary = extractSafeStepSummary(item.response);
                 return (
                   <div
                     key={item.id}
@@ -159,12 +165,11 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
                     <span style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--text-muted)" }}>
                       {timeStr}
                     </span>
-                    <span className={`method-tag method-${item.method}`}>{item.method}</span>
                     <span
                       className={`badge ${item.ok ? "badge-success" : "badge-danger"}`}
-                      style={{ minWidth: 38, justifyContent: "center" }}
+                      style={{ minWidth: 42, justifyContent: "center" }}
                     >
-                      {item.status || "ERR"}
+                      {item.ok ? "OK" : "LỖI"}
                     </span>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div
@@ -177,18 +182,31 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
                       >
                         {item.label}
                       </div>
-                      <div
-                        style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: 10.5,
-                          color: item.ok ? "var(--text-muted)" : "var(--danger)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {item.ok ? item.endpoint : `${item.endpoint} · ${item.error}`}
-                      </div>
+                      {!item.ok && item.error ? (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: "var(--danger)",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {item.error}
+                        </div>
+                      ) : stepSummary ? (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: "var(--text-muted)",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {stepSummary}
+                        </div>
+                      ) : null}
                     </div>
                     <span style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--text-muted)" }}>
                       {item.durationMs}ms
@@ -202,91 +220,64 @@ export function LogDrawer({ logs, onClearLogs }: LogDrawerProps) {
           <div className="log-detail">
             {!selected ? (
               <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                Chọn một dòng log ở cột trái để xem chi tiết Request Body và Raw Response JSON.
+                Chọn một dòng ở cột trái để xem trạng thái unlock hoặc nội dung lỗi.
               </div>
             ) : (
-              <>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
-                    <span className={`method-tag method-${selected.method}`} style={{ marginRight: 6 }}>
-                      {selected.method}
-                    </span>
-                    <span style={{ color: "var(--accent)" }}>{selected.endpoint}</span>
+                  <div style={{ fontWeight: 700, fontSize: 13, color: "var(--text-primary)" }}>
+                    {selected.label}
                   </div>
                   <div className="btn-group">
                     <span className={`badge ${selected.ok ? "badge-success" : "badge-danger"}`}>
-                      HTTP {selected.status || "ERR"} · {selected.durationMs}ms
+                      {selected.ok ? "Thành công" : "Có lỗi"} · {selected.durationMs}ms
                     </span>
-                    {selected.messageCode && (
-                      <span className="badge badge-warning">{selected.messageCode}</span>
-                    )}
+                    <span className="badge">
+                      {new Date(selected.timestamp).toLocaleTimeString("vi-VN", { hour12: false })}
+                    </span>
                   </div>
                 </div>
 
-                {selected.error && (
-                  <div className="alert alert-error">
-                    <strong>Lỗi:</strong> {selected.error}
-                  </div>
-                )}
-
-                {selected.requestBody !== undefined && (
-                  <div>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        marginBottom: 4,
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: "var(--text-secondary)",
-                      }}
-                    >
-                      <span>REQUEST BODY</span>
-                      <button
-                        type="button"
-                        className="btn btn-xs btn-ghost"
-                        onClick={() => copyJson("req", selected.requestBody)}
-                      >
-                        <Copy size={11} />
-                        {copiedKey === "req" ? "Đã copy" : "Copy"}
-                      </button>
-                    </div>
-                    <pre className="json-pre">
-                      {JSON.stringify(selected.requestBody, null, 2)}
-                    </pre>
-                  </div>
-                )}
-
-                <div>
+                {selected.ok ? (
                   <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      marginBottom: 4,
-                      fontSize: 11,
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                    }}
+                    className="alert alert-success"
+                    style={{ display: "flex", alignItems: "flex-start", gap: 8 }}
                   >
-                    <span>RAW RESPONSE</span>
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-ghost"
-                      onClick={() => copyJson("res", selected.response ?? selected.error)}
-                    >
-                      <Copy size={11} />
-                      {copiedKey === "res" ? "Đã copy" : "Copy"}
-                    </button>
+                    <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong>Đã thực hiện thành công.</strong>
+                      {extractSafeStepSummary(selected.response) && (
+                        <div style={{ marginTop: 4, fontSize: 12, opacity: 0.9 }}>
+                          {extractSafeStepSummary(selected.response)}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <pre className="json-pre">
-                    {selected.response !== undefined
-                      ? JSON.stringify(selected.response, null, 2)
-                      : selected.error ?? "(empty)"}
-                  </pre>
-                </div>
-              </>
+                ) : (
+                  <div
+                    className="alert alert-error"
+                    style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
+                        <AlertCircle size={14} /> Chi tiết lỗi
+                      </span>
+                      {selected.error && (
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost"
+                          onClick={() => copyErrorText(`${selected.label}: ${selected.error}`)}
+                        >
+                          <Copy size={11} /> {copiedErr ? "Đã copy" : "Copy lỗi"}
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                      {selected.error || "Thao tác không thành công. Vui lòng kiểm tra lại token hoặc thử lại."}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

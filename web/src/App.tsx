@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   BookOpen,
   Bot,
+  CheckCircle2,
   Clock,
   FileCode2,
   Github,
   Home,
-  Layers,
+  Info,
   Loader2,
   MessageCircleHeart,
   Radio,
@@ -328,45 +330,21 @@ export default function App() {
   }, [hasPersonalAiKey, defaultAiLimitAlert]);
 
   const [envStatus, setEnvStatus] = useState<ApiEnvStatus | null>(null);
-  const [profile, setProfile] = useState<StudentProfile | null>(() => {
-    try {
-      const raw = localStorage.getItem("rikkei_unlocker_profile_cache_v1");
-      return raw ? (JSON.parse(raw) as StudentProfile) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [profile, setProfile] = useState<StudentProfile | null>(null);
   const [githubUser, setGithubUser] = useState<GithubUserInfo | null>(null);
   const [githubRepos, setGithubRepos] = useState<GithubRepoSummary[]>([]);
 
-  const [courses, setCourses] = useState<NormalizedCourse[]>(() => {
-    try {
-      const raw = localStorage.getItem("rikkei_unlocker_courses_cache_v1");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? (parsed as NormalizedCourse[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [courses, setCourses] = useState<NormalizedCourse[]>([]);
 
+  // Purge any legacy stale profile/courses cache from localStorage so unauthenticated users never see old data
   useEffect(() => {
     try {
-      if (profile) localStorage.setItem("rikkei_unlocker_profile_cache_v1", JSON.stringify(profile));
-      else localStorage.removeItem("rikkei_unlocker_profile_cache_v1");
+      localStorage.removeItem("rikkei_unlocker_profile_cache_v1");
+      localStorage.removeItem("rikkei_unlocker_courses_cache_v1");
     } catch {
       // ignore
     }
-  }, [profile]);
-
-  useEffect(() => {
-    try {
-      if (courses.length > 0) {
-        localStorage.setItem("rikkei_unlocker_courses_cache_v1", JSON.stringify(courses));
-      }
-    } catch {
-      // ignore
-    }
-  }, [courses]);
+  }, []);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(() => getInitialCourseId());
   const [courseResources, setCourseResources] = useState<CourseResourceItem[]>([]);
   const [loadingResources, setLoadingResources] = useState(false);
@@ -450,14 +428,8 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
 
   const [logs, setLogs] = useState<ApiTraceEntry[]>([]);
-  const [fx8dEnabled, setFx8dEnabled] = useState(true);
-  const [showIntroSplash, setShowIntroSplash] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem(NAV_STORAGE_KEYS.splashSeen) !== "1";
-    } catch {
-      return true;
-    }
-  });
+  const [fx8dEnabled] = useState(false);
+  const [showIntroSplash, setShowIntroSplash] = useState<boolean>(false);
   const [introExiting, setIntroExiting] = useState(false);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const initialCourseRestoredRef = useRef(false);
@@ -1755,85 +1727,84 @@ export default function App() {
         </>
       )}
 
-      {/* Compact Clean 8D Top Navigation Bar */}
-      <header className="clean-topbar">
+      {/* Minimal Vercel/Linear Style Top Navigation Bar */}
+      <header className="clean-topbar swiss-topbar">
         <button
           type="button"
           className="brand brand-home-btn"
           onClick={handleGoHome}
           title="Về Trang chủ"
         >
-          <div className="brand-icon">
-            <Zap size={17} />
+          <div className="brand-icon swiss-brand-mark">
+            <Zap size={14} />
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <div className="brand-title">Rikkei LMS</div>
-            <span className="sig-pill" title="Signature: Fong0706">
-              ✦ Fong0706
-            </span>
-          </div>
+          <div className="brand-title swiss-brand-name">TINH HOA RIKKEI</div>
         </button>
 
-        <nav className="top-nav-tabs">
+        <nav className="top-nav-tabs swiss-nav" aria-label="Điều hướng chính">
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "home" ? "active" : ""}`}
             onClick={handleGoHome}
           >
-            <Home size={13} />
-            Trang Chủ
+            <Home size={14} />
+            <span>Trang Chủ</span>
           </button>
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "unlock" ? "active" : ""}`}
             onClick={() => setActiveTab("unlock")}
           >
-            <Zap size={13} />
-            Unlock
-          </button>
-          <button
-            type="button"
-            className={`top-nav-tab top-nav-tab-pttc1 ${activeTab === "pttc1" ? "active" : ""}`}
-            onClick={() => setActiveTab("pttc1")}
-            title="Unlock Session PTTC1 Moodle LMS (Skip Video · Diễn đàn · Quiz)"
-          >
-            <span className="pttc1-tab-kicker">UNLOCK</span>
-            <span className="pttc1-tab-main">
-              <Layers size={12} />
-              PTTC1 LMS
-            </span>
+            <Zap size={14} />
+            <span>Unlock</span>
           </button>
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "classquiz" ? "active" : ""}`}
             onClick={() => setActiveTab("classquiz")}
           >
-            <Radio size={13} />
-            Quiz Lớp
+            <Radio size={14} />
+            <span>Quiz Lớp</span>
           </button>
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "homework" ? "active" : ""}`}
             onClick={() => setActiveTab("homework")}
           >
-            <FileCode2 size={13} />
-            Bài Tập
+            <FileCode2 size={14} />
+            <span>Bài Tập</span>
           </button>
+
+          <span className="top-nav-divider" aria-hidden="true" />
+
+          <button
+            type="button"
+            className={`top-nav-tab top-nav-tab-pttc1 ${activeTab === "pttc1" ? "active" : ""}`}
+            onClick={() => setActiveTab("pttc1")}
+            title="Unlock Session LMS PTIT"
+          >
+            <Zap size={14} className="pttc1-nav-icon" />
+            <span>LMS PTIT</span>
+            <span className="pttc1-nav-dot" aria-hidden="true" />
+          </button>
+
+          <span className="top-nav-divider" aria-hidden="true" />
+
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "guide" ? "active" : ""}`}
             onClick={() => setActiveTab("guide")}
           >
-            <BookOpen size={13} />
-            Hướng Dẫn
+            <BookOpen size={14} />
+            <span>Hướng Dẫn</span>
           </button>
           <button
             type="button"
             className={`top-nav-tab ${activeTab === "settings" ? "active" : ""}`}
             onClick={() => setActiveTab("settings")}
           >
-            <Settings size={13} />
-            Cài Đặt
+            <Settings size={14} />
+            <span>Cài Đặt</span>
             {(!profile || !isAiReady || !githubUser) && <span className="dot-warn" />}
           </button>
         </nav>
@@ -1853,29 +1824,23 @@ export default function App() {
             type="button"
             className="btn btn-xs"
             onClick={() => setGlobalSearchOpen(true)}
+            aria-label="Tìm nhanh khóa học, buổi học, bài học (Ctrl + K)"
             title="Tìm nhanh khóa học, buổi học, bài học (Ctrl + K)"
             style={{ padding: "4px 7px" }}
           >
-            <Search size={13} />
+            <Search size={13} aria-hidden="true" />
           </button>
           <a
             href="https://www.facebook.com/nguyen.tan.phong.546333"
             target="_blank"
             rel="noreferrer"
             className="btn btn-xs support-topbar-btn"
+            aria-label="Hỗ trợ và góp ý qua Facebook"
             title="Hỗ trợ & báo lỗi qua Facebook — Những góp ý của bạn rất cần thiết cho sự phát triển web !"
             style={{ padding: "4px 7px" }}
           >
-            <MessageCircleHeart size={13} />
+            <MessageCircleHeart size={13} aria-hidden="true" />
           </a>
-          <button
-            type="button"
-            className={`btn btn-xs ${fx8dEnabled ? "btn-8d-on" : ""}`}
-            onClick={() => setFx8dEnabled((v) => !v)}
-            title="Bật/tắt hiệu ứng chiều sâu 8D"
-          >
-            8D {fx8dEnabled ? "ON" : "OFF"}
-          </button>
           {githubUser && (
             <span className="badge badge-purple topbar-hide-xl" title={`GitHub đã kết nối: @${githubUser.login}`}>
               <Github size={11} />@{githubUser.login}
@@ -1980,12 +1945,12 @@ export default function App() {
 
         const detailText = multiSyncRunning
           ? (() => {
-              const doneCnt = multiSyncItems.filter((x) => x.done).length;
-              const activeItem = multiSyncItems.find((x) => !x.done);
-              return activeItem
-                ? `${doneCnt}/${multiSyncItems.length} khóa xong · ${activeItem.courseName}: ${activeItem.waitingMessage || activeItem.status || "Đang chạy..."}`
-                : `${doneCnt}/${multiSyncItems.length} khóa đã hoàn thành`;
-            })()
+            const doneCnt = multiSyncItems.filter((x) => x.done).length;
+            const activeItem = multiSyncItems.find((x) => !x.done);
+            return activeItem
+              ? `${doneCnt}/${multiSyncItems.length} khóa xong · ${activeItem.courseName}: ${activeItem.waitingMessage || activeItem.status || "Đang chạy..."}`
+              : `${doneCnt}/${multiSyncItems.length} khóa đã hoàn thành`;
+          })()
           : courseSyncRun.running
             ? courseSyncRun.waitingMessage || courseSyncRun.currentStepLabel || "Đang xử lý..."
             : unlockRun.currentLabel || "Đang xử lý...";
@@ -2015,24 +1980,24 @@ export default function App() {
         const pct = multiSyncRunning
           ? multiSyncItems.length > 0
             ? Math.round(
-                (multiSyncItems.filter((x) => x.done).length / multiSyncItems.length) * 100
-              )
+              (multiSyncItems.filter((x) => x.done).length / multiSyncItems.length) * 100
+            )
             : 10
           : courseSyncRun.running
             ? courseSyncRun.totalSessions > 0
               ? Math.min(
-                  99,
-                  Math.max(
-                    courseSyncRun.succeeded > 0 ? 5 : 0,
-                    Math.round(
-                      ((courseSyncRun.completedTotal +
-                        courseSyncRun.sessionsCompletedNow +
-                        partialSessFrac) /
-                        courseSyncRun.totalSessions) *
-                        100
-                    )
+                99,
+                Math.max(
+                  courseSyncRun.succeeded > 0 ? 5 : 0,
+                  Math.round(
+                    ((courseSyncRun.completedTotal +
+                      courseSyncRun.sessionsCompletedNow +
+                      partialSessFrac) /
+                      courseSyncRun.totalSessions) *
+                    100
                   )
                 )
+              )
               : 15
             : Math.min(99, Math.max(singleLessonPct, singleStepPct, unlockRun.succeeded > 0 ? 5 : 0));
 
@@ -2183,199 +2148,266 @@ export default function App() {
 
       {toast && (
         <div
-          style={{
-            position: "fixed",
-            bottom: 46,
-            right: 16,
-            zIndex: 9500,
-            maxWidth: 440,
-            boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
-          }}
-          className={`alert alert-${toast.kind}`}
+          role="alert"
+          aria-live="assertive"
+          className={`global-toast-banner toast-${toast.kind}`}
         >
-          <span style={{ flex: 1 }}>{toast.text}</span>
+          <div className="global-toast-icon">
+            {toast.kind === "error" ? (
+              <AlertTriangle size={20} />
+            ) : toast.kind === "success" ? (
+              <CheckCircle2 size={20} />
+            ) : (
+              <Info size={20} />
+            )}
+          </div>
+          <div className="global-toast-body">
+            <div className="global-toast-label">
+              {toast.kind === "error"
+                ? "CẢNH BÁO / LỖI"
+                : toast.kind === "success"
+                  ? "THÀNH CÔNG"
+                  : "THÔNG BÁO"}
+            </div>
+            <div className="global-toast-text">{toast.text}</div>
+          </div>
           <button
             type="button"
-            className="btn btn-xs btn-ghost"
-            style={{ padding: 2 }}
+            className="global-toast-close"
             onClick={() => setToast(null)}
+            aria-label="Đóng thông báo"
           >
-            <X size={13} />
+            <X size={16} />
           </button>
         </div>
       )}
 
       {/* Main 2-Column Workspace */}
-      <div className={`clean-body ${activeTab === "settings" || activeTab === "guide" || activeTab === "intro" || activeTab === "pttc1" ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-        {activeTab !== "settings" && activeTab !== "guide" && activeTab !== "intro" && activeTab !== "pttc1" && (
-          <CourseSidebar
-            courses={courses}
-            selectedCourseId={selectedCourseId}
-            selectedMultiCourseIds={selectedMultiCourseIds}
-            loading={loadingCourses}
-            hasToken={Boolean(config.accessToken.trim())}
-            onSelectCourse={handleSelectCourse}
-            onToggleMultiCourse={toggleMultiCourse}
-            onSelectMultiCourseIds={(ids) => setSelectedMultiCourseIds(new Set(ids))}
-            onReloadCourses={() => handleLoadCourses(config)}
-            collapsed={sidebarCollapsed}
-            onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
-          />
-        )}
+      {(() => {
+        const isRikkeiGatedTab =
+          activeTab === "unlock" ||
+          activeTab === "classquiz" ||
+          activeTab === "homework";
+        const isRikkeiAuthed = Boolean(profile && config.accessToken.trim());
+        const showSidebar = (activeTab === "home" || isRikkeiGatedTab) && isRikkeiAuthed;
 
-        <main className="clean-main">
-          {(activeTab === "home" || activeTab === "unlock") && (
-            <SessionWorkspace
-              forceHome={activeTab === "home"}
-              liveUserStats={liveUserStats}
-              profile={profile}
-              courses={courses}
-              onSelectCourse={handleSelectCourse}
-              onQuickStartAllActive={() => {
-                const activeIds = courses
-                  .filter(
-                    (c) =>
-                      (c.totalSessions ?? 0) > 0 &&
-                      (c.completedSessions ?? 0) < (c.totalSessions ?? 0) &&
-                      ((c.completedSessions ?? 0) > 0 || (c.progressPercent ?? 0) > 0 || c.status === "in_progress")
-                  )
-                  .map((c) => c.id);
-                if (activeIds.length >= 2) {
-                  setSelectedMultiCourseIds(new Set(activeIds));
-                  handleSelectCourse(activeIds[0]);
-                  showToast("info", `Đã chọn ${activeIds.length} môn đang học — bấm 'Unlock song song' để chạy ngay!`);
-                }
-              }}
-              onOpenClassQuizTab={() => setActiveTab("classquiz")}
-              onOpenHomeworkTab={() => setActiveTab("homework")}
-              course={selectedCourse}
-              courseMeta={courseMeta}
-              courseId={selectedCourseId}
-              sessions={sessions}
-              courseResources={courseResources}
-              loadingResources={loadingResources}
-              onReloadResources={() =>
-                selectedCourseId && void handleLoadCourseResources(selectedCourseId)
-              }
-              focusSessionId={focusSessionId}
-              onClearFocusSession={() => setFocusSessionId(null)}
-              loadingCourse={loadingCourseDetail}
-              loadingSessionIds={loadingSessionIds}
-              busyActionKey={busyActionKey}
-              syncConfig={syncConfig}
-              courseSyncRun={courseSyncRun}
-              multiSyncRunning={multiSyncRunning}
-              multiSyncItems={multiSyncItems}
-              selectedMultiCourseIds={selectedMultiCourseIds}
-              isAiReady={isAiReady}
-              onChangeSyncConfig={setSyncConfig}
-              onStartCourseSync={handleStartCourseSync}
-              onAbortCourseSync={() => courseSyncAbortRef.current?.abort()}
-              onStartMultiSync={handleStartMultiSync}
-              onAbortMultiSync={() => multiSyncAbortRef.current?.abort()}
-              onSyncAllFlashcards={handleSyncAllFlashcards}
-              syncingFlashcards={syncingFlashcards}
-              unlockRun={unlockRun}
-              liveLessonMap={liveLessonMap}
-              liveUnlockFeed={liveUnlockFeed}
-              onReloadCourse={() => selectedCourseId && handleSelectCourse(selectedCourseId)}
-              onLoadSessionDetail={handleLoadSessionDetail}
-              onUnlockSession={handleUnlockSession}
-              onAbortUnlock={() => abortRef.current?.abort()}
-              onFlashcardAction={handleFlashcardAction}
-              onSilentAiQuiz={handleSilentAiQuiz}
-              onOpenQuizModal={(lesson, sessionId) => setQuizModal({ lesson, sessionId })}
-              onOpenSessionHomework={(sid) => {
-                setHomeworkSessionTarget(sid);
-                setActiveTab("homework");
-              }}
-              onOpenSettings={() => setActiveTab("settings")}
-            />
-          )}
+        return (
+          <div className={`clean-body ${!showSidebar ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+            {showSidebar && (
+              <CourseSidebar
+                courses={courses}
+                selectedCourseId={selectedCourseId}
+                selectedMultiCourseIds={selectedMultiCourseIds}
+                loading={loadingCourses}
+                hasToken={Boolean(config.accessToken.trim())}
+                onSelectCourse={handleSelectCourse}
+                onToggleMultiCourse={toggleMultiCourse}
+                onSelectMultiCourseIds={(ids) => setSelectedMultiCourseIds(new Set(ids))}
+                onReloadCourses={() => handleLoadCourses(config)}
+                collapsed={sidebarCollapsed}
+                onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+              />
+            )}
 
-          {activeTab === "pttc1" && (
-            <Pttc1Workspace
-              aiConfig={aiConfig}
-              onTraces={appendTraces}
-              onToast={showToast}
-            />
-          )}
+            <main className="clean-main">
+              {isRikkeiGatedTab && !isRikkeiAuthed && (
+                <div
+                  style={{
+                    height: "100%",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 16,
+                    padding: 24,
+                  }}
+                >
+                  <div
+                    className="auth-gate-card spatial-card"
+                  >
+                    <div className="auth-gate-icon">
+                      <ShieldCheck size={28} />
+                    </div>
+                    <div className="auth-gate-title">VUI LÒNG ĐĂNG NHẬP</div>
+                    <p className="auth-gate-desc">
+                      Bạn chưa đăng nhập Token LMS Rikkei. Hãy kết nối token trong mục Cài Đặt để xem khóa học và sử dụng đầy đủ tính năng.
+                    </p>
+                    <div className="auth-gate-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => setActiveTab("settings")}
+                      >
+                        <ShieldCheck size={15} /> Đăng nhập Token
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setActiveTab("guide")}
+                      >
+                        <BookOpen size={15} /> Hướng Dẫn
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
-          {activeTab === "classquiz" && (
-            <ClassQuizWorkspace
-              config={config}
-              course={selectedCourse}
-              courseId={selectedCourseId}
-              aiConfig={aiConfig}
-              isAiReady={isAiReady}
-              onOpenSettings={() => setActiveTab("settings")}
-              onTraces={appendTraces}
-              onToast={showToast}
-            />
-          )}
+              {(activeTab === "home" || (isRikkeiAuthed && activeTab === "unlock")) && (
+                <SessionWorkspace
+                  forceHome={activeTab === "home"}
+                  liveUserStats={liveUserStats}
+                  profile={profile}
+                  courses={courses}
+                  onSelectCourse={handleSelectCourse}
+                  onQuickStartAllActive={() => {
+                    const activeIds = courses
+                      .filter(
+                        (c) =>
+                          (c.totalSessions ?? 0) > 0 &&
+                          (c.completedSessions ?? 0) < (c.totalSessions ?? 0) &&
+                          ((c.completedSessions ?? 0) > 0 || (c.progressPercent ?? 0) > 0 || c.status === "in_progress")
+                      )
+                      .map((c) => c.id);
+                    if (activeIds.length >= 2) {
+                      setSelectedMultiCourseIds(new Set(activeIds));
+                      handleSelectCourse(activeIds[0]);
+                      showToast("info", `Đã chọn ${activeIds.length} môn đang học — bấm 'Unlock song song' để chạy ngay!`);
+                    }
+                  }}
+                  onOpenClassQuizTab={() => setActiveTab("classquiz")}
+                  onOpenHomeworkTab={() => setActiveTab("homework")}
+                  onOpenPttc1Tab={() => setActiveTab("pttc1")}
+                  onOpenGuide={() => setActiveTab("guide")}
+                  course={selectedCourse}
+                  courseMeta={courseMeta}
+                  courseId={selectedCourseId}
+                  sessions={sessions}
+                  courseResources={courseResources}
+                  loadingResources={loadingResources}
+                  onReloadResources={() =>
+                    selectedCourseId && void handleLoadCourseResources(selectedCourseId)
+                  }
+                  focusSessionId={focusSessionId}
+                  onClearFocusSession={() => setFocusSessionId(null)}
+                  loadingCourse={loadingCourseDetail}
+                  loadingSessionIds={loadingSessionIds}
+                  busyActionKey={busyActionKey}
+                  syncConfig={syncConfig}
+                  courseSyncRun={courseSyncRun}
+                  multiSyncRunning={multiSyncRunning}
+                  multiSyncItems={multiSyncItems}
+                  selectedMultiCourseIds={selectedMultiCourseIds}
+                  isAiReady={isAiReady}
+                  onChangeSyncConfig={setSyncConfig}
+                  onStartCourseSync={handleStartCourseSync}
+                  onAbortCourseSync={() => courseSyncAbortRef.current?.abort()}
+                  onStartMultiSync={handleStartMultiSync}
+                  onAbortMultiSync={() => multiSyncAbortRef.current?.abort()}
+                  onSyncAllFlashcards={handleSyncAllFlashcards}
+                  syncingFlashcards={syncingFlashcards}
+                  unlockRun={unlockRun}
+                  liveLessonMap={liveLessonMap}
+                  liveUnlockFeed={liveUnlockFeed}
+                  onReloadCourse={() => selectedCourseId && handleSelectCourse(selectedCourseId)}
+                  onLoadSessionDetail={handleLoadSessionDetail}
+                  onUnlockSession={handleUnlockSession}
+                  onAbortUnlock={() => abortRef.current?.abort()}
+                  onFlashcardAction={handleFlashcardAction}
+                  onSilentAiQuiz={handleSilentAiQuiz}
+                  onOpenQuizModal={(lesson, sessionId) => setQuizModal({ lesson, sessionId })}
+                  onOpenSessionHomework={(sid) => {
+                    setHomeworkSessionTarget(sid);
+                    setActiveTab("homework");
+                  }}
+                  onOpenSettings={() => setActiveTab("settings")}
+                />
+              )}
 
-          {activeTab === "homework" && (
-            <HomeworkWorkspace
-              config={config}
-              course={selectedCourse}
-              courseId={selectedCourseId}
-              sessions={sessions}
-              initialSessionId={homeworkSessionTarget}
-              aiConfig={aiConfig}
-              isAiReady={isAiReady}
-              githubConfig={githubConfig}
-              githubUser={githubUser}
-              githubRepos={githubRepos}
-              onUpdateGithubRepos={setGithubRepos}
-              onOpenSettings={() => setActiveTab("settings")}
-              onTraces={appendTraces}
-              onToast={showToast}
-            />
-          )}
+              {activeTab === "pttc1" && (
+                <Pttc1Workspace
+                  aiConfig={aiConfig}
+                  onTraces={appendTraces}
+                  onToast={showToast}
+                />
+              )}
 
-          {activeTab === "intro" && (
-            <IntroLandingPage
-              liveUserStats={liveUserStats}
-              onNavigate={(tab) => setActiveTab(tab)}
-            />
-          )}
+              {isRikkeiAuthed && activeTab === "classquiz" && (
+                <ClassQuizWorkspace
+                  config={config}
+                  course={selectedCourse}
+                  courseId={selectedCourseId}
+                  aiConfig={aiConfig}
+                  isAiReady={isAiReady}
+                  onOpenSettings={() => setActiveTab("settings")}
+                  onTraces={appendTraces}
+                  onToast={showToast}
+                />
+              )}
 
-          {activeTab === "guide" && (
-            <TokenGuidePage onOpenSettings={() => setActiveTab("settings")} />
-          )}
+              {isRikkeiAuthed && activeTab === "homework" && (
+                <HomeworkWorkspace
+                  config={config}
+                  course={selectedCourse}
+                  courseId={selectedCourseId}
+                  sessions={sessions}
+                  initialSessionId={homeworkSessionTarget}
+                  aiConfig={aiConfig}
+                  isAiReady={isAiReady}
+                  githubConfig={githubConfig}
+                  githubUser={githubUser}
+                  githubRepos={githubRepos}
+                  onUpdateGithubRepos={setGithubRepos}
+                  onOpenSettings={() => setActiveTab("settings")}
+                  onTraces={appendTraces}
+                  onToast={showToast}
+                />
+              )}
 
-          {activeTab === "settings" && (
-            <SettingsPanel
-              onOpenGuide={() => setActiveTab("guide")}
-              config={config}
-              onChangeConfig={setConfig}
-              profile={profile}
-              envStatus={envStatus}
-              verifying={verifying}
-              refreshing={refreshing}
-              savingEnv={savingEnv}
-              onVerify={handleVerify}
-              onQuickApplyLmsTokens={handleQuickApplyLmsTokens}
-              onRefreshToken={handleRefreshToken}
-              onLoadEnv={handleLoadEnv}
-              onSaveEnv={handleSaveEnv}
-              onClearBrowserSession={handleClearBrowserSession}
-              aiConfig={aiConfig}
-              onChangeAiConfig={setAiConfig}
-              isAiReady={isAiReady}
-              defaultAiStatus={defaultAiStatus}
-              githubConfig={githubConfig}
-              onChangeGithubConfig={setGithubConfig}
-              githubUser={githubUser}
-              githubRepos={githubRepos}
-              onGithubVerified={(u, repos) => {
-                setGithubUser(u);
-                setGithubRepos(repos);
-              }}
-            />
-          )}
-        </main>
-      </div>
+              {activeTab === "intro" && (
+                <IntroLandingPage
+                  liveUserStats={liveUserStats}
+                  onNavigate={(tab) => setActiveTab(tab)}
+                />
+              )}
+
+              {activeTab === "guide" && (
+                <TokenGuidePage onOpenSettings={() => setActiveTab("settings")} />
+              )}
+
+              {activeTab === "settings" && (
+                <SettingsPanel
+                  onOpenGuide={() => setActiveTab("guide")}
+                  config={config}
+                  onChangeConfig={setConfig}
+                  profile={profile}
+                  envStatus={envStatus}
+                  verifying={verifying}
+                  refreshing={refreshing}
+                  savingEnv={savingEnv}
+                  onVerify={handleVerify}
+                  onQuickApplyLmsTokens={handleQuickApplyLmsTokens}
+                  onRefreshToken={handleRefreshToken}
+                  onLoadEnv={handleLoadEnv}
+                  onSaveEnv={handleSaveEnv}
+                  onClearBrowserSession={handleClearBrowserSession}
+                  aiConfig={aiConfig}
+                  onChangeAiConfig={setAiConfig}
+                  isAiReady={isAiReady}
+                  defaultAiStatus={defaultAiStatus}
+                  githubConfig={githubConfig}
+                  onChangeGithubConfig={setGithubConfig}
+                  githubUser={githubUser}
+                  githubRepos={githubRepos}
+                  onGithubVerified={(u, repos) => {
+                    setGithubUser(u);
+                    setGithubRepos(repos);
+                  }}
+                />
+              )}
+            </main>
+          </div>
+        );
+      })()}
 
       {/* Slim Collapsible Footer Log (collapsed by default!) */}
       <LogDrawer logs={logs} onClearLogs={() => setLogs([])} />

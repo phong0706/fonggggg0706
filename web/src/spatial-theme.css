@@ -1,0 +1,971 @@
+/* ============================================================================
+   TINH HOA RIKKEI — Spatial Obsidian Design System
+   Crafted with Impeccable + Vercel Web Interface Guidelines + Linear/Raycast 8D Depth
+   - Atmospheric zenith light (no neon rainbow aurora, no cartoon mascot)
+   - Interactive 8D specular cursor spotlight & hairline top-light on cards
+   - Strict 4px/8px spacing grid, accessible focus-visible rings, tabular-nums
+   - Full responsive coverage from 390px mobile to 1440px+ desktop
+   ============================================================================ */
+
+:root {
+  color-scheme: dark;
+
+  /* Nocturnal Obsidian & Layered Slate Surfaces */
+  --bg-root: #09090d !important;
+  --bg-panel: #0e1017 !important;
+  --bg-elevated: #131620 !important;
+  --bg-hover: #1a1e2c !important;
+  --bg-input: #0b0d13 !important;
+
+  /* Precision Hairline Borders */
+  --border: rgba(255, 255, 255, 0.085) !important;
+  --border-strong: rgba(255, 255, 255, 0.16) !important;
+
+  /* Accessible Typography Contrast (>= 4.5:1) */
+  --text-primary: #f4f5f8 !important;
+  --text-secondary: #a1a8b8 !important;
+  --text-muted: #7b8499 !important;
+
+  /* Disciplined Accent Spectrum (Linear Indigo + Emerald Semantic) */
+  --accent: #818cf8 !important;
+  --accent-strong: #6366f1 !important;
+  --accent-bg: rgba(99, 102, 241, 0.14) !important;
+  --accent-border: rgba(129, 140, 248, 0.36) !important;
+
+  --success: #34d399 !important;
+  --success-bg: rgba(16, 185, 129, 0.12) !important;
+  --success-border: rgba(52, 211, 153, 0.32) !important;
+
+  --warning: #fbbf24 !important;
+  --warning-bg: rgba(245, 158, 11, 0.12) !important;
+  --warning-border: rgba(251, 191, 36, 0.3) !important;
+
+  --danger: #f87171 !important;
+  --danger-bg: rgba(239, 68, 68, 0.12) !important;
+  --danger-border: rgba(248, 113, 113, 0.34) !important;
+
+  /* Studio Typography */
+  --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif !important;
+  --font-sans: "Inter", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif !important;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace !important;
+
+  /* Spatial Motion */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --shadow-card: 0 14px 36px -14px rgba(0, 0, 0, 0.72), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-card-hover: 0 24px 52px -16px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(129, 140, 248, 0.22);
+}
+
+/* Browser Surface Theming */
+::selection {
+  background: rgba(99, 102, 241, 0.35);
+  color: #ffffff;
+}
+
+html,
+body,
+#root {
+  background-color: #09090d !important;
+  color: var(--text-primary) !important;
+  font-family: var(--font-sans) !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
+/* Subtle Single Atmospheric Zenith Light (Tasteful 8D Spatial Depth, zero rainbow clutter) */
+.app-shell {
+  background:
+    radial-gradient(ellipse 75% 42% at 50% -12%, rgba(99, 102, 241, 0.14), rgba(56, 189, 248, 0.04) 48%, transparent 74%),
+    #09090d !important;
+}
+
+/* Accessible Focus Rings (Vercel Guideline) */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #818cf8 !important;
+  outline-offset: 2px !important;
+}
+
+button,
+a {
+  touch-action: manipulation;
+}
+
+/* ============================================================================
+   1. Glass Translucent Topbar (Linear / Raycast Precision)
+   ============================================================================ */
+.clean-topbar.swiss-topbar {
+  height: 54px !important;
+  min-height: 54px !important;
+  padding: 0 20px !important;
+  background: rgba(9, 9, 13, 0.78) !important;
+  backdrop-filter: blur(18px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset !important;
+}
+
+.swiss-brand-mark {
+  width: 28px !important;
+  height: 28px !important;
+  border-radius: 8px !important;
+  background: linear-gradient(145deg, #ffffff 0%, #c7d2fe 100%) !important;
+  color: #09090d !important;
+  box-shadow: 0 2px 10px rgba(99, 102, 241, 0.32), inset 0 1px 0 #ffffff !important;
+}
+
+.swiss-brand-name {
+  font-family: var(--font-display) !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em !important;
+  color: #f4f5f8 !important;
+}
+
+.clean-topbar .top-nav-tabs.swiss-nav {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  gap: 2px !important;
+  height: 100% !important;
+}
+
+.clean-topbar .swiss-nav .top-nav-tab {
+  height: 54px !important;
+  padding: 0 12px !important;
+  border-radius: 0 !important;
+  color: #9ca3af !important;
+  font-family: var(--font-sans) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  transition: color 160ms var(--ease-spring) !important;
+}
+
+.clean-topbar .swiss-nav .top-nav-tab:hover {
+  color: #f4f5f8 !important;
+}
+
+.clean-topbar .swiss-nav .top-nav-tab.active {
+  color: #ffffff !important;
+  font-weight: 600 !important;
+}
+
+.clean-topbar .swiss-nav .top-nav-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 12px !important;
+  right: 12px !important;
+  bottom: 0 !important;
+  width: auto !important;
+  transform: none !important;
+  height: 2px !important;
+  border-radius: 2px 2px 0 0 !important;
+  background: linear-gradient(90deg, #818cf8, #e0e7ff) !important;
+  box-shadow: 0 -2px 10px rgba(129, 140, 248, 0.55) !important;
+}
+
+.top-nav-divider {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 0 4px;
+}
+
+.clean-topbar .swiss-nav .top-nav-tab.top-nav-tab-pttc1 {
+  color: #e0e7ff !important;
+}
+
+.clean-topbar .swiss-nav .top-nav-tab.top-nav-tab-pttc1 .pttc1-nav-icon {
+  color: #818cf8 !important;
+}
+
+.pttc1-nav-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+.clean-topbar .badge-accent,
+.clean-topbar .live-users-pill {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  color: #d4d8e2 !important;
+  border-radius: 99px !important;
+  box-shadow: none !important;
+}
+
+/* ============================================================================
+   2. Spatial 8D Interactive Card System (Raycast / Linear Specular Sheen)
+   ============================================================================ */
+.spatial-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(22, 25, 36, 0.92) 0%, rgba(14, 16, 23, 0.96) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: var(--shadow-card);
+  transition:
+    transform 220ms var(--ease-spring),
+    border-color 220ms var(--ease-spring),
+    box-shadow 220ms var(--ease-spring),
+    background-color 220ms var(--ease-spring);
+}
+
+/* Specular hairline top-edge highlight */
+.spatial-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Subtle cursor-tracking 8D radial spotlight */
+.spatial-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    360px circle at var(--mx, 50%) var(--my, 0%),
+    rgba(129, 140, 248, 0.11),
+    transparent 68%
+  );
+  opacity: 0;
+  transition: opacity 240ms ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.spatial-card:hover::after {
+  opacity: 1;
+}
+
+.spatial-card > * {
+  position: relative;
+  z-index: 2;
+}
+
+.spatial-card-interactive {
+  cursor: pointer;
+}
+
+.spatial-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: rgba(129, 140, 248, 0.34);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.spatial-card-interactive:active {
+  transform: translateY(0) scale(0.992);
+}
+
+/* ============================================================================
+   3. Refined Tactile Buttons & Inputs (Consistent Everywhere)
+   ============================================================================ */
+.btn,
+.swiss-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 9px !important;
+  background: rgba(255, 255, 255, 0.045) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  color: #e4e7ef !important;
+  font-family: var(--font-sans) !important;
+  font-weight: 500 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+  transition:
+    background-color 160ms var(--ease-spring),
+    border-color 160ms var(--ease-spring),
+    color 160ms var(--ease-spring),
+    transform 120ms var(--ease-spring) !important;
+}
+
+.btn:hover:not(:disabled),
+.swiss-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09) !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  color: #ffffff !important;
+}
+
+.btn:active:not(:disabled),
+.swiss-btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-primary,
+.swiss-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: 9px !important;
+  background: linear-gradient(180deg, #ffffff 0%, #e4e7f2 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  color: #09090d !important;
+  font-family: var(--font-sans) !important;
+  font-size: 13px;
+  font-weight: 600 !important;
+  box-shadow:
+    0 6px 20px -6px rgba(129, 140, 248, 0.45),
+    inset 0 1px 0 #ffffff !important;
+  cursor: pointer;
+  transition:
+    transform 160ms var(--ease-spring),
+    box-shadow 180ms var(--ease-spring),
+    opacity 150ms ease !important;
+}
+
+.btn-primary:hover:not(:disabled),
+.swiss-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%) !important;
+  color: #09090d !important;
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 26px -6px rgba(129, 140, 248, 0.58),
+    inset 0 1px 0 #ffffff !important;
+}
+
+.btn-primary:active:not(:disabled),
+.swiss-btn-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.btn-ghost {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: #9ca3af !important;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #f4f5f8 !important;
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.14) !important;
+  border: 1px solid rgba(248, 113, 113, 0.36) !important;
+  color: #fecaca !important;
+}
+
+.input,
+select.input,
+textarea.input {
+  background: #0b0d13 !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  border-radius: 9px !important;
+  color: #f4f5f8 !important;
+  transition: border-color 160ms ease, box-shadow 160ms ease !important;
+}
+
+.input:focus,
+select.input:focus,
+textarea.input:focus {
+  border-color: rgba(129, 140, 248, 0.65) !important;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18) !important;
+}
+
+/* ============================================================================
+   4. Home Workspace (/): Flagship Spatial Hero + Quick-Start / Live Metrics
+   ============================================================================ */
+.swiss-home {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 28px 24px 52px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.swiss-hero-stage {
+  padding: 44px 36px 40px;
+  border-radius: 18px !important;
+  background:
+    radial-gradient(ellipse 70% 80% at 50% -15%, rgba(99, 102, 241, 0.26), rgba(56, 189, 248, 0.08) 45%, transparent 72%),
+    linear-gradient(180deg, rgba(20, 23, 36, 0.96) 0%, rgba(11, 13, 20, 0.98) 100%) !important;
+  border: 1px solid rgba(129, 140, 248, 0.28) !important;
+  box-shadow:
+    0 24px 60px -20px rgba(0, 0, 0, 0.85),
+    0 0 80px -30px rgba(99, 102, 241, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+  text-align: center;
+}
+
+.swiss-hero-spotlight {
+  position: absolute;
+  top: -80px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 520px;
+  height: 220px;
+  background: radial-gradient(circle, rgba(165, 180, 252, 0.24) 0%, rgba(99, 102, 241, 0.06) 50%, transparent 72%);
+  filter: blur(28px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.swiss-hero-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.swiss-hero-display {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(36px, 5.4vw, 62px);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  color: #ffffff;
+  text-shadow:
+    0 0 38px rgba(129, 140, 248, 0.38),
+    0 6px 24px rgba(0, 0, 0, 0.65);
+  text-wrap: balance;
+}
+
+.swiss-hero-greeting {
+  display: block;
+  margin-top: 8px;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: #c7d2fe;
+  text-shadow: none;
+}
+
+.swiss-hero-lead {
+  margin: 0;
+  font-size: 15.5px;
+  color: #b4bccd;
+  max-width: 58ch;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+.swiss-hero-lead strong {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.swiss-hero-cta-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.swiss-btn-lg {
+  padding: 11px 20px !important;
+  font-size: 13.5px !important;
+  border-radius: 10px !important;
+}
+
+.swiss-hero-live-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+/* 3-Column Quick-Start Action Cards (Replaces empty 0/0/0 metrics when not logged in) */
+.swiss-quickstart-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 820px) {
+  .swiss-quickstart-grid {
+    grid-template-columns: 1fr;
+  }
+  .swiss-hero-stage {
+    padding: 32px 20px 28px;
+  }
+}
+
+.swiss-quick-card {
+  width: 100%;
+  text-align: left;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: inherit;
+  font: inherit;
+}
+
+.swiss-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.swiss-quick-title {
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.015em;
+}
+
+.swiss-quick-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: #9ca3af;
+  line-height: 1.5;
+}
+
+/* Dimensional 4-Column Metric Strip */
+.swiss-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  background: transparent !important;
+  border: none !important;
+  overflow: visible !important;
+}
+
+@media (max-width: 820px) {
+  .swiss-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .swiss-home {
+    padding: 24px 16px 40px;
+    gap: 20px;
+  }
+  .swiss-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.swiss-metric-cell {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.swiss-metric-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #9ca3af;
+}
+
+.swiss-metric-value {
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.swiss-metric-denom {
+  font-size: 15px;
+  font-weight: 500;
+  color: #7b8499;
+}
+
+.swiss-metric-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #9ca3af;
+  margin-top: 2px;
+}
+
+.swiss-dot-online {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+/* 2-Column Dimensional Platform Cards */
+.swiss-platform-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 16px;
+}
+
+.clean-main,
+.sessions-scroll {
+  overflow-x: hidden !important;
+}
+
+.swiss-platform-card {
+  width: 100%;
+  text-align: left;
+  padding: 26px 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: inherit;
+  font: inherit;
+}
+
+.swiss-platform-featured {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.16), transparent 58%),
+    linear-gradient(180deg, rgba(22, 25, 38, 0.95) 0%, rgba(13, 15, 23, 0.98) 100%) !important;
+  border-color: rgba(129, 140, 248, 0.3) !important;
+}
+
+.swiss-platform-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.swiss-platform-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  color: #6ee7b7;
+}
+
+.swiss-tag-muted {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+}
+
+.swiss-platform-speed {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #9ca3af;
+}
+
+.swiss-platform-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.swiss-platform-desc {
+  margin: 0;
+  font-size: 13.5px;
+  color: #a1a8b8;
+  line-height: 1.6;
+  flex: 1;
+}
+
+.swiss-platform-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #c7d2fe;
+  margin-top: 6px;
+}
+
+.swiss-platform-links {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.swiss-home-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 20px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12.5px;
+  color: #7b8499;
+}
+
+.swiss-footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #a1a8b8;
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 150ms ease;
+}
+
+.swiss-footer-link:hover {
+  color: #ffffff;
+}
+
+/* ============================================================================
+   5. Unified Surfaces across All Feature Workspaces (PTIT, Sidebar, Settings, Auth, Toast)
+   ============================================================================ */
+.pttc1-surface-card,
+.auth-gate-card,
+.card {
+  border-radius: 14px !important;
+  background: linear-gradient(180deg, rgba(20, 23, 34, 0.92) 0%, rgba(13, 15, 22, 0.96) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  box-shadow: var(--shadow-card) !important;
+}
+
+.pttc1-brand-badge,
+.auth-gate-icon,
+.pttc1-empty-icon {
+  background: linear-gradient(145deg, rgba(99, 102, 241, 0.22), rgba(129, 140, 248, 0.08)) !important;
+  border: 1px solid rgba(129, 140, 248, 0.34) !important;
+  color: #c7d2fe !important;
+  box-shadow: 0 8px 20px -6px rgba(99, 102, 241, 0.35) !important;
+}
+
+.pttc1-segmented {
+  background: #0b0d13 !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  border-radius: 10px !important;
+  padding: 3px !important;
+}
+
+.pttc1-seg-btn.active {
+  background: rgba(129, 140, 248, 0.18) !important;
+  border-color: rgba(129, 140, 248, 0.38) !important;
+  color: #ffffff !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+}
+
+.pttc1-trust-strip {
+  background: rgba(16, 185, 129, 0.07) !important;
+  border: 1px solid rgba(52, 211, 153, 0.22) !important;
+  color: #a7f3d0 !important;
+  border-radius: 10px !important;
+}
+
+.pttc1-empty-chips span {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  color: #cbd5e1 !important;
+  border-radius: 99px !important;
+}
+
+/* Impeccable Toast Rule: Full crisp border (NO left-side thick bar on rounded box!) */
+.global-toast-banner {
+  top: 64px !important;
+  right: 18px !important;
+  border-radius: 12px !important;
+  backdrop-filter: blur(18px) !important;
+}
+
+.global-toast-banner.toast-error {
+  background: rgba(28, 12, 16, 0.96) !important;
+  border: 1px solid rgba(248, 113, 113, 0.45) !important;
+  box-shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(248, 113, 113, 0.12) inset !important;
+}
+
+.global-toast-banner.toast-success {
+  background: rgba(10, 26, 20, 0.96) !important;
+  border: 1px solid rgba(52, 211, 153, 0.42) !important;
+  box-shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(52, 211, 153, 0.12) inset !important;
+}
+
+.global-toast-banner.toast-info {
+  background: rgba(15, 18, 32, 0.96) !important;
+  border: 1px solid rgba(129, 140, 248, 0.42) !important;
+  box-shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(129, 140, 248, 0.12) inset !important;
+}
+
+/* Sidebar & Secondary Panels Harmonization */
+.course-sidebar,
+.sidebar {
+  background: rgba(12, 14, 20, 0.92) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+.log-drawer {
+  background: rgba(9, 9, 13, 0.92) !important;
+  backdrop-filter: blur(12px) !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+/* ============================================================================
+   6. Guide (/guide) & Settings (/settings) Spatial Obsidian Harmonization
+   ============================================================================ */
+.guide-hero {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.15), transparent 55%),
+    linear-gradient(180deg, rgba(20, 23, 34, 0.94) 0%, rgba(13, 15, 22, 0.98) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-card) !important;
+}
+
+.guide-kicker {
+  display: none !important; /* Impeccable rule: no redundant ALL-CAPS eyebrow above H1 */
+}
+
+.guide-security-note {
+  background: rgba(16, 185, 129, 0.07) !important;
+  border: 1px solid rgba(52, 211, 153, 0.24) !important;
+  color: #a7f3d0 !important;
+  border-radius: 10px !important;
+}
+
+.guide-filter-pill {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  color: #a1a8b8 !important;
+  border-radius: 99px !important;
+  box-shadow: none !important;
+}
+
+.guide-filter-pill:hover {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.guide-filter-pill.active {
+  background: rgba(129, 140, 248, 0.2) !important;
+  border-color: rgba(129, 140, 248, 0.45) !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+.guide-card {
+  background: linear-gradient(180deg, rgba(20, 23, 34, 0.92) 0%, rgba(13, 15, 22, 0.96) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-card) !important;
+}
+
+.guide-step-badge {
+  background: rgba(129, 140, 248, 0.16) !important;
+  border: 1px solid rgba(129, 140, 248, 0.35) !important;
+  color: #c7d2fe !important;
+}
+
+/* Settings: demote secondary compact primary pills so only main submit CTAs stand out in bright white */
+.settings-page .btn-xs.btn-primary,
+.settings-grid .btn-xs.btn-primary {
+  background: rgba(129, 140, 248, 0.18) !important;
+  border: 1px solid rgba(129, 140, 248, 0.4) !important;
+  color: #e0e7ff !important;
+  box-shadow: none !important;
+}
+
+.settings-page .btn-xs.btn-primary:hover:not(:disabled),
+.settings-grid .btn-xs.btn-primary:hover:not(:disabled) {
+  background: rgba(129, 140, 248, 0.28) !important;
+  color: #ffffff !important;
+}
+
+/* ============================================================================
+   7. Bulletproof Mobile Responsive Rules (390px -> 960px)
+   ============================================================================ */
+@media (max-width: 960px) {
+  .pttc1-header-card {
+    flex-shrink: 0 !important;
+  }
+  .pttc1-grid {
+    grid-template-columns: 1fr !important;
+    flex: none !important;
+    flex-shrink: 0 !important;
+    min-height: auto !important;
+  }
+  .pttc1-sidebar-card {
+    flex-shrink: 0 !important;
+    min-height: 260px !important;
+    max-height: 360px !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .clean-topbar.swiss-topbar {
+    height: auto !important;
+    min-height: 50px !important;
+    padding: 6px 12px 0 !important;
+    flex-wrap: wrap !important;
+    overflow: visible !important;
+    gap: 6px !important;
+  }
+  .swiss-brand-name {
+    font-size: 13px !important;
+  }
+  .clean-topbar .live-users-pill,
+  .clean-topbar .badge-accent {
+    display: none !important;
+  }
+  .clean-topbar .topbar-status-group {
+    margin-left: auto;
+    gap: 6px !important;
+  }
+  .clean-topbar .top-nav-tabs.swiss-nav {
+    order: 3;
+    width: 100% !important;
+    height: 40px !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.07) !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    justify-content: flex-start !important;
+  }
+  .clean-topbar .swiss-nav .top-nav-tab {
+    height: 40px !important;
+    padding: 0 10px !important;
+    font-size: 12px !important;
+    flex-shrink: 0 !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .footer-sig {
+    display: none !important;
+  }
+  .clean-topbar .brand-title.swiss-brand-name {
+    display: none !important;
+  }
+}
+
+/* Respect Reduced Motion (Vercel & Impeccable Accessibility Requirement) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

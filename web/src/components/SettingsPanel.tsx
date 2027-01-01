@@ -676,9 +676,9 @@ export function SettingsPanel({
         className="clean-card"
         style={{
           marginBottom: 14,
-          borderColor: "rgba(249, 115, 22, 0.32)",
+          borderColor: "rgba(129, 140, 248, 0.28)",
           background:
-            "linear-gradient(125deg, rgba(249, 115, 22, 0.08) 0%, rgba(15, 20, 30, 0.92) 55%)",
+            "linear-gradient(125deg, rgba(99, 102, 241, 0.08) 0%, rgba(14, 16, 23, 0.94) 55%)",
         }}
       >
         <div className="clean-card-head" style={{ flexWrap: "wrap", gap: 10 }}>
@@ -764,8 +764,8 @@ export function SettingsPanel({
               style={{
                 padding: "10px 12px",
                 borderRadius: 10,
-                background: "rgba(249, 115, 22, 0.08)",
-                border: "1px dashed rgba(249, 115, 22, 0.42)",
+                background: "rgba(99, 102, 241, 0.08)",
+                border: "1px dashed rgba(129, 140, 248, 0.36)",
                 display: "flex",
                 flexDirection: "column",
                 gap: 8,
@@ -827,7 +827,7 @@ export function SettingsPanel({
                   style={{ cursor: "grab", textDecoration: "none" }}
                   title="Kéo thả nút này lên Thanh dấu trang (Bookmarks Bar) — hỗ trợ cả Safari/Chrome trên MacBook & Windows"
                 >
-                  <Bookmark size={12} /> ⚡ Lấy Token LMS (Kéo lên Bookmarks)
+                  <Bookmark size={12} /> Lấy Token LMS (Kéo lên Bookmarks)
                 </a>
                 <button
                   type="button"
@@ -999,7 +999,7 @@ export function SettingsPanel({
                 style={{ textDecoration: "none" }}
                 title="Mở trang tạo GitHub Token đã tick sẵn quyền repo"
               >
-                <ExternalLink size={12} /> ⚡ Tạo GitHub Token nhanh (1-Click)
+                <ExternalLink size={12} /> Tạo GitHub Token nhanh (1-Click)
               </a>
               <button
                 type="button"
@@ -1233,7 +1233,7 @@ export function SettingsPanel({
                     : slot.id === "groq"
                       ? "Groq ~0.2s"
                       : slot.id === "cerebras"
-                        ? "Cerebras ⚡"
+                        ? "Cerebras"
                         : slot.id === "openai"
                           ? "ChatGPT"
                           : slot.id === "grok"
@@ -1370,7 +1370,7 @@ export function SettingsPanel({
                         className="btn btn-xs btn-primary"
                         style={{ textDecoration: "none" }}
                       >
-                        <ExternalLink size={11} /> ⚡ {slot.getKeyLabel}
+                        <ExternalLink size={11} /> {slot.getKeyLabel}
                       </a>
                     )}
                     {slot.id !== "ollama" && (
@@ -1626,7 +1626,7 @@ export function SettingsPanel({
                         onChangeAiConfig({ ...aiConfig, fastMode: !aiConfig.fastMode })
                       }
                     />
-                    ⚡ Chế độ nhanh nhất (tự chọn model nhanh, bài khó tự nâng AI mạnh)
+                    Chế độ nhanh nhất (tự chọn model nhanh, bài khó tự nâng AI mạnh)
                   </label>
                   <label className="check-pill">
                     <input

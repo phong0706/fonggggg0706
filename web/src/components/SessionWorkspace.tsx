@@ -22,14 +22,11 @@ import {
   Search,
   ShieldAlert,
   Square,
-  Trophy,
   Unlock,
-  Users,
   Video,
   X,
   Zap,
 } from "lucide-react";
-import { Mascot3D } from "./Mascot3D";
 import type {
   CourseMeta,
   CourseResourceItem,
@@ -60,6 +57,8 @@ interface SessionWorkspaceProps {
   onQuickStartAllActive?: () => void;
   onOpenClassQuizTab?: () => void;
   onOpenHomeworkTab?: () => void;
+  onOpenPttc1Tab?: () => void;
+  onOpenGuide?: () => void;
   course: NormalizedCourse | null;
   courseMeta: CourseMeta | null;
   courseId: string | null;
@@ -123,6 +122,8 @@ export function SessionWorkspace({
   onQuickStartAllActive,
   onOpenClassQuizTab,
   onOpenHomeworkTab,
+  onOpenPttc1Tab,
+  onOpenGuide,
   course,
   courseMeta,
   courseId,
@@ -795,169 +796,220 @@ export function SessionWorkspace({
             const candyThemes = ["candy-sky", "candy-violet", "candy-coral", "candy-mint"];
 
             return (
-              <div className="bento-home">
-                {/* 3D Hero Cartoon Banner */}
-                <section className="bento-hero-3d">
-                  <div className="bento-hero-text">
-                    <div className="bento-hero-pill">
-                      <Zap size={12} /> Welcome to the website ! · ✦ Fong0706
-                    </div>
-                    <h1 className="bento-hero-title">
-                      {profile ? `Chào ${profile.fullName}!` : "Rikkei LMS 3D Studio"}
+              <div className="swiss-home">
+                {/* Flagship Spatial Hero Stage — unmistakable TINH HOA RIKKEI focal point */}
+                <header className="swiss-hero-stage spatial-card">
+                  <div className="swiss-hero-spotlight" aria-hidden="true" />
+                  <div className="swiss-hero-inner">
+                    <h1 className="swiss-hero-display">
+                      {profile ? (
+                        <>
+                          TINH HOA RIKKEI
+                          <span className="swiss-hero-greeting">Xin chào, {profile.fullName}</span>
+                        </>
+                      ) : (
+                        "TINH HOA RIKKEI"
+                      )}
                     </h1>
-                    <p className="bento-hero-sub">
-                      Chọn nhanh môn học bên dưới, chạy <b>Unlock song song nhiều khóa</b> để đẩy tối đa tốc độ, hoặc mở <b>VS Code Mini</b> để AI viết tiếp bài tập & chạy test thật.
+                    <p className="swiss-hero-lead">
+                      Hệ thống tự động hóa tiến độ học tập, giải bài tập &amp; thực thi mã nguồn trực tiếp cho <strong>Rikkei</strong> và <strong>PTIT</strong>.
                     </p>
-                    <div className="btn-group" style={{ marginTop: 4 }}>
-                      {activeCourses.length >= 2 && onQuickStartAllActive && (
+                    <div className="swiss-hero-cta-row">
+                      {onOpenPttc1Tab && (
                         <button
                           type="button"
-                          className="btn btn-primary"
+                          className="swiss-btn-primary swiss-btn-lg"
+                          onClick={onOpenPttc1Tab}
+                        >
+                          <Zap size={16} aria-hidden="true" />
+                          Mở Unlock LMS PTIT
+                        </button>
+                      )}
+                      {!profile && onOpenSettings ? (
+                        <button
+                          type="button"
+                          className="swiss-btn-secondary swiss-btn-lg"
+                          onClick={onOpenSettings}
+                        >
+                          <Unlock size={15} aria-hidden="true" />
+                          Đăng nhập Rikkei LMS
+                        </button>
+                      ) : onOpenHomeworkTab ? (
+                        <button
+                          type="button"
+                          className="swiss-btn-secondary swiss-btn-lg"
+                          onClick={onOpenHomeworkTab}
+                        >
+                          <FileCode2 size={15} aria-hidden="true" />
+                          Bài Tập &amp; IDE
+                        </button>
+                      ) : null}
+                      {liveUserStats && (
+                        <span className="swiss-hero-live-stat mono">
+                          <span className="swiss-dot-online" aria-hidden="true" />
+                          {liveUserStats.onlineUsers} trực tuyến · {liveUserStats.totalUsers} người dùng
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </header>
+
+                {/* Show REAL Progress Metrics ONLY when logged in; show 3 Quick-Start Action Cards when not logged in */}
+                {profile ? (
+                  <section className="swiss-metrics-grid" aria-label="Thống kê tiến độ cá nhân">
+                    <div className="swiss-metric-cell spatial-card">
+                      <div className="swiss-metric-label">Môn đang học</div>
+                      <div className="swiss-metric-value mono">{activeCourses.length}</div>
+                    </div>
+                    <div className="swiss-metric-cell spatial-card">
+                      <div className="swiss-metric-label">Đã hoàn thành</div>
+                      <div className="swiss-metric-value mono">{completedCount}</div>
+                    </div>
+                    <div className="swiss-metric-cell spatial-card">
+                      <div className="swiss-metric-label">Buổi đã mở khóa</div>
+                      <div className="swiss-metric-value mono">
+                        {totalDoneSessions}
+                        <span className="swiss-metric-denom"> / {totalAllSessions || courses.length}</span>
+                      </div>
+                    </div>
+                    <div className="swiss-metric-cell spatial-card">
+                      <div className="swiss-metric-label">Người sử dụng</div>
+                      <div className="swiss-metric-value mono">{liveUserStats?.totalUsers ?? 0}</div>
+                      {liveUserStats && (
+                        <div className="swiss-metric-foot">
+                          <span className="swiss-dot-online" aria-hidden="true" />
+                          <span>{liveUserStats.onlineUsers} trực tuyến</span>
+                          <span className="swiss-sep" aria-hidden="true">·</span>
+                          <span>{liveUserStats.offlineUsers} ngoại tuyến</span>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                ) : (
+                  <section className="swiss-quickstart-grid" aria-label="Bắt đầu nhanh">
+                    {onOpenPttc1Tab && (
+                      <button
+                        type="button"
+                        className="swiss-quick-card spatial-card spatial-card-interactive"
+                        onClick={onOpenPttc1Tab}
+                      >
+                        <div className="swiss-quick-head">
+                          <span className="swiss-quick-title">1. Dùng ngay LMS PTIT</span>
+                          <span className="swiss-platform-tag">Sẵn sàng</span>
+                        </div>
+                        <p className="swiss-quick-desc">
+                          Đăng nhập bằng tài khoản PTIT để bỏ qua video, tự động diễn đàn &amp; giải quiz (~2.5s/chương).
+                        </p>
+                      </button>
+                    )}
+                    {onOpenSettings && (
+                      <button
+                        type="button"
+                        className="swiss-quick-card spatial-card spatial-card-interactive"
+                        onClick={onOpenSettings}
+                      >
+                        <div className="swiss-quick-head">
+                          <span className="swiss-quick-title">2. Kết nối Token Rikkei</span>
+                          <span className="swiss-platform-tag swiss-tag-muted">Cài đặt</span>
+                        </div>
+                        <p className="swiss-quick-desc">
+                          Dán Token LMS Rikkei, GitHub PAT hoặc API Key AI để mở khóa song song &amp; VS Code Mini.
+                        </p>
+                      </button>
+                    )}
+                    {onOpenGuide && (
+                      <button
+                        type="button"
+                        className="swiss-quick-card spatial-card spatial-card-interactive"
+                        onClick={onOpenGuide}
+                      >
+                        <div className="swiss-quick-head">
+                          <span className="swiss-quick-title">3. Hướng dẫn A–Z</span>
+                          <span className="swiss-platform-tag swiss-tag-muted">1-Click</span>
+                        </div>
+                        <p className="swiss-quick-desc">
+                          Cách lấy Token nhanh bằng Bookmarklet, Extension Chrome 1-Click và mã đồng bộ máy tính ↔ điện thoại.
+                        </p>
+                      </button>
+                    )}
+                  </section>
+                )}
+
+                {/* 2-Column Spatial Platform Entry Cards */}
+                <section className="swiss-platform-grid" aria-label="Nền tảng hỗ trợ">
+                  {onOpenPttc1Tab && (
+                    <button
+                      type="button"
+                      className="swiss-platform-card swiss-platform-featured spatial-card spatial-card-interactive"
+                      onClick={onOpenPttc1Tab}
+                    >
+                      <div className="swiss-platform-top">
+                        <span className="swiss-platform-tag">Mới ra mắt</span>
+                        <span className="swiss-platform-speed mono">~2.5s / chương</span>
+                      </div>
+                      <h2 className="swiss-platform-title">Unlock LMS PTIT</h2>
+                      <p className="swiss-platform-desc">
+                        Đã có Unlock LMS PTIT — vui lòng bấm vào đây để trải nghiệm. Hỗ trợ bỏ qua video tức thì, tự động diễn đàn tham luận, giải quiz ôn tập và mở khóa liên hoàn các chương bị khóa.
+                      </p>
+                      <div className="swiss-platform-cta">
+                        Trải nghiệm ngay <ExternalLink size={13} aria-hidden="true" />
+                      </div>
+                    </button>
+                  )}
+
+                  <div className="swiss-platform-card spatial-card">
+                    <div className="swiss-platform-top">
+                      <span className="swiss-platform-tag swiss-tag-muted">Rikkei LMS</span>
+                      <span className="swiss-platform-speed mono">
+                        {profile ? "Đã kết nối" : "Chưa đăng nhập"}
+                      </span>
+                    </div>
+                    <h2 className="swiss-platform-title">Không gian Rikkei Studio</h2>
+                    <p className="swiss-platform-desc">
+                      Đồng bộ buổi học song song nhiều môn, canh Radar Quiz đầu/cuối giờ theo thời gian thực và làm bài tập lập trình ngay trong VS Code Mini.
+                    </p>
+                    <div className="swiss-platform-links">
+                      {onQuickStartAllActive && activeCourses.length >= 2 && (
+                        <button
+                          type="button"
+                          className="swiss-btn-secondary"
                           onClick={onQuickStartAllActive}
                           disabled={anyRunning}
                         >
-                          <Rocket size={15} />
-                          Unlock song song {activeCourses.length} môn đang học
+                          <Rocket size={13} aria-hidden="true" /> Unlock song song ({activeCourses.length})
                         </button>
                       )}
                       {onOpenClassQuizTab && (
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{
-                            borderColor: "rgba(249, 115, 22, 0.55)",
-                            background: "rgba(249, 115, 22, 0.14)",
-                            color: "#fb923c",
-                            fontWeight: 700,
-                          }}
-                          onClick={onOpenClassQuizTab}
-                        >
-                          <Radio size={15} />
-                          Quiz Đầu/Cuối Giờ
+                        <button type="button" className="swiss-btn-secondary" onClick={onOpenClassQuizTab}>
+                          <Radio size={13} aria-hidden="true" /> Quiz Lớp
                         </button>
                       )}
                       {onOpenHomeworkTab && (
-                        <button
-                          type="button"
-                          className="btn btn-success"
-                          onClick={onOpenHomeworkTab}
-                        >
-                          <FileCode2 size={15} />
-                          Mở Bài Tập & VS Code Mini
+                        <button type="button" className="swiss-btn-secondary" onClick={onOpenHomeworkTab}>
+                          <FileCode2 size={13} aria-hidden="true" /> Bài Tập
                         </button>
                       )}
                     </div>
                   </div>
-                  <div className="bento-hero-mascot">
-                    <Mascot3D size={156} />
-                  </div>
                 </section>
 
-                {/* Tactical Mecha Disclaimer Banner */}
-                <section className="home-disclaimer-banner" role="note" aria-label="Cảnh báo mục đích sử dụng">
-                  <div className="home-disclaimer-stripe" aria-hidden="true" />
-                  <div className="home-disclaimer-icon-wrap" aria-hidden="true">
-                    <ShieldAlert size={20} />
-                  </div>
-                  <div className="home-disclaimer-body">
-                    <div className="home-disclaimer-kicker">
-                      <span className="home-disclaimer-dot" />
-                      CẢNH BÁO · TUYÊN BỐ MIỄN TRỪ TRÁCH NHIỆM
-                    </div>
-                    <p className="home-disclaimer-text">
-                      Mục đích sử dụng để nghiên cứu học tập, mọi vi phạm về điều khoản tự chịu trách nhiệm.
-                    </p>
-                  </div>
-                  <span className="home-disclaimer-tag mono">RESEARCH ONLY</span>
-                </section>
-
-                {/* Support & Feedback Banner (Facebook) */}
-                <a
-                  href="https://www.facebook.com/nguyen.tan.phong.546333"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="support-feedback-banner"
-                  aria-label="Hỗ trợ lỗi và góp ý qua Facebook"
-                >
-                  <div className="support-feedback-icon" aria-hidden="true">
-                    <MessageCircleHeart size={20} />
-                  </div>
-                  <div className="support-feedback-body">
-                    <div className="support-feedback-kicker">
-                      HỖ TRỢ LỖI &amp; GÓP Ý · FACEBOOK
-                    </div>
-                    <p className="support-feedback-text">
-                      Những góp ý của bạn rất cần thiết cho sự phát triển web !
-                    </p>
-                  </div>
-                  <span className="support-feedback-cta">
-                    Liên hệ ngay <ExternalLink size={12} />
+                {/* Quiet Single-Line Footer Notice (Disclaimer + Support) */}
+                <footer className="swiss-home-footer">
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <ShieldAlert size={13} />
+                    Mục đích nghiên cứu học tập — người dùng tự chịu trách nhiệm với điều khoản sử dụng.
                   </span>
-                </a>
-
-                {/* 3 Chunky Colorful 3D Clay KPI Blocks */}
-                <section className="bento-kpi-grid">
-                  <div className="kpi-clay kpi-sky">
-                    <div className="kpi-clay-icon">
-                      <Rocket size={20} />
-                    </div>
-                    <div>
-                      <div className="kpi-clay-num">{activeCourses.length}</div>
-                      <div className="kpi-clay-label">Môn đang học</div>
-                    </div>
-                  </div>
-                  <div className="kpi-clay kpi-mint">
-                    <div className="kpi-clay-icon">
-                      <Trophy size={20} />
-                    </div>
-                    <div>
-                      <div className="kpi-clay-num">{completedCount}</div>
-                      <div className="kpi-clay-label">Môn đã hoàn thành</div>
-                    </div>
-                  </div>
-                  <div className="kpi-clay kpi-coral">
-                    <div className="kpi-clay-icon">
-                      <Zap size={20} />
-                    </div>
-                    <div>
-                      <div className="kpi-clay-num">
-                        {totalDoneSessions}
-                        <span style={{ fontSize: 14, opacity: 0.75 }}>/{totalAllSessions || courses.length}</span>
-                      </div>
-                      <div className="kpi-clay-label">Tổng buổi đã mở khóa</div>
-                    </div>
-                  </div>
-                  {liveUserStats && (
-                    <div className="kpi-clay kpi-violet">
-                      <div className="kpi-clay-icon">
-                        <Users size={20} />
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div className="kpi-clay-num">{liveUserStats.totalUsers}</div>
-                        <div className="kpi-clay-label">Tổng người sử dụng</div>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            marginTop: 5,
-                            fontSize: 11,
-                            fontWeight: 600,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <span style={{ color: "#34d399", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                            <span className="live-online-dot" />
-                            {liveUserStats.onlineUsers} online
-                          </span>
-                          <span style={{ color: "var(--text-muted)" }}>
-                            · {liveUserStats.offlineUsers} offline
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </section>
+                  <a
+                    href="https://www.facebook.com/nguyen.tan.phong.546333"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="swiss-footer-link"
+                  >
+                    <MessageCircleHeart size={13} />
+                    Hỗ trợ &amp; Góp ý qua Facebook
+                    <ExternalLink size={11} />
+                  </a>
+                </footer>
 
                 {/* Colorful 3D Course Cards Grid */}
                 {activeCourses.length > 0 && (
