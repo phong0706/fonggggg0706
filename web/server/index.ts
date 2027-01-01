@@ -4414,50 +4414,146 @@ const handleHomeworkScan = async (req: Request, res: Response) => {
       .map((s) => ({ id: s.id, name: s.name, position: s.position }));
   }
 
-  // Fire ALL unlocked sessions in 1 parallel wave with 4s per-session cap so 1 slow session never stalls the scan
+  // Controlled concurrency (6 workers) with 6.5s per-session timeout so Rikkei API never throttles/drops all sessions at once
   const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
     Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
 
-  const settled = await Promise.all(
-    candidateSessions.map(async (s) => {
-      try {
-        const data = (await withTimeout(client.getHomeworkBySession(s.id), 4000)) as Record<
-          string,
-          unknown
-        > | null;
-        if (!data || typeof data !== "object") return null;
-        const items = Array.isArray(data.items) ? data.items : [];
-        const prog =
-          data.progress && typeof data.progress === "object"
-            ? (data.progress as Record<string, unknown>)
-            : {};
-        const sr =
-          data.sessionResult && typeof data.sessionResult === "object"
-            ? (data.sessionResult as Record<string, unknown>)
-            : null;
-        const totalCount = typeof prog.totalCount === "number" ? prog.totalCount : items.length;
-        if (totalCount === 0 && !data.canOrder) return null;
-        return {
-          sessionId: s.id,
-          sessionName: s.name,
-          position: s.position,
-          totalCount,
-          submittedCount: typeof prog.submittedCount === "number" ? prog.submittedCount : 0,
-          progressPct: typeof prog.progressPct === "number" ? prog.progressPct : 0,
-          canOrder: Boolean(data.canOrder),
-          defaultDueAt: typeof data.defaultDueAt === "string" ? data.defaultDueAt : null,
-          closed: Boolean(sr?.closedAt),
-          sessionResultStatus: typeof sr?.status === "string" ? sr.status : null,
-        };
-      } catch {
-        return null;
+  const classifyItemStatus = (
+    raw: Record<string, unknown>,
+    sessionStatus: string | null
+  ): "passed" | "failed" | "submitted" | "unsubmitted" => {
+    const comp =
+      raw.completion && typeof raw.completion === "object"
+        ? (raw.completion as Record<string, unknown>)
+        : null;
+    const subCount = Number(raw.submissionCount ?? 0);
+    const hasUrl = Boolean(comp && typeof comp.githubUrl === "string" && comp.githubUrl.trim());
+    const submitted = subCount > 0 || hasUrl;
+    const decision = String(comp?.aiDecision ?? comp?.status ?? "").trim().toUpperCase();
+
+    if (decision === "PASS" || decision === "PASSED") return "passed";
+    if (
+      decision &&
+      /(?:FAIL|REJECT|INCOMPLETE|REVISION|NOT_PASS|ERROR)/.test(decision)
+    ) {
+      return "failed";
+    }
+    if (submitted) {
+      const srUp = (sessionStatus || "").toUpperCase();
+      if (srUp === "PASS" || srUp === "PASSED" || srUp === "COMPLETED") return "passed";
+      if (srUp === "FAIL" || srUp === "FAILED" || srUp === "INCOMPLETE") return "failed";
+      return "submitted";
+    }
+    return "unsubmitted";
+  };
+
+  const settled: Array<Record<string, unknown> | null> = new Array(candidateSessions.length).fill(null);
+  let cursor = 0;
+  const workerCount = Math.min(6, Math.max(1, candidateSessions.length));
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < candidateSessions.length) {
+        const idx = cursor;
+        cursor += 1;
+        const s = candidateSessions[idx];
+        try {
+          const data = (await withTimeout(client.getHomeworkBySession(s.id), 6500)) as Record<
+            string,
+            unknown
+          > | null;
+          if (!data || typeof data !== "object") continue;
+          const rawItems = Array.isArray(data.items)
+            ? (data.items as Array<Record<string, unknown>>)
+            : [];
+          const prog =
+            data.progress && typeof data.progress === "object"
+              ? (data.progress as Record<string, unknown>)
+              : {};
+          const sr =
+            data.sessionResult && typeof data.sessionResult === "object"
+              ? (data.sessionResult as Record<string, unknown>)
+              : null;
+          const sessionResultStatus = typeof sr?.status === "string" ? sr.status : null;
+          const totalCount =
+            typeof prog.totalCount === "number" && prog.totalCount > 0
+              ? prog.totalCount
+              : rawItems.length;
+          if (totalCount === 0 && !data.canOrder) continue;
+
+          let passedCount = 0;
+          let failedCount = 0;
+          let pendingCount = 0;
+          let unsubmittedCount = 0;
+
+          const itemsSummary = rawItems.map((it, i) => {
+            const st = classifyItemStatus(it, sessionResultStatus);
+            if (st === "passed") passedCount += 1;
+            else if (st === "failed") failedCount += 1;
+            else if (st === "submitted") pendingCount += 1;
+            else unsubmittedCount += 1;
+
+            const comp =
+              it.completion && typeof it.completion === "object"
+                ? (it.completion as Record<string, unknown>)
+                : null;
+            return {
+              id: String(it.id ?? it._id ?? `hw-${i}`),
+              title: String(it.title ?? `Bài ${i + 1}`),
+              position: typeof it.position === "number" ? it.position : i + 1,
+              difficultyLevel: typeof it.difficultyLevel === "string" ? it.difficultyLevel : undefined,
+              status: st,
+              submittedCount: Number(it.submissionCount ?? (st === "unsubmitted" ? 0 : 1)),
+              maxSubmissions: Number(it.maxSubmissions ?? 2),
+              aiScore: typeof comp?.aiScore === "number" ? comp.aiScore : undefined,
+              aiMaxScore: typeof comp?.aiMaxScore === "number" ? comp.aiMaxScore : undefined,
+            };
+          });
+
+          const submittedFromItems = passedCount + failedCount + pendingCount;
+          const submittedCount =
+            rawItems.length > 0
+              ? submittedFromItems
+              : typeof prog.submittedCount === "number"
+                ? prog.submittedCount
+                : 0;
+          if (rawItems.length === 0) {
+            unsubmittedCount = Math.max(0, totalCount - submittedCount);
+            pendingCount = submittedCount;
+          }
+
+          settled[idx] = {
+            sessionId: s.id,
+            sessionName: s.name,
+            position: s.position,
+            totalCount,
+            submittedCount,
+            passedCount,
+            failedCount,
+            pendingCount,
+            unsubmittedCount,
+            progressPct:
+              totalCount > 0
+                ? Math.round((submittedCount / totalCount) * 100)
+                : typeof prog.progressPct === "number"
+                  ? prog.progressPct
+                  : 0,
+            canOrder: Boolean(data.canOrder),
+            defaultDueAt: typeof data.defaultDueAt === "string" ? data.defaultDueAt : null,
+            closed: Boolean(sr?.closedAt),
+            sessionResultStatus,
+            itemsSummary,
+          };
+        } catch {
+          // skip failed session
+        }
       }
     })
   );
 
   const results = settled
     .filter((r): r is NonNullable<typeof r> => Boolean(r))
-    .sort((a, b) => b.position - a.position);
+    .sort((a, b) => Number(b.position) - Number(a.position));
 
   const responsePayload = {
     ok: true as const,
@@ -4465,10 +4561,13 @@ const handleHomeworkScan = async (req: Request, res: Response) => {
     sessionsWithHomework: results,
     durationMs: Date.now() - startedAt,
   };
-  homeworkScanCache.set(cacheKey, {
-    expiresAt: Date.now() + HOMEWORK_SCAN_CACHE_TTL_MS,
-    payload: responsePayload,
-  });
+  // Never poison cache with an empty scan (e.g., temporary network hiccup)
+  if (results.length > 0) {
+    homeworkScanCache.set(cacheKey, {
+      expiresAt: Date.now() + HOMEWORK_SCAN_CACHE_TTL_MS,
+      payload: responsePayload,
+    });
+  }
 
   res.json({
     ...responsePayload,
@@ -5594,6 +5693,152 @@ app.post("/api/github/push", async (req: Request, res: Response) => {
       ],
     });
   }
+});
+
+// ----------------------------------------------------------------------------
+// #10 Ephemeral QR Phone Upload Relay (10-minute RAM-only session, max 25MB/file)
+// ----------------------------------------------------------------------------
+interface MobileRelayFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  dataBase64: string;
+  uploadedAt: number;
+}
+const mobileUploadSessions = new Map<
+  string,
+  { expiresAt: number; label: string; files: MobileRelayFile[] }
+>();
+
+function pruneMobileUploadSessions() {
+  const now = Date.now();
+  for (const [token, sess] of mobileUploadSessions.entries()) {
+    if (sess.expiresAt <= now) {
+      mobileUploadSessions.delete(token);
+    }
+  }
+}
+
+app.post("/api/lang/mobile-session", (req: Request, res: Response) => {
+  pruneMobileUploadSessions();
+  const token = crypto.randomBytes(12).toString("hex");
+  const expiresAt = Date.now() + 10 * 60_000;
+  const label = String((req.body as { label?: string } | undefined)?.label || "Bài tập Ngoại ngữ").slice(0, 100);
+  mobileUploadSessions.set(token, { expiresAt, label, files: [] });
+  res.json({ ok: true, token, expiresAt });
+});
+
+app.get("/api/lang/mobile-session/:token/files", (req: Request, res: Response) => {
+  pruneMobileUploadSessions();
+  const token = String(req.params.token || "").trim();
+  const sess = mobileUploadSessions.get(token);
+  if (!sess) {
+    res.status(404).json({ ok: false, error: "Phiên QR đã hết hạn hoặc không tồn tại." });
+    return;
+  }
+  const files = [...sess.files];
+  if (req.query.consume === "1") {
+    sess.files = [];
+  }
+  res.json({ ok: true, files, expiresAt: sess.expiresAt });
+});
+
+app.post("/api/lang/mobile-session/:token/upload", (req: Request, res: Response) => {
+  pruneMobileUploadSessions();
+  const token = String(req.params.token || "").trim();
+  const sess = mobileUploadSessions.get(token);
+  if (!sess) {
+    res.status(404).json({ ok: false, error: "Phiên QR đã hết hạn. Hãy tạo lại mã QR mới trên máy tính." });
+    return;
+  }
+  const body = (req.body ?? {}) as { name?: string; mimeType?: string; dataBase64?: string };
+  const name = String(body.name || "mobile_upload.bin").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120);
+  const mimeType = String(body.mimeType || "application/octet-stream").slice(0, 80);
+  const dataBase64 = String(body.dataBase64 || "").trim();
+  if (!dataBase64) {
+    res.status(400).json({ ok: false, error: "File tải lên bị rỗng." });
+    return;
+  }
+  const approxBytes = Math.floor((dataBase64.length * 3) / 4);
+  if (approxBytes > 25 * 1024 * 1024) {
+    res.status(413).json({ ok: false, error: "File vượt quá giới hạn 25MB." });
+    return;
+  }
+  if (sess.files.length >= 12) {
+    res.status(400).json({ ok: false, error: "Tối đa 12 file mỗi phiên QR." });
+    return;
+  }
+  const item: MobileRelayFile = {
+    id: crypto.randomUUID(),
+    name,
+    mimeType,
+    size: approxBytes,
+    dataBase64,
+    uploadedAt: Date.now(),
+  };
+  sess.files.push(item);
+  res.json({ ok: true, id: item.id, name: item.name, size: item.size });
+});
+
+app.get("/api/lang/mobile-page/:token", (req: Request, res: Response) => {
+  pruneMobileUploadSessions();
+  const token = String(req.params.token || "").replace(/[^a-f0-9]/gi, "");
+  const sess = mobileUploadSessions.get(token);
+  const label = (sess?.label || "Bài tập Ngoại ngữ").replace(/[<>&"]/g, "");
+  res.type("html").send(`<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>TINH HOA RIKKEI · Gửi file từ Điện Thoại</title>
+<style>
+  body{margin:0;padding:20px;background:#080b12;color:#f1f5f9;font-family:Inter,system-ui,sans-serif;}
+  .card{max-width:440px;margin:0 auto;padding:20px;border-radius:16px;background:#111624;border:1px solid rgba(255,255,255,.1);}
+  h2{margin:0 0 6px;font-size:18px;}
+  p{margin:0 0 16px;font-size:13px;color:#94a3b8;line-height:1.5;}
+  .btn{display:block;width:100%;padding:13px;margin-bottom:10px;border-radius:11px;border:0;font-weight:700;font-size:14px;cursor:pointer;text-align:center;box-sizing:border-box;}
+  .btn-w{background:#fff;color:#090a0f;}
+  .btn-s{background:rgba(99,102,241,.2);color:#e0e7ff;border:1px solid rgba(129,140,248,.4);}
+  #log{margin-top:12px;font-size:13px;color:#6ee7b7;line-height:1.5;}
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>📱 Gửi Voice / Ảnh vở sang Máy tính</h2>
+  <p>Bài: <strong>${label}</strong><br/>Chọn chụp ảnh vở viết tay hoặc tải file ghi âm từ điện thoại — máy tính sẽ nhận ngay sau 1 giây.</p>
+  <label class="btn btn-w">📷 Chụp / Chọn ảnh vở viết tay<input id="cam" type="file" accept="image/*" capture="environment" multiple style="display:none"/></label>
+  <label class="btn btn-s">🎙️ Chọn file ghi âm / PDF<input id="aud" type="file" accept="audio/*,.pdf,.m4a,.mp3,.wav" multiple style="display:none"/></label>
+  <div id="log">${sess ? "Sẵn sàng gửi file..." : "⚠️ Phiên QR đã hết hạn — hãy tạo mã mới trên máy tính."}</div>
+</div>
+<script>
+const token = ${JSON.stringify(token)};
+const logEl = document.getElementById("log");
+async function sendFiles(list){
+  for(const f of list){
+    logEl.style.color="#a5b4fc";
+    logEl.textContent="Đang gửi " + f.name + "...";
+    const buf = await f.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for(let i=0;i<bytes.length;i++) bin += String.fromCharCode(bytes[i]);
+    const dataBase64 = btoa(bin);
+    const r = await fetch("/api/lang/mobile-session/" + token + "/upload", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({name:f.name,mimeType:f.type||"application/octet-stream",dataBase64})
+    });
+    const j = await r.json();
+    if(!j.ok){ logEl.style.color="#f87171"; logEl.textContent="Lỗi: " + (j.error||"Thất bại"); return; }
+    logEl.style.color="#6ee7b7";
+    logEl.textContent="✓ Đã gửi " + f.name + " sang máy tính thành công!";
+  }
+}
+document.getElementById("cam").addEventListener("change", e => sendFiles(e.target.files));
+document.getElementById("aud").addEventListener("change", e => sendFiles(e.target.files));
+</script>
+</body>
+</html>`);
 });
 
 // Register PTTC1 Moodle LMS routes (pointing directly to ../../lms-api/lms-api/)

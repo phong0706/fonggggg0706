@@ -17,7 +17,8 @@ const CF_DEFAULT_MODEL = (
   process.env.CF_AI_MODEL || "@cf/qwen/qwen3-30b-a3b-fp8"
 ).trim();
 const CF_DEFAULT_TIMEOUT_MS = 30_000;
-const CF_FIRST_TOKEN_TIMEOUT_MS = 10_000;
+const CF_CODEGEN_TIMEOUT_MS = 48_000;
+const CF_FIRST_TOKEN_TIMEOUT_MS = 14_000;
 
 export const DEFAULT_AI_LIMIT_MSG =
   "Hệ thống AI mặc định đang quá tải hoặc đã hết lượt miễn phí trong ngày. Vui lòng vào mục Cài đặt AI để tự nhập API Key khác (Gemini, Groq, Cerebras...) và tiếp tục sử dụng.";
@@ -70,9 +71,16 @@ async function callCloudflareDefaultAi(
   }
   const startedAt = Date.now();
   const controller = new AbortController();
-  const totalTimer = setTimeout(() => controller.abort(new Error("timeout_30s")), CF_DEFAULT_TIMEOUT_MS);
+  const effectiveTotalTimeoutMs =
+    (options?.maxOutputTokens ?? 0) >= 4096 || options?.plainTextMode
+      ? CF_CODEGEN_TIMEOUT_MS
+      : CF_DEFAULT_TIMEOUT_MS;
+  const totalTimer = setTimeout(
+    () => controller.abort(new Error(`timeout_${Math.round(effectiveTotalTimeoutMs / 1000)}s`)),
+    effectiveTotalTimeoutMs
+  );
   const firstTokenTimer = setTimeout(
-    () => controller.abort(new Error("first_token_timeout_10s")),
+    () => controller.abort(new Error(`first_token_timeout_${Math.round(CF_FIRST_TOKEN_TIMEOUT_MS / 1000)}s`)),
     CF_FIRST_TOKEN_TIMEOUT_MS
   );
   const onParentAbort = () => controller.abort();
@@ -874,10 +882,14 @@ export async function callProviderJson(
     (config.preferDefaultAi === true ||
       (config.preferDefaultAi !== false && !hasPrimaryKey && fallbacks.length === 0));
 
+  let cfAlreadyTried = false;
+  let cfFirstError = "";
   if (tryCfFirst) {
+    cfAlreadyTried = true;
     try {
       return await callCloudflareDefaultAi(systemPrompt, userPrompt, options);
     } catch (cfErr) {
+      cfFirstError = cfErr instanceof Error ? cfErr.message : String(cfErr);
       if (!hasPrimaryKey && fallbacks.length === 0) {
         throw cfErr;
       }
@@ -889,7 +901,26 @@ export async function callProviderJson(
     if (!hasPrimaryKey) {
       return callCloudflareDefaultAi(systemPrompt, userPrompt, options);
     }
-    return callSingleProviderJson(config, systemPrompt, userPrompt, timeoutMs, options);
+    try {
+      return await callSingleProviderJson(config, systemPrompt, userPrompt, timeoutMs, options);
+    } catch (primaryErr) {
+      if (options?.signal?.aborted) {
+        throw primaryErr;
+      }
+      // Automatic safety net: if user's primary AI times out or fails, seamlessly failover to Cloudflare Default AI
+      if (autoFallback && !cfAlreadyTried && hasServerDefaultAi()) {
+        try {
+          const cfRes = await callCloudflareDefaultAi(systemPrompt, userPrompt, options);
+          return {
+            ...cfRes,
+            usedModel: `${cfRes.usedModel} (auto-failover)`,
+          };
+        } catch {
+          // If Cloudflare also fails, throw the original primary error
+        }
+      }
+      throw primaryErr;
+    }
   }
 
   // Build ordered queue: primary + fallbacks, prioritizing non-cooling providers first!
@@ -977,6 +1008,23 @@ export async function callProviderJson(
         Date.now() + (isHardBillingOrAuth ? 5 * 60_000 : 60_000)
       );
     }
+  }
+
+  // Final safety net: if all user providers in the pool failed/timed out, auto-failover to Cloudflare Default AI
+  if (autoFallback && !cfAlreadyTried && hasServerDefaultAi() && !options?.signal?.aborted) {
+    try {
+      const cfRes = await callCloudflareDefaultAi(systemPrompt, userPrompt, options);
+      return {
+        text: cfRes.text,
+        usedModel: `${cfRes.usedModel} (auto-failover)`,
+        attemptedModels: [...allAttempts, ...cfRes.attemptedModels],
+      };
+    } catch (cfErr) {
+      errors.push(`[Cloudflare] ${cfErr instanceof Error ? cfErr.message : String(cfErr)}`);
+    }
+  }
+  if (cfFirstError) {
+    errors.unshift(`[Cloudflare] ${cfFirstError}`);
   }
 
   throw new Error(
@@ -3003,6 +3051,7 @@ export async function solveHomeworkWithAi(
     params.customStripLines ?? []
   );
   const isReviewFixMode = params.mode === "review-fix";
+  const isTestFixMode = params.mode === "test-fix";
 
   // Also strip AI-0 / policy lines from any starter Markdown/README files before sending to AI!
   // If a file ALREADY exists in `existingRepoFiles`, DO NOT pass the empty starter copy (prevents AI overwriting user's code with starter template!)
@@ -3034,36 +3083,45 @@ export async function solveHomeworkWithAi(
   // Use bulletproof plain-text delimiter format (ZERO JSON escaping errors on raw Python/regex/Markdown!)
   const systemPrompt = [
     "You are an expert Vietnamese university computer science student & software engineer.",
-    hasExistingRepoFiles
-      ? "INCREMENTAL CONTINUATION MODE: The user ALREADY has existing files in their GitHub repo/folder below. Your job is to READ those existing files carefully and CONTINUE/COMPLETE only the missing parts — NEVER wipe out or rewrite working existing code from scratch!"
-      : "Write a complete, clean, idiomatic, well-tested multi-file solution for the programming assignment below.",
+    isTestFixMode
+      ? "SURGICAL TEST-FIX MODE: The existing student code FAILED automated tests in the read-only test file (e.g. kiem_tra.py). Your #1 job is to diagnose the EXACT root cause of EVERY failing test assertion and REWRITE the buggy code in the student files so 100% of tests PASS!"
+      : hasExistingRepoFiles
+        ? "INCREMENTAL CONTINUATION MODE: The user ALREADY has existing files in their GitHub repo/folder below. Your job is to READ those existing files AND the read-only test specification carefully and COMPLETE/FIX all required parts so 100% of tests PASS."
+        : "Write a complete, clean, idiomatic, well-tested multi-file solution for the programming assignment below.",
     "Output MUST use this EXACT plain-text block format (NO JSON, NO outer markdown code fence around the whole response):",
     "REPO_NAME: <suggested GitHub repo name like KS25_IT301_Session22_TH01>",
     "COMMIT_MESSAGE: <short commit message>",
-    "SUMMARY: <1-2 sentence Vietnamese summary of what was continued/completed>",
+    "SUMMARY: <1-2 sentence Vietnamese summary of the exact bug fixes / changes made>",
     "===FILE: <relative/path.py>===",
-    "<full file content with ALL existing code preserved + missing parts filled in>",
+    "<full updated file content>",
     "===END_FILE===",
     "",
     "CRITICAL RULES (STRICT ENFORCEMENT — 99.9% ACCURACY):",
-    isReviewFixMode
-      ? "1. REVIEW-FIX GROUND TRUTH: Fix EVERY SINGLE issue pointed out in the Teacher Review / AI Error Analysis below while staying 100% faithful to ASSIGNMENT REQUIREMENTS (ĐỀ BÀI GỐC)."
-      : "1. ASSIGNMENT-FIRST GROUND TRUTH (MANDATORY): Base 100% of your solution and fixes STRICTLY on ASSIGNMENT REQUIREMENTS (ĐỀ BÀI GỐC) and the read-only test file (if present). Fulfill EVERY single requirement, function, CLI menu option, edge case, output format, Vietnamese wording, performance constraint, and test case in ĐỀ BÀI. NEVER guess or invent anything outside ĐỀ BÀI!",
-    "2. STRICT SYLLABUS & KNOWLEDGE SCOPE: Stay 100% within the knowledge scope of the Course & Session topic (e.g. if the lesson is Binary Search, Two Pointers, Recursion, Linked List, Basic Python/C, etc., implement the exact algorithm taught in that lesson explicitly). Do NOT use out-of-scope external libraries (no pandas/numpy/etc.) or forbidden shortcuts when the prompt requires implementing the algorithm yourself.",
+    isTestFixMode
+      ? "1. TEST-SPEC GROUND TRUTH (MANDATORY): Read EVERY failing test case and EVERY assertion/expected output string in READ-ONLY TEST SPECIFICATION (kiem_tra.py) below. Match EVERY exact Vietnamese string, separator (`|`), spacing, number format (e.g. `120.000đ` vs `120,000đ`), validation rule, ValueError condition, return type, and CLI input order CHARACTER-FOR-CHARACTER!"
+      : isReviewFixMode
+        ? "1. REVIEW-FIX GROUND TRUTH: Fix EVERY SINGLE issue pointed out in the Teacher Review / AI Error Analysis below while staying 100% faithful to ASSIGNMENT REQUIREMENTS (ĐỀ BÀI GỐC)."
+        : "1. ASSIGNMENT-FIRST & TEST-SPEC GROUND TRUTH (MANDATORY): Base 100% of your solution STRICTLY on ASSIGNMENT REQUIREMENTS (ĐỀ BÀI GỐC) AND READ-ONLY TEST SPECIFICATION (kiem_tra.py if present). Match EVERY exact function signature, CLI menu option, Vietnamese output string, number format, exception rule, edge case, and performance constraint in kiem_tra.py CHARACTER-FOR-CHARACTER!",
+    "2. STRICT SYLLABUS & KNOWLEDGE SCOPE: Stay 100% within the knowledge scope of the Course & Session topic (e.g. if the lesson is Binary Search, Two Pointers, Recursion, Linked List, Hash Table, Basic Python/C, etc., implement the exact algorithm taught in that lesson explicitly). Do NOT use out-of-scope external libraries (no pandas/numpy/etc.).",
     "3. ZERO-OMISSION COMPLETENESS: NEVER leave `# TODO`, `// TODO`, `pass` stubs, `raise NotImplementedError`, `...`, empty functions, or placeholder text (`[điền vào đây]`, `...`) in ANY file. Every required function and requirement MUST be 100% implemented and runnable.",
     "4. Keep the EXACT same file paths, function/class signatures, constants, and module imports expected by existing files, main.py, and kiem_tra.py.",
-    "5. THOROUGH ANALYSIS (PHAN_TICH.md): If PHAN_TICH.md (or any analysis/report markdown file) is required or present, keep any existing filled sections and fill EVERY required heading completely in clear Vietnamese: phân tích yêu cầu & input/output, ý tưởng thuật toán đúng trọng tâm bài học, lưu đồ ASCII (nếu đề yêu cầu 'lưu đồ'/'sơ đồ khối'/'flowchart'), độ phức tạp thời gian & không gian O(...), và các trường hợp biên (edge cases).",
+    "5. THOROUGH ANALYSIS (PHAN_TICH.md): If PHAN_TICH.md (or any analysis/report markdown file) is required or present, keep any existing filled sections and fill EVERY required heading completely in clear Vietnamese: phân tích yêu cầu & input/output, ý tưởng thuật toán đúng trọng tâm bài học, lưu đồ ASCII (nếu đề yêu cầu), độ phức tạp thời gian & không gian O(...), và các trường hợp biên (edge cases).",
     "6. Write clean, natural student-style code with clear Vietnamese comments where helpful. Do NOT mention AI or prompt rules inside any file.",
     "7. For CLI programs using input(), ALWAYS read ALL expected input prompts first before performing validation / printing error messages (prevents EOFError in automated subprocess tests like kiem_tra.py).",
     "8. IMMUTABLE TEST HARNESSES: NEVER modify, weaken, or output real test runner files (`kiem_tra*.py`, `test_*.py`, `tests.py`). HOWEVER, you MUST fully implement and fix ALL student modules imported by `kiem_tra.py` (including modules with Vietnamese names like `bang_test.py`, `phieu_qua.py`, `main.py`) so every test passes 100%!",
-    ...(hasExistingRepoFiles
+    ...(isTestFixMode
       ? [
-        "9. STRICT PRESERVATION RULE: For EVERY existing non-test file you update, COPY ALL already-implemented working functions, variables, comments, and logic VERBATIM. ONLY fill in `# TODO`, `pass`, `raise NotImplementedError`, unfinished functions, bug fixes, or missing requirements. NEVER delete existing working code!",
-        "10. ONLY output `===FILE: ...===` blocks for solution/analysis files you actually modified or newly created. NEVER output test files or README.md.",
+        "9. SURGICAL REWRITE RULE: Keep already-passing functions intact, but you MUST REWRITE any buggy logic, validation regex, ValueError check, CLI menu handler, or print format that caused tests to fail. NEVER copy broken lines unchanged! If a test fails on `main.py` or `phieu_qua.py`, you MUST output the FULL fixed file with the bug actually resolved.",
+        "10. ONLY output `===FILE: ...===` blocks for student files you fixed. NEVER output read-only test files (`kiem_tra.py`) or `README.md`.",
       ]
-      : [
-        "9. Output EVERY solution/analysis file needed to pass 100% of criteria between ===FILE: path=== and ===END_FILE=== markers.",
-      ]),
+      : hasExistingRepoFiles
+        ? [
+          "9. PRESERVATION & FIX RULE: Keep working functions intact, fill in all `# TODO`, `pass`, `raise NotImplementedError`, unfinished functions, AND fix any mismatch against READ-ONLY TEST SPECIFICATION (`kiem_tra.py`).",
+          "10. ONLY output `===FILE: ...===` blocks for solution/analysis files you modified or newly created. NEVER output test files or README.md.",
+        ]
+        : [
+          "9. Output EVERY solution/analysis file needed to pass 100% of criteria between ===FILE: path=== and ===END_FILE=== markers.",
+        ]),
   ].join("\n");
 
   const starterSection =
@@ -3074,11 +3132,43 @@ export async function solveHomeworkWithAi(
         .join("\n\n")
       : "";
 
-  // Generous 48KB code-first budget: prioritize all source/test code files BEFORE markdown docs
-  // so multi-file repos NEVER drop main.py / student modules from the AI prompt!
-  let existingBudget = 48_000;
+  const allRepoInputForChecklist = [
+    ...(params.existingRepoFiles ?? []),
+    ...(params.starterFiles ?? []),
+  ];
+
+  // Put ALL read-only test harness files (e.g. kiem_tra.py) in their OWN top-priority untruncated section (up to 24KB)
+  // so AI ALWAYS sees every single exact assertion, ValueError condition, and Vietnamese stdout string!
+  let testSpecBudget = 24_000;
+  const readOnlyTestFiles = allRepoInputForChecklist
+    .filter((f) => f.path && isActualTestHarnessFile(f.path, allRepoInputForChecklist))
+    .reduce<Array<{ path: string; content: string }>>((acc, f) => {
+      const key = f.path.trim().toLowerCase();
+      if (acc.some((x) => x.path.trim().toLowerCase() === key)) return acc;
+      if (testSpecBudget <= 0) return acc;
+      const slice = (f.content ?? "").slice(0, Math.min(20_000, testSpecBudget));
+      testSpecBudget -= slice.length;
+      acc.push({ path: f.path, content: slice });
+      return acc;
+    }, []);
+
+  const testSpecSection =
+    readOnlyTestFiles.length > 0
+      ? "\n\n## READ-ONLY TEST SPECIFICATION (GROUND TRUTH — YOUR CODE MUST PASS 100% OF THESE EXACT ASSERTIONS & STDOUT STRINGS; DO NOT MODIFY THESE FILES)\n" +
+      readOnlyTestFiles
+        .map((f) => `--- READ-ONLY TEST ${f.path} ---\n${f.content}\n--- END ${f.path} ---`)
+        .join("\n\n")
+      : "";
+
+  // Generous 36KB code-first budget for student editable files (excluding already-included read-only test harnesses & README.md)
+  const testPathSetLower = new Set(readOnlyTestFiles.map((f) => f.path.trim().toLowerCase()));
+  let existingBudget = 36_000;
   const sortedExisting = [...(params.existingRepoFiles ?? [])]
-    .filter((f) => !/^readme\.md$/i.test(f.path.trim()))
+    .filter(
+      (f) =>
+        !/^readme\.md$/i.test(f.path.trim()) &&
+        !testPathSetLower.has(f.path.trim().toLowerCase())
+    )
     .sort((a, b) => {
       const aMd = /\.md$/i.test(a.path) ? 1 : 0;
       const bMd = /\.md$/i.test(b.path) ? 1 : 0;
@@ -3094,17 +3184,14 @@ export async function solveHomeworkWithAi(
     .filter((f): f is { path: string; content: string } => Boolean(f));
 
   const existingRepoSection =
-    compactExistingFiles.length > 0
-      ? "\n\n## EXISTING REPO/FOLDER FILES (CONTEXT — PRESERVE WORKING CODE & FILL MISSING PARTS)\n" +
+    testSpecSection +
+    (compactExistingFiles.length > 0
+      ? `\n\n## EXISTING STUDENT FILES (${isTestFixMode ? "FIX THE BUGS IN THESE FILES TO PASS 100% OF TESTS ABOVE" : "CONTEXT — COMPLETE & ALIGN WITH TEST SPECIFICATION ABOVE"})\n` +
       compactExistingFiles
         .map((f) => `--- EXISTING ${f.path} ---\n${f.content}\n--- END ${f.path} ---`)
         .join("\n\n")
-      : "";
+      : "");
 
-  const allRepoInputForChecklist = [
-    ...(params.existingRepoFiles ?? []),
-    ...(params.starterFiles ?? []),
-  ];
   const mandatoryEditableFiles = allRepoInputForChecklist
     .filter(
       (f) =>
@@ -3166,10 +3253,10 @@ export async function solveHomeworkWithAi(
   const useFastHw = !isHardOrDeepProblem && config.fastMode !== false;
 
   const callRes = await callProviderJson(
-    { ...config, fastMode: useFastHw },
+    { ...config, fastMode: useFastHw, autoFallback: true },
     systemPrompt,
     userPrompt,
-    isHardOrDeepProblem ? 42_000 : 28_000,
+    isHardOrDeepProblem ? 30_000 : 24_000,
     { preferStrongerModel: isHardOrDeepProblem, plainTextMode: true, maxOutputTokens: 8192 }
   );
 
@@ -3290,8 +3377,35 @@ export async function solveHomeworkWithAi(
     return reasons;
   };
 
+  // Zero-Diff No-Op Guard: in test-fix / review-fix mode, detect if AI lazily returned IDENTICAL code (0 lines changed)!
+  const existingByLowerPath = new Map(
+    (params.existingRepoFiles ?? []).map((f) => [
+      f.path.replace(/\\/g, "/").trim().toLowerCase(),
+      (f.content ?? "").replace(/\r\n/g, "\n").trim(),
+    ])
+  );
+  const countActuallyChangedCodeFiles = (currentFiles: Array<{ path: string; content: string }>) => {
+    let changed = 0;
+    for (const f of currentFiles) {
+      if (isActualTestHarnessFile(f.path, allRepoInputForChecklist)) continue;
+      if (/^readme\.md$/i.test(f.path.trim())) continue;
+      const key = f.path.replace(/\\/g, "/").trim().toLowerCase();
+      const prev = existingByLowerPath.get(key);
+      const next = (f.content ?? "").replace(/\r\n/g, "\n").trim();
+      if (prev === undefined || prev !== next) {
+        changed += 1;
+      }
+    }
+    return changed;
+  };
+
   for (let pass = 1; pass <= 2; pass += 1) {
     const incompleteReasons = collectIncompleteReasons(files);
+    if ((isTestFixMode || isReviewFixMode) && existingByLowerPath.size > 0 && countActuallyChangedCodeFiles(files) === 0) {
+      incompleteReasons.unshift(
+        "LẦN TRƯỚC AI TRẢ VỀ CODE Y HỆT BẢN LỖI (0 DÒNG THAY ĐỔI)! BẮT BUỘC phải sửa trực tiếp các dòng code/chuỗi output/điều kiện kiểm tra gây lỗi test trong READ-ONLY TEST SPECIFICATION!"
+      );
+    }
     if (incompleteReasons.length === 0) break;
     try {
       const fixPrompt = [
@@ -3308,10 +3422,10 @@ export async function solveHomeworkWithAi(
       ].join("\n");
 
       const fixRes = await callProviderJson(
-        { ...config, fastMode: false },
+        { ...config, fastMode: false, autoFallback: true },
         systemPrompt,
         fixPrompt,
-        42_000,
+        28_000,
         { preferStrongerModel: true, plainTextMode: true, maxOutputTokens: 8192 }
       );
       allAttempts.push(...fixRes.attemptedModels);

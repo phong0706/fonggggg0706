@@ -30,7 +30,9 @@ import {
   X,
 } from "lucide-react";
 import { HomeworkDescriptionView } from "./HomeworkDescriptionView";
+import { LanguageDriveStudio } from "./LanguageDriveStudio";
 import { VsCodeEditorPane, type PyTestResultState } from "./VsCodeEditorPane";
+import { isForeignLanguageHomework } from "../lib/googleDriveRepo";
 import {
   analyzeTeacherReviewWithAiApi,
   fetchGithubFolderFilesApi,
@@ -256,6 +258,12 @@ export function HomeworkWorkspace({
 }: HomeworkWorkspaceProps) {
   const [scanning, setScanning] = useState(false);
   const [hwSessions, setHwSessions] = useState<CourseHomeworkSessionSummary[]>([]);
+  const [hwStatusFilter, setHwStatusFilter] = useState<
+    "all" | "unsubmitted" | "submitted" | "passed" | "failed"
+  >("all");
+  const [workspaceModeOverride, setWorkspaceModeOverride] = useState<
+    "auto" | "language" | "code"
+  >("auto");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId);
 
   const [loadingSessionHw, setLoadingSessionHw] = useState(false);
@@ -299,6 +307,13 @@ export function HomeworkWorkspace({
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [testingPy, setTestingPy] = useState(false);
   const [pyTestResult, setPyTestResult] = useState<PyTestResultState | null>(null);
+  const [dismissedGeminiNotice, setDismissedGeminiNotice] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem("dismiss_hw_gemini_notice_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   // GitHub Push & LMS Submit controls
   const [repoName, setRepoName] = useState(githubConfig.defaultRepo || "");
@@ -546,26 +561,85 @@ export function HomeworkWorkspace({
           setSelectedHwId((prev) =>
             prev && list.some((i) => i.id === prev) ? prev : list[0]?.id ?? null
           );
-          const freshSubmitted = list.filter(
-            (i) =>
-              (i.submissionCount ?? 0) > 0 ||
-              Boolean(i.completion?.githubUrl) ||
-              subs.some((s) => s.homeworkId === i.id)
-          ).length;
-          setHwSessions((prev) =>
-            prev.map((hs) =>
-              hs.sessionId === sid
-                ? {
-                  ...hs,
-                  totalCount: list.length,
-                  submittedCount: freshSubmitted,
-                  progressPct:
-                    list.length > 0 ? Math.round((freshSubmitted / list.length) * 100) : hs.progressPct,
-                  closed: Boolean(res.sessionResult?.closedAt),
-                }
-                : hs
+          let freshPassed = 0;
+          let freshFailed = 0;
+          let freshPending = 0;
+          let freshUnsubmitted = 0;
+          const reviewsList = res.teacherReviews ?? [];
+          for (const it of list) {
+            const itSubs = subs.filter((s) => s.homeworkId === it.id);
+            const itSubmitted =
+              (it.submissionCount ?? 0) > 0 ||
+              Boolean(it.completion?.githubUrl) ||
+              itSubs.length > 0;
+            const dec = String(
+              it.completion?.aiDecision ?? itSubs[0]?.aiDecision ?? ""
             )
-          );
+              .trim()
+              .toUpperCase();
+            const hasFailReview = reviewsList.some(
+              (r) =>
+                (!r.homeworkId || r.homeworkId === it.id) &&
+                /fail|incomplete|not.?pass|reject|không đạt|chưa đạt/i.test(
+                  `${r.status ?? ""} ${r.comment ?? ""}`
+                )
+            );
+            if (dec === "PASS" || dec === "PASSED") {
+              freshPassed += 1;
+            } else if (
+              (dec && /(?:FAIL|REJECT|INCOMPLETE|REVISION|NOT_PASS|ERROR)/.test(dec)) ||
+              (itSubmitted && hasFailReview)
+            ) {
+              freshFailed += 1;
+            } else if (itSubmitted) {
+              freshPending += 1;
+            } else {
+              freshUnsubmitted += 1;
+            }
+          }
+          const freshSubmitted = freshPassed + freshFailed + freshPending;
+          setHwSessions((prev) => {
+            const exists = prev.some((hs) => hs.sessionId === sid);
+            if (exists) {
+              return prev.map((hs) =>
+                hs.sessionId === sid
+                  ? {
+                    ...hs,
+                    totalCount: list.length,
+                    submittedCount: freshSubmitted,
+                    passedCount: freshPassed,
+                    failedCount: freshFailed,
+                    pendingCount: freshPending,
+                    unsubmittedCount: freshUnsubmitted,
+                    progressPct:
+                      list.length > 0
+                        ? Math.round((freshSubmitted / list.length) * 100)
+                        : hs.progressPct,
+                    closed: Boolean(res.sessionResult?.closedAt),
+                  }
+                  : hs
+              );
+            }
+            if (list.length === 0) return prev;
+            const matchS = sessionsRef.current.find((s) => s.id === sid);
+            const inserted: CourseHomeworkSessionSummary = {
+              sessionId: sid,
+              sessionName: matchS?.name ?? "Buổi học",
+              position: matchS?.position ?? 0,
+              totalCount: list.length,
+              submittedCount: freshSubmitted,
+              passedCount: freshPassed,
+              failedCount: freshFailed,
+              pendingCount: freshPending,
+              unsubmittedCount: freshUnsubmitted,
+              progressPct: Math.round((freshSubmitted / list.length) * 100),
+              canOrder: Boolean(res.canOrder),
+              defaultDueAt: res.defaultDueAt ?? null,
+              closed: Boolean(res.sessionResult?.closedAt),
+              sessionResultStatus: res.sessionResult?.status ?? null,
+            };
+            return [...prev, inserted].sort((a, b) => b.position - a.position);
+          });
         } else {
           onToast("error", res.error || "Không tải được bài tập của buổi này.");
         }
@@ -640,8 +714,8 @@ export function HomeworkWorkspace({
         sessionsRef.current.every((s) => !s.courseId || s.courseId === courseId);
       const unlockedKnown = courseMatchesSessions
         ? [...sessionsRef.current]
-            .filter((s) => !s.locked)
-            .map((s) => ({ id: s.id, name: s.name, position: s.position }))
+          .filter((s) => !s.locked)
+          .map((s) => ({ id: s.id, name: s.name, position: s.position }))
         : [];
 
       const fallbackUnlocked = !initialSessionId && !hitSessions && unlockedKnown.length > 0
@@ -708,6 +782,7 @@ export function HomeworkWorkspace({
       setTeacherReviews([]);
       setSessionTeacherNote(null);
       setSelectedHwId(null);
+      setWorkspaceModeOverride("auto");
       setExtraAiNote("");
       commitEditedRef.current = false;
       setCommitMessage("Complete homework solution");
@@ -1366,6 +1441,13 @@ export function HomeworkWorkspace({
           }
         }
         const updatedPaths: string[] = [];
+        const actuallyChangedPaths: string[] = [];
+        const beforeByPath = new Map(
+          beforeSnapshot.map((bf) => [
+            bf.path.replace(/\\/g, "/").trim().toLowerCase(),
+            (bf.content ?? "").replace(/\r\n/g, "\n").trim(),
+          ])
+        );
         for (const af of res.files) {
           if (!af.path) continue;
           const cleanAfPath = af.path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
@@ -1378,8 +1460,13 @@ export function HomeworkWorkspace({
             !protectedTestPaths.has(base) &&
             !isPythonTestPath(targetPath, allKnownContext)
           ) {
+            const prevNorm = beforeByPath.get(targetPath.replace(/\\/g, "/").trim().toLowerCase());
+            const nextNorm = (af.content ?? "").replace(/\r\n/g, "\n").trim();
             mergedMap.set(targetPath, { path: targetPath, content: af.content });
             updatedPaths.push(targetPath);
+            if (prevNorm === undefined || prevNorm !== nextNorm) {
+              actuallyChangedPaths.push(targetPath);
+            }
           }
         }
         const mergedList = enforceImmutableTestFiles(targetHwId, Array.from(mergedMap.values()));
@@ -1397,9 +1484,10 @@ export function HomeworkWorkspace({
             setDiffRequestKey((k) => k + 1);
             setLeftTab("review");
           } else {
+            const focusList = actuallyChangedPaths.length > 0 ? actuallyChangedPaths : updatedPaths;
             const firstUpdatedIdx =
-              updatedPaths.length > 0
-                ? mergedList.findIndex((f) => f.path === updatedPaths[0])
+              focusList.length > 0
+                ? mergedList.findIndex((f) => f.path === focusList[0])
                 : -1;
             setActiveFileIdx(firstUpdatedIdx >= 0 ? firstUpdatedIdx : 0);
           }
@@ -1416,12 +1504,17 @@ export function HomeworkWorkspace({
           setRepoName(res.suggestedRepoName);
         }
         if (res.commitMessage && !commitEditedRef.current) setCommitMessage(res.commitMessage);
+        const zeroDiffWarning =
+          hasBeforeCode && actuallyChangedPaths.length === 0
+            ? "⚠ AI trả về code giống bản cũ (0 dòng thay đổi). "
+            : "";
         setAiSummary(
-          `AI (${res.usedModel}, ${((res.durationMs ?? 0) / 1000).toFixed(1)}s) đã cập nhật ${updatedPaths.length} tệp${updatedPaths.length > 0 ? ` (${updatedPaths.join(", ")})` : ""} · tổng ${mergedList.length} tệp. ${res.summary ?? ""}`
+          `${zeroDiffWarning}AI (${res.usedModel}, ${((res.durationMs ?? 0) / 1000).toFixed(1)}s) đã sửa ${actuallyChangedPaths.length} tệp${actuallyChangedPaths.length > 0 ? ` (${actuallyChangedPaths.join(", ")})` : ""} · tổng ${mergedList.length} tệp. ${res.summary ?? ""}`
         );
         if (hasPythonTestFile(mergedList)) {
           const currentRound = options?.retryRound ?? 0;
-          const willAutoRetry = currentRound < 2;
+          const MAX_AUTO_FIX_ROUNDS = 3;
+          const willAutoRetry = currentRound < MAX_AUTO_FIX_ROUNDS;
           // Suppress noisy intermediate red/green toast spam while auto-fix rounds are running!
           const testOut = await handleRunPythonTest(mergedList, { silentOnFail: willAutoRetry });
           if (
@@ -1436,21 +1529,24 @@ export function HomeworkWorkspace({
             );
             const failedItems = failedListArr.map((it) => `- ${it}`).join("\n");
             const failingSnippets = extractFailingTestSnippets(mergedList, failedListArr);
-            const freshLog = `${testOut.stdout || ""}\n${testOut.stderr || ""}`.trim().slice(-3200);
+            const freshLog = `${testOut.stdout || ""}\n${testOut.stderr || ""}`.trim().slice(-4000);
             const retryPrompt = [
-              `VÒNG TỰ KIỂM CHỨNG & SỬA LỖI #${nextRound}/2 (BẮT BUỘC bám sát ĐỀ BÀI GỐC + FILE TEST KHÓA để đạt 100% PASS):`,
+              `VÒNG TỰ KIỂM CHỨNG & SỬA LỖI #${nextRound}/${MAX_AUTO_FIX_ROUNDS} (BẮT BUỘC sửa dứt điểm lỗi để đạt 100% PASS):`,
+              hasBeforeCode && actuallyChangedPaths.length === 0
+                ? "CẢNH BÁO NGHIÊM TRỌNG: Vòng trước bạn KHÔNG SỬA DÒNG CODE NÀO (trả về y hệt file lỗi). Lần này BẮT BUỘC phải viết lại các hàm/điều kiện kiểm tra/chuỗi print đang bị FAIL!"
+                : "",
               failedItems ? `CÁC MỤC CHƯA ĐẠT / FAIL TRONG FILE TEST:\n${failedItems}` : "",
               failingSnippets
-                ? `ĐOẠN CODE THỰC TẾ TRONG FILE TEST ĐANG BỊ FAIL (HÃY ĐỌC TỪNG DÒNG ASSERT / INPUT / OUTPUT DƯỚI ĐÂY VÀ SỬA ĐÚNG CHÍNH XÁC):\n${failingSnippets}`
+                ? `ĐOẠN CODE THỰC TẾ TRONG FILE TEST ĐANG BỊ FAIL (ĐỌC KỸ TỪNG ASSERT, VALUEERROR VÀ CHUỖI IN RA CHÍNH XÁC TỪNG KÝ TỰ):\n${failingSnippets}`
                 : "",
               `LOG CHẠY TEST MỚI NHẤT:\n${freshLog}`,
-              "YÊU CẦU: Đối chiếu TỪNG dòng assert/kịch bản phím ở trên với ĐỀ BÀI GỐC và xuất ĐẦY ĐỦ toàn bộ các tệp bài làm cần sửa (kể cả bang_test.py, main.py, v.v.). TUYỆT ĐỐI KHÔNG sửa file test kiem_tra.py!",
+              "YÊU CẦU BẮT BUỘC: Sửa TRỰC TIẾP các tệp bài làm bị lỗi (ví dụ phieu_qua.py, main.py, bang_test.py...) khớp 100% từng ký tự output và điều kiện ngoại lệ trong kiem_tra.py. TUYỆT ĐỐI KHÔNG sửa file test kiem_tra.py!",
             ]
               .filter(Boolean)
               .join("\n\n");
             onToast(
               "info",
-              `Vòng tự sửa ${nextRound}/2: còn ${failedListArr.length || testOut.totalFailedItems || 1} lỗi — AI đang sửa lại...`
+              `Vòng tự sửa ${nextRound}/${MAX_AUTO_FIX_ROUNDS}: còn ${failedListArr.length || testOut.totalFailedItems || 1} lỗi — AI đang sửa lại...`
             );
             setSolvingAi(false);
             void handleAiSolveHomework(retryPrompt, true, {
@@ -1460,8 +1556,10 @@ export function HomeworkWorkspace({
             });
             return;
           }
+        } else if (hasBeforeCode && actuallyChangedPaths.length === 0) {
+          onToast("error", "AI trả về code không thay đổi dòng nào — hãy thử bấm giải lại hoặc kiểm tra API Key.");
         } else {
-          onToast("success", `AI đã giải xong ${updatedPaths.length || res.files.length} tệp! Kiểm tra rồi bấm Push GitHub.`);
+          onToast("success", `AI đã cập nhật ${actuallyChangedPaths.length || updatedPaths.length} tệp! Kiểm tra rồi bấm Push GitHub.`);
         }
       } else {
         onToast("error", res.error || "AI không giải được bài tập này.");
@@ -1594,11 +1692,11 @@ export function HomeworkWorkspace({
     const failedList = failedArr.join("\n");
     const failingSnippets = extractFailingTestSnippets(files, failedArr);
     const testContents = files
-      .filter((f) => isPythonTestPath(f.path))
+      .filter((f) => isPythonTestPath(f.path, files))
       .map((f) => f.content)
       .join("\n");
     const editableCodeFiles = files
-      .filter((f) => !isPythonTestPath(f.path) && !/\.md$/i.test(f.path))
+      .filter((f) => !isPythonTestPath(f.path, files) && !/\.md$/i.test(f.path))
       .map((f) => f.path);
     const referencedFiles = testContents
       ? editableCodeFiles.filter((p) => {
@@ -1640,7 +1738,7 @@ export function HomeworkWorkspace({
     stderr: string;
   }) => {
     const editableCodeFiles = files
-      .filter((f) => !isPythonTestPath(f.path) && !/\.md$/i.test(f.path))
+      .filter((f) => !isPythonTestPath(f.path, files) && !/\.md$/i.test(f.path))
       .map((f) => f.path);
     const fullLog = `${info.stdout || ""}\n${info.stderr || ""}`.trim();
     const tailLog = fullLog.length > 3200 ? `...\n${fullLog.slice(-3200)}` : fullLog;
@@ -1883,79 +1981,201 @@ export function HomeworkWorkspace({
     );
   }
 
+  const hwOverview = useMemo(() => {
+    let total = 0;
+    let passed = 0;
+    let failed = 0;
+    let pending = 0;
+    let unsubmitted = 0;
+    for (const hs of hwSessions) {
+      const t = hs.totalCount || 0;
+      const p = hs.passedCount ?? 0;
+      const f = hs.failedCount ?? 0;
+      const sub = hs.submittedCount ?? 0;
+      const pend = hs.pendingCount ?? Math.max(0, sub - p - f);
+      const unsub = hs.unsubmittedCount ?? Math.max(0, t - sub);
+      total += t;
+      passed += p;
+      failed += f;
+      pending += pend;
+      unsubmitted += unsub;
+    }
+    return { total, passed, failed, pending, unsubmitted };
+  }, [hwSessions]);
+
+  const filteredHwSessions = useMemo(() => {
+    if (hwStatusFilter === "all") return hwSessions;
+    return hwSessions.filter((hs) => {
+      const p = hs.passedCount ?? 0;
+      const f = hs.failedCount ?? 0;
+      const sub = hs.submittedCount ?? 0;
+      const pend = hs.pendingCount ?? Math.max(0, sub - p - f);
+      const unsub = hs.unsubmittedCount ?? Math.max(0, (hs.totalCount || 0) - sub);
+      if (hwStatusFilter === "unsubmitted") return unsub > 0;
+      if (hwStatusFilter === "submitted") return pend > 0 || (sub > 0 && p === 0 && f === 0);
+      if (hwStatusFilter === "passed") return p > 0;
+      if (hwStatusFilter === "failed") return f > 0;
+      return true;
+    });
+  }, [hwSessions, hwStatusFilter]);
+
+  const autoLanguageMode = useMemo(
+    () =>
+      isForeignLanguageHomework({
+        courseName: course?.name,
+        sessionName: selectedSessionMeta?.sessionName,
+        homeworkTitle: selectedHw?.title,
+        homeworkDescription: selectedHw?.description,
+      }),
+    [course?.name, selectedHw?.description, selectedHw?.title, selectedSessionMeta?.sessionName]
+  );
+
+  const isLanguageMode =
+    workspaceModeOverride === "language"
+      ? true
+      : workspaceModeOverride === "code"
+        ? false
+        : autoLanguageMode;
+
   return (
     <div className="hw-layout">
-      {/* Top strip: sessions with homework in this course */}
-      <div className="hw-sessions-bar">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-          <span style={{ fontWeight: 700, fontSize: 13 }}>Buổi có bài tập:</span>
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={() => handleScanCourse(true)}
-            disabled={scanning}
-          >
-            {scanning ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
-            Quét lại
-          </button>
-        </div>
+      {/* Scientific Homework Tracker Header: Status Filters + Status-Coded Session Chips */}
+      <div className="hw-tracker-bar">
+        <div className="hw-tracker-top">
+          <div className="hw-filter-pills" role="tablist" aria-label="Lọc trạng thái bài tập">
+            <button
+              type="button"
+              className={`hw-filter-pill ${hwStatusFilter === "all" ? "active" : ""}`}
+              onClick={() => setHwStatusFilter("all")}
+            >
+              Tất cả <span className="hw-filter-cnt">{hwOverview.total}</span>
+            </button>
+            <button
+              type="button"
+              className={`hw-filter-pill is-unsub ${hwStatusFilter === "unsubmitted" ? "active" : ""}`}
+              onClick={() => setHwStatusFilter("unsubmitted")}
+            >
+              ○ Chưa nộp <span className="hw-filter-cnt">{hwOverview.unsubmitted}</span>
+            </button>
+            <button
+              type="button"
+              className={`hw-filter-pill is-sub ${hwStatusFilter === "submitted" ? "active" : ""}`}
+              onClick={() => setHwStatusFilter("submitted")}
+            >
+              ● Đã nộp <span className="hw-filter-cnt">{hwOverview.pending}</span>
+            </button>
+            <button
+              type="button"
+              className={`hw-filter-pill is-pass ${hwStatusFilter === "passed" ? "active" : ""}`}
+              onClick={() => setHwStatusFilter("passed")}
+            >
+              ✓ Đạt <span className="hw-filter-cnt">{hwOverview.passed}</span>
+            </button>
+            <button
+              type="button"
+              className={`hw-filter-pill is-fail ${hwStatusFilter === "failed" ? "active" : ""}`}
+              onClick={() => setHwStatusFilter("failed")}
+            >
+              ✕ Không đạt <span className="hw-filter-cnt">{hwOverview.failed}</span>
+            </button>
+          </div>
 
-        <div className="hw-session-chips">
-          {scanning && hwSessions.length === 0 ? (
-            <>
-              <span style={{ fontSize: 12, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <Loader2 size={12} className="spin" /> Đang quét nhanh BTVN...
-              </span>
-              {[...sessions]
-                .filter((s) => !s.locked)
-                .sort((a, b) => b.position - a.position)
-                .slice(0, 8)
-                .map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`hw-session-chip ${s.id === selectedSessionId ? "active" : ""}`}
-                    onMouseEnter={() => prefetchSessionHomework(s.id)}
-                    onClick={() => loadSessionHomework(s.id)}
-                  >
-                    <span style={{ fontWeight: 700 }}>S{s.position}</span>
-                    <span className="hw-chip-name">{s.name}</span>
-                  </button>
-                ))}
-            </>
-          ) : hwSessions.length === 0 ? (
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Chưa thấy buổi mở nào có BTVN. Chọn buổi thủ công ở menu:
+          <div className="hw-tracker-actions">
+            <button
+              type="button"
+              className={`btn btn-xs ${isLanguageMode ? "btn-primary" : ""}`}
+              onClick={() =>
+                setWorkspaceModeOverride(isLanguageMode ? "code" : "language")
+              }
+              title={
+                isLanguageMode
+                  ? "Đang ở chế độ Ngoại ngữ (Google Drive Repo) — bấm để chuyển sang Code (GitHub)"
+                  : "Đang ở chế độ Lập trình (GitHub) — bấm để chuyển sang Ngoại ngữ (Google Drive)"
+              }
+            >
+              {isLanguageMode ? "🌐 Ngoại ngữ · Drive" : "💻 Code · GitHub"}
+            </button>
+            {sessions.length > 0 && (
               <select
-                className="select"
-                style={{ width: 220, marginLeft: 8, display: "inline-block" }}
+                className="select hw-jump-select"
+                aria-label="Mở nhanh theo buổi học"
                 value={selectedSessionId ?? ""}
                 onChange={(e) => e.target.value && loadSessionHomework(e.target.value)}
               >
-                <option value="">-- Chọn buổi học --</option>
+                <option value="">Mở nhanh buổi...</option>
                 {sessions.map((s) => (
                   <option key={s.id} value={s.id}>
                     S{s.position} · {s.name}
                   </option>
                 ))}
               </select>
+            )}
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => handleScanCourse(true)}
+              disabled={scanning}
+            >
+              {scanning ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+              Quét lại
+            </button>
+          </div>
+        </div>
+
+        <div className="hw-session-chips">
+          {scanning && hwSessions.length === 0 ? (
+            <span style={{ fontSize: 12, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Loader2 size={12} className="spin" /> Đang quét toàn bộ buổi có bài tập &amp; trạng thái chấm...
+            </span>
+          ) : filteredHwSessions.length === 0 ? (
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              {hwSessions.length === 0
+                ? "Chưa quét thấy buổi mở nào có BTVN — bấm Quét lại hoặc chọn buổi ở góc phải."
+                : hwStatusFilter === "failed"
+                  ? "Tuyệt vời! Không có bài tập nào bị Không đạt trong môn này."
+                  : hwStatusFilter === "unsubmitted"
+                    ? "Bạn đã nộp hết bài tập ở các buổi đã quét!"
+                    : "Không có buổi nào khớp bộ lọc trạng thái này."}
             </span>
           ) : (
-            hwSessions.map((hs) => {
+            filteredHwSessions.map((hs) => {
               const active = hs.sessionId === selectedSessionId;
-              const done = hs.totalCount > 0 && hs.submittedCount >= hs.totalCount;
+              const p = hs.passedCount ?? 0;
+              const f = hs.failedCount ?? 0;
+              const unsub = hs.unsubmittedCount ?? Math.max(0, hs.totalCount - hs.submittedCount);
+              const allPassed = hs.totalCount > 0 && p >= hs.totalCount;
+              const allSubmitted = hs.totalCount > 0 && hs.submittedCount >= hs.totalCount;
+              const chipTone =
+                f > 0
+                  ? "is-fail"
+                  : allPassed
+                    ? "is-pass"
+                    : allSubmitted
+                      ? "is-sub"
+                      : "is-unsub";
+              const pillLabel =
+                hs.totalCount === 0
+                  ? "Chưa bốc bài"
+                  : f > 0
+                    ? `✕ ${f} lỗi`
+                    : allPassed
+                      ? `✓ ${p}/${hs.totalCount} Đạt`
+                      : allSubmitted
+                        ? `● ${hs.submittedCount}/${hs.totalCount} Đã nộp`
+                        : `${hs.submittedCount}/${hs.totalCount} · ${unsub} chưa nộp`;
               return (
                 <button
                   key={hs.sessionId}
                   type="button"
-                  className={`hw-session-chip ${active ? "active" : ""}`}
+                  className={`hw-session-chip ${chipTone} ${active ? "active" : ""}`}
                   onMouseEnter={() => prefetchSessionHomework(hs.sessionId)}
                   onClick={() => loadSessionHomework(hs.sessionId)}
+                  title={`S${hs.position} · ${hs.sessionName} — Đạt: ${p}, Lỗi: ${f}, Chưa nộp: ${unsub}`}
                 >
                   <span style={{ fontWeight: 700 }}>S{hs.position}</span>
                   <span className="hw-chip-name">{hs.sessionName}</span>
-                  <span className={`badge ${done ? "badge-success" : hs.closed ? "badge-danger" : "badge-accent"}`}>
-                    {hs.submittedCount}/{hs.totalCount}
+                  <span className={`hw-chip-status ${chipTone}`}>
+                    {pillLabel}
                     {hs.closed ? " 🔒" : ""}
                   </span>
                 </button>
@@ -1964,6 +2184,62 @@ export function HomeworkWorkspace({
           )}
         </div>
       </div>
+
+      {/* Sleek Real-Product Notice: Recommend personal free Gemini API Key when using shared default Cloudflare AI */}
+      {!dismissedGeminiNotice &&
+        (aiConfig.preferDefaultAi === true || !(aiConfig.apiKey || "").trim()) && (
+          <div className="hw-gemini-notice" role="status">
+            <div className="hw-gemini-notice-left">
+              <div className="hw-gemini-icon" aria-hidden="true">
+                <Sparkles size={15} />
+              </div>
+              <div className="hw-gemini-copy">
+                <div className="hw-gemini-head">
+                  <span className="hw-gemini-title">Khuyên dùng Gemini API Key cá nhân</span>
+                  <span className="hw-gemini-pill">Miễn phí · 15 giây</span>
+                </div>
+                <p className="hw-gemini-desc">
+                  AI mặc định (Cloudflare dùng chung) đôi lúc quá tải hoặc viết code/phân tích chưa sâu bằng Gemini. Bạn nên tự gắn <strong>Gemini API Key miễn phí của riêng mình</strong> (tạo trong 15 giây tại Google AI Studio — <strong>chỉ cần bấm Copy key rồi quay lại tab này là tự động gắn sẵn</strong>).
+                </p>
+              </div>
+            </div>
+            <div className="hw-gemini-actions">
+              <a
+                href="https://aistudio.google.com/app/apikey"
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-xs btn-primary"
+                style={{ textDecoration: "none", whiteSpace: "nowrap" }}
+              >
+                Lấy Gemini Key <ExternalLink size={11} />
+              </a>
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={onOpenSettings}
+                style={{ whiteSpace: "nowrap" }}
+              >
+                Dán vào Cài Đặt
+              </button>
+              <button
+                type="button"
+                className="hw-gemini-close"
+                title="Ẩn thông báo này"
+                aria-label="Ẩn thông báo Gemini"
+                onClick={() => {
+                  setDismissedGeminiNotice(true);
+                  try {
+                    sessionStorage.setItem("dismiss_hw_gemini_notice_v1", "1");
+                  } catch {
+                    // ignore
+                  }
+                }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Main 2-panel split: keep mounted when switching sessions to avoid Monaco teardown jank */}
       {loadingSessionHw && items.length === 0 ? (
@@ -2015,10 +2291,12 @@ export function HomeworkWorkspace({
                     {passed ? (
                       <span className="hw-tab-pill is-pass">✓ Đạt</span>
                     ) : failed ? (
-                      <span className="hw-tab-pill is-fail">⚠ Cần sửa</span>
+                      <span className="hw-tab-pill is-fail">✕ Không đạt</span>
                     ) : itemSubmitted ? (
-                      <span className="hw-tab-pill is-submitted">✓ Đã nộp</span>
-                    ) : null}
+                      <span className="hw-tab-pill is-submitted">● Đã nộp</span>
+                    ) : (
+                      <span className="hw-tab-pill is-unsub">○ Chưa nộp</span>
+                    )}
                   </button>
                 );
               })}
@@ -2202,7 +2480,11 @@ export function HomeworkWorkspace({
                               className="hw-submitted-link"
                             >
                               <Github size={12} />
-                              <span>Mở bài đã nộp trên GitHub</span>
+                              <span>
+                                {selectedSubState.submittedUrl.includes("drive.google.com")
+                                  ? "Mở bài đã nộp trên Google Drive"
+                                  : "Mở bài đã nộp trên GitHub"}
+                              </span>
                               <ExternalLink size={11} />
                             </a>
                             <button
@@ -2656,8 +2938,33 @@ export function HomeworkWorkspace({
             })()}
           </div>
 
-          {/* RIGHT: AI Code Generator + Multi-File Editor + GitHub Push + LMS Submit */}
+          {/* RIGHT: Foreign Language Drive Repo Studio OR Coding VS Code + GitHub Studio */}
           <div className="hw-pane hw-right-pane">
+            {isLanguageMode && selectedHw ? (
+              <LanguageDriveStudio
+                config={config}
+                aiConfig={aiConfig}
+                isAiReady={isAiReady}
+                courseName={course?.name || "Ngoại Ngữ"}
+                sessionId={selectedSessionId}
+                sessionPosition={selectedSessionMeta?.position}
+                sessionName={selectedSessionMeta?.sessionName || "Buổi học"}
+                homework={selectedHw}
+                extraStripPhrases={extraStripPhrases}
+                sessionClosed={sessionClosed}
+                outOfAttempts={selectedSubState.outOfAttempts}
+                initialSubmittedUrl={selectedSubState.submittedUrl || ""}
+                onOpenSettings={onOpenSettings}
+                onTraces={onTraces}
+                onToast={onToast}
+                onSubmittedSuccess={() => {
+                  if (selectedSessionId) {
+                    void loadSessionHomework(selectedSessionId, true);
+                  }
+                }}
+              />
+            ) : (
+              <>
             <div className="hw-action-header">
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", width: "100%" }}>
                 <button
@@ -3474,6 +3781,8 @@ export function HomeworkWorkspace({
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
         </div>
       )}

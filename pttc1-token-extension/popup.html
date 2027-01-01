@@ -6,11 +6,20 @@
     * { box-sizing: border-box; }
     body {
       width: 332px;
+      max-width: 100vw;
+      min-width: 280px;
       margin: 0;
       padding: 15px;
       font-family: Inter, system-ui, -apple-system, sans-serif;
       background: #08090d;
       color: #f1f5f9;
+      overflow-x: hidden;
+    }
+    @media (max-width: 340px) {
+      body {
+        width: 100vw;
+        padding: 12px;
+      }
     }
     .brand {
       display: flex;
@@ -149,7 +158,7 @@
 <body>
   <div class="brand">
     <h3>TINH HOA RIKKEI</h3>
-    <span class="ver">v2.1 · 1-Click</span>
+    <span class="ver">v2.3 · 1-Click</span>
   </div>
 
   <div class="status-list">
@@ -199,7 +208,7 @@
 
   <div id="status"></div>
   <div class="note">
-    Lưu ý: Phải đăng nhập sẵn trên web LMS trước. Token truyền 100% cục bộ qua URL Hash.
+    Mẹo: Khi bấm Copy GitHub Token / Gemini Key, Extension sẽ <strong>tự động gửi thẳng về Web</strong> không cần dán tay.
   </div>
   <script src="popup.js"></script>
 </body>

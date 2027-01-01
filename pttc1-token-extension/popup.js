@@ -1,4 +1,5 @@
 const PTIT_URL = "https://lms.pttc1.edu.vn";
+const RIKKEI_STUDENT_URL = "https://lms-student.rikkei.edu.vn";
 const RIKKEI_DOMAIN = "rikkei.edu.vn";
 const DEFAULT_WEB_URL = "https://lms-student-sigma.vercel.app";
 const GITHUB_NEW_TOKEN_URL =
@@ -48,25 +49,93 @@ async function detectPtitSession() {
   }
 }
 
+async function copyTextSafe(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for macOS/Android popup focus restrictions
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+    document.body.removeChild(ta);
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
 async function detectRikkeiTokens() {
   let access = "";
   let refresh = "";
 
+  // 1. Direct hostOnly cookie probes (strict Chrome profiles on Windows/macOS/Android)
   try {
-    const cookies = await chrome.cookies.getAll({ domain: RIKKEI_DOMAIN });
-    for (const c of cookies) {
-      const name = (c.name || "").toLowerCase();
-      const val = decodeURIComponent(c.value || "").replace(/^Bearer\s+/i, "").trim();
-      if (!val) continue;
-      if (!access && (name.includes("access") || (val.startsWith("eyJ") && val.split(".").length === 3 && !name.includes("refresh")))) {
+    const directAccessNames = ["lms_access_token", "access_token", "accessToken", "token"];
+    const directRefreshNames = ["lms_refresh_token", "refresh_token", "refreshToken"];
+    const [accChecks, refChecks] = await Promise.all([
+      Promise.all(
+        directAccessNames.map((name) =>
+          chrome.cookies.get({ url: RIKKEI_STUDENT_URL, name }).catch(() => null),
+        ),
+      ),
+      Promise.all(
+        directRefreshNames.map((name) =>
+          chrome.cookies.get({ url: RIKKEI_STUDENT_URL, name }).catch(() => null),
+        ),
+      ),
+    ]);
+    for (const c of accChecks) {
+      if (!c?.value) continue;
+      const val = decodeURIComponent(c.value).replace(/^Bearer\s+/i, "").trim();
+      if (val && (val.startsWith("eyJ") || val.length > 20)) {
         access = val;
+        break;
       }
-      if (!refresh && name.includes("refresh")) {
+    }
+    for (const c of refChecks) {
+      if (!c?.value) continue;
+      const val = decodeURIComponent(c.value).replace(/^Bearer\s+/i, "").trim();
+      if (val && val.length > 15) {
         refresh = val;
+        break;
       }
     }
   } catch {
-    // ignore cookie errors
+    // ignore direct cookie errors
+  }
+
+  // 2. Domain-wide cookie scan fallback
+  if (!access || !refresh) {
+    try {
+      const cookies = await chrome.cookies.getAll({ domain: RIKKEI_DOMAIN });
+      for (const c of cookies) {
+        const name = (c.name || "").toLowerCase();
+        const val = decodeURIComponent(c.value || "").replace(/^Bearer\s+/i, "").trim();
+        if (!val) continue;
+        if (!access && (name.includes("access") || (val.startsWith("eyJ") && val.split(".").length === 3 && !name.includes("refresh")))) {
+          access = val;
+        }
+        if (!refresh && name.includes("refresh")) {
+          refresh = val;
+        }
+      }
+    } catch {
+      // ignore cookie errors
+    }
   }
 
   if (!access) {
@@ -204,6 +273,9 @@ async function syncAndReturnToWeb(extra = {}) {
     return;
   }
 
+  // Unique timestamp nonce guarantees hashchange fires even when re-syncing unchanged tokens
+  payload._t = Date.now();
+
   const targetPath =
     !payload.rkAccess && !payload.ghToken && !payload.geminiKey && payload.ptitSession
       ? "/pttc1"
@@ -228,7 +300,7 @@ async function syncAndReturnToWeb(extra = {}) {
     });
     if (existing && existing.id) {
       await chrome.tabs.update(existing.id, { url: targetUrl, active: true });
-      if (existing.windowId) {
+      if (existing.windowId && typeof chrome.windows?.update === "function") {
         await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
       }
     } else {
@@ -292,8 +364,12 @@ document.getElementById("btnCopyPtit").addEventListener("click", async () => {
     setStatus("Chưa thấy MoodleSession của PTIT.", true);
     return;
   }
-  await navigator.clipboard.writeText(detected.ptitSession);
-  setStatus("✓ Đã copy MoodleSession PTIT!");
+  const copied = await copyTextSafe(detected.ptitSession);
+  if (copied) {
+    setStatus("✓ Đã copy MoodleSession PTIT!");
+  } else {
+    setStatus("Không thể tự copy — hãy bấm 'Đăng nhập ngay' để đồng bộ tự động.", true);
+  }
 });
 
 void scanAll();

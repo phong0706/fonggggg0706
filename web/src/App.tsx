@@ -844,6 +844,82 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Auto-detect GitHub Token (ghp_...), Gemini Key (AIza...) or Rikkei LMS JWT from clipboard when returning to Web
+  const clipboardImportedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const checkClipboardForCredentials = async () => {
+      if (document.visibilityState === "hidden") return;
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") return;
+      try {
+        const raw = (await navigator.clipboard.readText()).trim();
+        if (!raw || raw.length > 4096 || clipboardImportedRef.current.has(raw)) return;
+
+        // 1. GitHub Personal Access Token
+        if (/^(?:ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})$/.test(raw)) {
+          if (raw === githubConfig.token.trim()) return;
+          clipboardImportedRef.current.add(raw);
+          setGithubConfig((prev) => ({ ...prev, token: raw }));
+          void verifyGithubTokenApi(raw)
+            .then((res) => {
+              if (res.ok && res.user) {
+                setGithubUser(res.user);
+                void listGithubReposApi(raw).then((r) => {
+                  if (r.ok && r.repos) setGithubRepos(r.repos);
+                });
+              }
+            })
+            .catch(() => {});
+          showToast("success", "✓ Đã tự động nhận & lưu GitHub Token từ bộ nhớ tạm!");
+          return;
+        }
+
+        // 2. Google Gemini API Key
+        if (/^AIza[0-9A-Za-z\-_]{25,}$/.test(raw)) {
+          if (raw === (aiConfig.apiKey || "").trim() && !aiConfig.preferDefaultAi) return;
+          clipboardImportedRef.current.add(raw);
+          setAiConfig((prev) => ({
+            ...prev,
+            provider: "gemini",
+            apiKey: raw,
+            preferDefaultAi: false,
+          }));
+          showToast("success", "✓ Đã tự động nhận & gắn Gemini API Key cá nhân!");
+          return;
+        }
+
+        // 3. Rikkei LMS JWT Access Token (only when not yet logged in or token changed)
+        const cleanJwt = raw.replace(/^Bearer\s+/i, "").trim();
+        if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/.test(cleanJwt)) {
+          if (cleanJwt === config.accessToken.trim()) return;
+          try {
+            const payloadPart = cleanJwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+            const payloadJson = atob(payloadPart + "=".repeat((4 - (payloadPart.length % 4)) % 4));
+            if (/"(?:sub|userId|studentId|email|exp)"/i.test(payloadJson)) {
+              clipboardImportedRef.current.add(raw);
+              clipboardImportedRef.current.add(cleanJwt);
+              void handleQuickApplyLmsTokens(cleanJwt);
+              showToast("success", "✓ Đã tự động nhận & kết nối Rikkei LMS Token từ bộ nhớ tạm!");
+            }
+          } catch {
+            // ignore non-JSON JWT
+          }
+        }
+      } catch {
+        // Browser denied silent clipboard read — ignore silently
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      void checkClipboardForCredentials();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [aiConfig.apiKey, aiConfig.preferDefaultAi, config.accessToken, githubConfig.token, handleQuickApplyLmsTokens, showToast]);
+
   // Auto-verify once on startup if token already saved in localStorage
   const autoVerifiedRef = useRef(false);
   useEffect(() => {

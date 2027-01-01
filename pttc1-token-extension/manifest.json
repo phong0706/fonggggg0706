@@ -1,8 +1,13 @@
 {
   "manifest_version": 3,
   "name": "TINH HOA RIKKEI · Dual-LMS 1-Click",
-  "version": "2.1.0",
-  "description": "1 click tự động đăng nhập đồng thời Rikkei LMS, LMS PTIT, GitHub Token & Gemini Key — không cần mật khẩu.",
+  "version": "2.3.0",
+  "description": "1 click tự động đăng nhập đồng thời Rikkei LMS, LMS PTIT và tự động gắn GitHub Token / Gemini Key ngay khi bấm Copy.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "permissions": ["cookies", "tabs", "scripting", "clipboardWrite"],
   "host_permissions": [
     "https://lms.pttc1.edu.vn/*",
@@ -10,8 +15,26 @@
     "https://lms.rikkei.edu.vn/*",
     "https://*.rikkei.edu.vn/*"
   ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://github.com/settings/tokens*",
+        "https://aistudio.google.com/*"
+      ],
+      "js": ["content_copy_watcher.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "TINH HOA RIKKEI · Đăng nhập 2 bên 1-Click"
+    "default_title": "TINH HOA RIKKEI · Đăng nhập 2 bên 1-Click",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   }
 }

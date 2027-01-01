@@ -1238,7 +1238,7 @@ export async function analyzeTeacherReviewWithAiApi(params: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(params),
-      signal: AbortSignal.timeout(35_000),
+      signal: AbortSignal.timeout(75_000),
     }
   );
 }
@@ -1271,7 +1271,15 @@ export async function solveHomeworkWithAiApi(params: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
-    signal: AbortSignal.timeout(55_000),
+    signal: AbortSignal.timeout(135_000),
+  }).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/timed?\s*out|aborted|TimeoutError/i.test(msg)) {
+      throw new Error(
+        "AI phản hồi quá lâu (timeout). Hệ thống đã tự đánh dấu model chậm — hãy bấm giải lại để tự động chạy bằng model nhanh nhất!"
+      );
+    }
+    throw err;
   });
 }
 

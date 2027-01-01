@@ -375,17 +375,36 @@ export interface HomeworkOrderOption {
   assigned?: boolean;
 }
 
+export type HomeworkStatusBucket = "passed" | "failed" | "submitted" | "unsubmitted";
+
+export interface HomeworkItemStatusBrief {
+  id: string;
+  title: string;
+  position?: number;
+  difficultyLevel?: string;
+  status: HomeworkStatusBucket;
+  submittedCount: number;
+  maxSubmissions: number;
+  aiScore?: number;
+  aiMaxScore?: number;
+}
+
 export interface CourseHomeworkSessionSummary {
   sessionId: string;
   sessionName: string;
   position: number;
   totalCount: number;
   submittedCount: number;
+  passedCount?: number;
+  failedCount?: number;
+  pendingCount?: number;
+  unsubmittedCount?: number;
   progressPct: number;
   canOrder: boolean;
   defaultDueAt: string | null;
   closed: boolean;
   sessionResultStatus: string | null;
+  itemsSummary?: HomeworkItemStatusBrief[];
 }
 
 export interface MultiCourseProgressItem {
