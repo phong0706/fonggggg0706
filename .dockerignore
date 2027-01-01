@@ -1,0 +1,15 @@
+.git
+.gitignore
+node_modules
+**/node_modules
+.env
+**/.env
+**/.env.*
+!**/.env.example
+web/dist
+web/.vercel
+web/server/.presence-stats.json
+*.log
+*.tmp
+*.bak
+Gemini-4-Neon.md

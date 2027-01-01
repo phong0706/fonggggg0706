@@ -2287,6 +2287,10 @@ export default async function handler(req, res) {
     "x-lms-base-url",
     "x-lms-delay-ms",
     "x-github-token",
+    "x-pttc1-moodle-session",
+    "x-pttc1-moodle-id",
+    "x-pttc1-base-url",
+    "x-pttc1-delay-ms",
   ]);
   const forwardHeaders = {};
   for (const [key, value] of Object.entries(req.headers || {})) {

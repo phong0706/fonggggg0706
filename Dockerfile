@@ -8,8 +8,9 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# Copy LMS API client (untouched) and web backend
-COPY api ./api
+# Copy LMS API clients (no .env / no node_modules) and web backend
+COPY api/api_client.ts api/package.json ./api/
+COPY lms-api/lms-api/api_client.ts lms-api/lms-api/course_client.ts lms-api/lms-api/package.json ./lms-api/lms-api/
 COPY web/package.json web/package-lock.json ./web/
 
 WORKDIR /app/web

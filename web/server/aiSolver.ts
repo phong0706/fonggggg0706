@@ -804,7 +804,7 @@ function getProviderSlotKey(cfg: { provider: AiProvider; apiKey?: string; baseUr
   return `${cfg.provider}|${(cfg.baseUrl || "").trim().toLowerCase()}|${(cfg.apiKey || "").trim().slice(-10)}`;
 }
 
-async function callProviderJson(
+export async function callProviderJson(
   config: AiConfig,
   systemPrompt: string,
   userPrompt: string,

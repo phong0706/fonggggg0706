@@ -11,5 +11,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["server", "../api/api_client.ts"]
+  "include": ["server", "../api/api_client.ts", "../lms-api/lms-api/api_client.ts", "../lms-api/lms-api/course_client.ts"]
 }

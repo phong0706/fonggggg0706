@@ -1,0 +1,21 @@
+{
+  "name": "pttc1-lms-api-client",
+  "version": "1.0.0",
+  "description": "TypeScript API client for the PTTC1 Moodle LMS dashboard (courses, upcoming events/deadlines, calendar, notifications, and user profile).",
+  "type": "module",
+  "main": "api_client.ts",
+  "scripts": {
+    "start": "tsx api_client.ts",
+    "dashboard": "tsx api_client.ts",
+    "course": "tsx course_client.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

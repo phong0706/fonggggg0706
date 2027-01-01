@@ -78,6 +78,7 @@ import {
   completeFlashcardDeck,
   extractFlashcardDeckId,
 } from "./flashcardHelper.ts";
+import { registerPttc1Routes } from "./pttc1Routes.ts";
 
 const execFileAsync = promisify(execFile);
 const PYTHON_BIN =
@@ -127,7 +128,7 @@ app.use((req: Request, res: Response, next) => {
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type,Authorization,X-LMS-Access-Token,X-LMS-Refresh-Token,X-LMS-Base-Url,X-LMS-Delay-Ms,X-GitHub-Token"
+      "Content-Type,Authorization,X-LMS-Access-Token,X-LMS-Refresh-Token,X-LMS-Base-Url,X-LMS-Delay-Ms,X-GitHub-Token,X-PTTC1-Moodle-Session,X-PTTC1-Moodle-Id,X-PTTC1-Base-Url,X-PTTC1-Delay-Ms"
     );
   }
   if (req.method === "OPTIONS") {
@@ -5213,6 +5214,9 @@ app.post("/api/github/push", async (req: Request, res: Response) => {
     });
   }
 });
+
+// Register PTTC1 Moodle LMS routes (pointing directly to ../../lms-api/lms-api/)
+registerPttc1Routes(app);
 
 // ----------------------------------------------------------------------------
 // Static Frontend (Production build in web/dist)

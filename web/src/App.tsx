@@ -6,6 +6,7 @@ import {
   FileCode2,
   Github,
   Home,
+  Layers,
   Loader2,
   MessageCircleHeart,
   Radio,
@@ -54,6 +55,7 @@ import { SessionWorkspace } from "./components/SessionWorkspace";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TokenGuidePage } from "./components/TokenGuidePage";
 import { ClassQuizWorkspace } from "./components/ClassQuizWorkspace";
+import { Pttc1Workspace } from "./components/Pttc1Workspace";
 import { Mascot3D } from "./components/Mascot3D";
 import { CyberHudBackdrop } from "./components/CyberHudBackdrop";
 import { DEFAULT_PAYLOAD_TEMPLATES, DEFAULT_UNLOCK_STEPS, tryParseJsonObject } from "./presets";
@@ -186,12 +188,13 @@ function getDefaultParsedTemplates() {
   };
 }
 
-type AppTab = "intro" | "home" | "unlock" | "classquiz" | "homework" | "settings" | "guide";
+type AppTab = "intro" | "home" | "unlock" | "pttc1" | "classquiz" | "homework" | "settings" | "guide";
 
 const TAB_TO_PATH: Record<AppTab, string> = {
   intro: "/intro",
   home: "/",
   unlock: "/unlock",
+  pttc1: "/pttc1",
   classquiz: "/class-quiz",
   homework: "/homework",
   guide: "/guide",
@@ -204,6 +207,9 @@ const PATH_TO_TAB: Record<string, AppTab> = {
   "/intro": "intro",
   "/gioi-thieu": "intro",
   "/unlock": "unlock",
+  "/pttc1": "pttc1",
+  "/moodle": "pttc1",
+  "/lms-api": "pttc1",
   "/class-quiz": "classquiz",
   "/classquiz": "classquiz",
   "/homework": "homework",
@@ -1796,6 +1802,15 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`top-nav-tab ${activeTab === "pttc1" ? "active" : ""}`}
+            onClick={() => setActiveTab("pttc1")}
+            title="Unlock Session PTTC1 Moodle LMS (trỏ trực tiếp lms-api)"
+          >
+            <Layers size={13} />
+            PTTC1 LMS
+          </button>
+          <button
+            type="button"
             className={`top-nav-tab ${activeTab === "classquiz" ? "active" : ""}`}
             onClick={() => setActiveTab("classquiz")}
           >
@@ -2210,8 +2225,8 @@ export default function App() {
       )}
 
       {/* Main 2-Column Workspace */}
-      <div className={`clean-body ${activeTab === "settings" || activeTab === "guide" || activeTab === "intro" ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-        {activeTab !== "settings" && activeTab !== "guide" && activeTab !== "intro" && (
+      <div className={`clean-body ${activeTab === "settings" || activeTab === "guide" || activeTab === "intro" || activeTab === "pttc1" ? "full-width" : sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+        {activeTab !== "settings" && activeTab !== "guide" && activeTab !== "intro" && activeTab !== "pttc1" && (
           <CourseSidebar
             courses={courses}
             selectedCourseId={selectedCourseId}
@@ -2294,6 +2309,14 @@ export default function App() {
                 setActiveTab("homework");
               }}
               onOpenSettings={() => setActiveTab("settings")}
+            />
+          )}
+
+          {activeTab === "pttc1" && (
+            <Pttc1Workspace
+              aiConfig={aiConfig}
+              onTraces={appendTraces}
+              onToast={showToast}
             />
           )}
 
