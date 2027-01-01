@@ -859,34 +859,50 @@ export function SessionWorkspace({
 
             return (
               <div className="swiss-home">
-                {/* 1. Compact Personalized Header + Inline Progress / System Status (Zero wasted space!) */}
-                <header className="swiss-home-header">
+                {/* 1. Futuristic Spatial Command Header + Glass Telemetry Cluster (~94px, stays above fold!) */}
+                <header className="swiss-home-header spatial-card">
+                  <div className="swiss-status-beam" aria-hidden="true" />
+                  <div className="swiss-card-grid-bg" aria-hidden="true" />
                   <div className="swiss-home-brand-block">
                     <h1 className="swiss-home-h1">TINH HOA RIKKEI</h1>
                     <p className="swiss-home-sub">
                       {profile ? (
                         <>
-                          Xin chào, <strong>{profile.fullName}</strong> · Chọn nền tảng bên dưới hoặc chọn môn ở cột trái để bắt đầu.
+                          <span className="swiss-status-dot dot-online has-ping" aria-hidden="true" />
+                          <span>
+                            Xin chào, <strong>{profile.fullName}</strong> · Hệ thống đã sẵn sàng
+                          </span>
                         </>
                       ) : (
                         <>
-                          Tự động hóa tiến độ học tập, giải bài tập &amp; thực thi mã nguồn trực tiếp cho <strong>Rikkei</strong> và <strong>PTIT</strong>.
+                          <span className="swiss-status-dot dot-accent has-ping" aria-hidden="true" />
+                          <span>
+                            Tự động hóa tiến độ &amp; bài tập cho <strong>Rikkei</strong> và <strong>PTIT</strong>
+                          </span>
                         </>
                       )}
                     </p>
                   </div>
 
                   {profile ? (
-                    <div className="swiss-inline-kpis mono" aria-label="Tiến độ học tập">
-                      <span className="swiss-kpi-chip">
-                        <strong>{activeCourses.length}</strong> đang học
-                      </span>
-                      <span className="swiss-kpi-chip">
-                        <strong>{completedCount}</strong> xong
-                      </span>
-                      <span className="swiss-kpi-chip">
-                        <strong>{totalDoneSessions}</strong>/{totalAllSessions || courses.length} buổi
-                      </span>
+                    <div className="swiss-telemetry-cluster" aria-label="Tiến độ học tập">
+                      <div className="swiss-tel-item">
+                        <span className="swiss-tel-num tel-indigo mono">{activeCourses.length}</span>
+                        <span className="swiss-tel-lbl">Đang học</span>
+                      </div>
+                      <span className="swiss-tel-sep" aria-hidden="true" />
+                      <div className="swiss-tel-item">
+                        <span className="swiss-tel-num tel-emerald mono">{completedCount}</span>
+                        <span className="swiss-tel-lbl">Hoàn thành</span>
+                      </div>
+                      <span className="swiss-tel-sep" aria-hidden="true" />
+                      <div className="swiss-tel-item">
+                        <span className="swiss-tel-num mono">
+                          {totalDoneSessions}
+                          <small className="swiss-tel-denom">/{totalAllSessions || courses.length}</small>
+                        </span>
+                        <span className="swiss-tel-lbl">Buổi mở khóa</span>
+                      </div>
                     </div>
                   ) : (
                     <div className="swiss-inline-kpis" aria-label="Trạng thái kết nối">
