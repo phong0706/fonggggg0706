@@ -751,6 +751,8 @@ export default function App() {
             rkAccess?: string;
             rkRefresh?: string;
             ptitSession?: string;
+            ghToken?: string;
+            geminiKey?: string;
           };
           const syncedPlatforms: string[] = [];
 
@@ -783,12 +785,44 @@ export default function App() {
             syncedPlatforms.push("Rikkei LMS");
           }
 
+          if (parsed.ghToken?.trim()) {
+            const cleanGh = parsed.ghToken.trim();
+            setGithubConfig((prev) => ({ ...prev, token: cleanGh }));
+            void verifyGithubTokenApi(cleanGh)
+              .then((res) => {
+                if (res.ok && res.user) {
+                  setGithubUser(res.user);
+                  void listGithubReposApi(cleanGh).then((r) => {
+                    if (r.ok && r.repos) setGithubRepos(r.repos);
+                  });
+                }
+              })
+              .catch(() => {});
+            syncedPlatforms.push("GitHub");
+          }
+
+          if (parsed.geminiKey?.trim()) {
+            const cleanGem = parsed.geminiKey.trim();
+            setAiConfig((prev) => ({
+              ...prev,
+              provider: "gemini",
+              apiKey: cleanGem,
+              preferDefaultAi: false,
+            }));
+            syncedPlatforms.push("Gemini AI");
+          }
+
           if (syncedPlatforms.length > 0) {
             showToast(
               "success",
-              `⚡ Đã tự động đăng nhập ${syncedPlatforms.join(" & ")} qua Extension 1-Click!`
+              `⚡ Đã tự động kết nối ${syncedPlatforms.join(" · ")} qua Extension 1-Click!`
             );
-            if (!parsed.rkAccess?.trim() && parsed.ptitSession?.trim()) {
+            if (
+              !parsed.rkAccess?.trim() &&
+              !parsed.ghToken?.trim() &&
+              !parsed.geminiKey?.trim() &&
+              parsed.ptitSession?.trim()
+            ) {
               setActiveTab("pttc1");
             }
           }

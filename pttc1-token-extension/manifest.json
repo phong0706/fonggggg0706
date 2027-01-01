@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TINH HOA RIKKEI · Dual-LMS 1-Click",
-  "version": "2.0.0",
-  "description": "1 click tự động đăng nhập đồng thời cả Rikkei LMS và LMS PTIT (PTTC1) — không cần copy/paste hay nhập mật khẩu.",
+  "version": "2.1.0",
+  "description": "1 click tự động đăng nhập đồng thời Rikkei LMS, LMS PTIT, GitHub Token & Gemini Key — không cần mật khẩu.",
   "permissions": ["cookies", "tabs", "scripting", "clipboardWrite"],
   "host_permissions": [
     "https://lms.pttc1.edu.vn/*",

@@ -5,9 +5,9 @@
   <style>
     * { box-sizing: border-box; }
     body {
-      width: 320px;
+      width: 332px;
       margin: 0;
-      padding: 16px;
+      padding: 15px;
       font-family: Inter, system-ui, -apple-system, sans-serif;
       background: #08090d;
       color: #f1f5f9;
@@ -16,7 +16,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 12px;
+      margin-bottom: 11px;
     }
     .brand h3 {
       margin: 0;
@@ -37,15 +37,15 @@
     .status-list {
       display: flex;
       flex-direction: column;
-      gap: 7px;
-      margin-bottom: 12px;
+      gap: 6px;
+      margin-bottom: 11px;
     }
     .status-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 8px 10px;
-      border-radius: 10px;
+      padding: 7px 10px;
+      border-radius: 9px;
       background: rgba(20, 23, 34, 0.92);
       border: 1px solid rgba(255, 255, 255, 0.09);
       font-size: 12px;
@@ -71,6 +71,11 @@
     }
     .pill.ok { color: #6ee7b7; }
     .pill.warn { color: #fcd34d; }
+    .divider {
+      height: 1px;
+      background: rgba(255, 255, 255, 0.08);
+      margin: 10px 0;
+    }
     label {
       display: block;
       font-size: 11px;
@@ -80,7 +85,7 @@
     input {
       width: 100%;
       padding: 7px 9px;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
       border-radius: 8px;
       border: 1px solid rgba(255, 255, 255, 0.12);
       background: #10131e;
@@ -111,6 +116,7 @@
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 6px;
+      margin-bottom: 8px;
     }
     .btn-sec {
       padding: 7px 8px;
@@ -120,15 +126,20 @@
       color: #cbd5e1;
       border: 1px solid rgba(255, 255, 255, 0.1);
     }
+    .btn-gh {
+      background: rgba(99, 102, 241, 0.16);
+      border: 1px solid rgba(129, 140, 248, 0.38);
+      color: #e0e7ff;
+    }
     #status {
       font-size: 11.5px;
-      margin-top: 9px;
+      margin-top: 6px;
       color: #6ee7b7;
       min-height: 16px;
       line-height: 1.4;
     }
     .note {
-      margin-top: 8px;
+      margin-top: 6px;
       font-size: 10.5px;
       color: #64748b;
       line-height: 1.4;
@@ -138,7 +149,7 @@
 <body>
   <div class="brand">
     <h3>TINH HOA RIKKEI</h3>
-    <span class="ver">Dual 1-Click</span>
+    <span class="ver">v2.1 · 1-Click</span>
   </div>
 
   <div class="status-list">
@@ -147,30 +158,48 @@
         <span id="dotRikkei" class="dot"></span>
         <span>Rikkei LMS</span>
       </div>
-      <span id="pillRikkei" class="pill">Đang kiểm tra...</span>
+      <span id="pillRikkei" class="pill">Đang quét...</span>
     </div>
     <div class="status-row">
       <div class="status-left">
         <span id="dotPtit" class="dot"></span>
         <span>LMS PTIT</span>
       </div>
-      <span id="pillPtit" class="pill">Đang kiểm tra...</span>
+      <span id="pillPtit" class="pill">Đang quét...</span>
     </div>
+  </div>
+
+  <button id="btnDualSync" class="btn-primary">⚡ Đăng nhập cả 2 bên ngay</button>
+
+  <div class="divider"></div>
+
+  <label for="keyPasteInput">Dán GitHub Token (ghp_...) / Gemini Key (AIzaSy...) → Tự quay về Web:</label>
+  <input
+    id="keyPasteInput"
+    type="password"
+    placeholder="Dán ghp_... hoặc AIzaSy... vào đây là tự về Web!"
+  />
+
+  <div class="btn-row">
+    <button id="btnOpenGitHub" class="btn-sec btn-gh" title="Mở trang tạo GitHub Token đã điền tên & tick sẵn quyền repo">
+      + Lấy GitHub Token
+    </button>
+    <button id="btnOpenGemini" class="btn-sec" title="Mở Google AI Studio để lấy Gemini API Key">
+      + Lấy Gemini Key
+    </button>
   </div>
 
   <label for="webUrl">URL Web TINH HOA RIKKEI</label>
   <input id="webUrl" type="text" value="https://lms-student-sigma.vercel.app" placeholder="https://lms-student-sigma.vercel.app" />
 
-  <button id="btnDualSync" class="btn-primary">⚡ Đăng nhập cả 2 bên ngay</button>
-
-  <div class="btn-row">
+  <div class="btn-row" style="margin-bottom: 0;">
     <button id="btnRescan" class="btn-sec">↻ Quét lại</button>
     <button id="btnCopyPtit" class="btn-sec">Copy PTIT</button>
   </div>
 
   <div id="status"></div>
   <div class="note">
-    100% cục bộ qua URL Hash (#dual_sync) — không gửi token về máy chủ ngoài.
+    Lưu ý: Phải đăng nhập sẵn trên web LMS trước. Token truyền 100% cục bộ qua URL Hash.
   </div>
   <script src="popup.js"></script>
 </body>

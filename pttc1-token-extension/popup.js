@@ -1,9 +1,13 @@
 const PTIT_URL = "https://lms.pttc1.edu.vn";
 const RIKKEI_DOMAIN = "rikkei.edu.vn";
 const DEFAULT_WEB_URL = "https://lms-student-sigma.vercel.app";
+const GITHUB_NEW_TOKEN_URL =
+  "https://github.com/settings/tokens/new?scopes=repo&description=TINH-HOA-RIKKEI";
+const GEMINI_KEY_URL = "https://aistudio.google.com/app/apikey";
 const STORAGE_KEY = "tinh_hoa_rikkei_ext_web_url";
 
 const urlInput = document.getElementById("webUrl");
+const keyPasteInput = document.getElementById("keyPasteInput");
 const statusEl = document.getElementById("status");
 const dotRikkei = document.getElementById("dotRikkei");
 const pillRikkei = document.getElementById("pillRikkei");
@@ -48,7 +52,6 @@ async function detectRikkeiTokens() {
   let access = "";
   let refresh = "";
 
-  // 1. Try cookies on rikkei.edu.vn first (works even if tab is closed)
   try {
     const cookies = await chrome.cookies.getAll({ domain: RIKKEI_DOMAIN });
     for (const c of cookies) {
@@ -66,7 +69,6 @@ async function detectRikkeiTokens() {
     // ignore cookie errors
   }
 
-  // 2. Scan open lms.rikkei.edu.vn tab localStorage/sessionStorage if still missing
   if (!access) {
     try {
       const tabs = await chrome.tabs.query({
@@ -118,7 +120,7 @@ async function detectRikkeiTokens() {
                   try {
                     inspectObj(JSON.parse(raw));
                   } catch {
-                    // ignore non-JSON
+                    // ignore
                   }
                 }
               }
@@ -134,7 +136,7 @@ async function detectRikkeiTokens() {
         }
       }
     } catch {
-      // ignore scripting permission errors on restricted pages
+      // ignore scripting errors
     }
   }
 
@@ -186,11 +188,7 @@ async function scanAll() {
   }
 }
 
-btnDualSync.addEventListener("click", async () => {
-  if (!detected.rkAccess && !detected.ptitSession) {
-    setStatus("Hãy đăng nhập lms.rikkei.edu.vn hoặc lms.pttc1.edu.vn trước.", true);
-    return;
-  }
+async function syncAndReturnToWeb(extra = {}) {
   const base = (urlInput.value || DEFAULT_WEB_URL).trim().replace(/\/+$/, "");
   localStorage.setItem(STORAGE_KEY, base);
 
@@ -198,11 +196,20 @@ btnDualSync.addEventListener("click", async () => {
   if (detected.rkAccess) payload.rkAccess = detected.rkAccess;
   if (detected.rkRefresh) payload.rkRefresh = detected.rkRefresh;
   if (detected.ptitSession) payload.ptitSession = detected.ptitSession;
+  if (extra.ghToken) payload.ghToken = extra.ghToken;
+  if (extra.geminiKey) payload.geminiKey = extra.geminiKey;
 
-  const targetPath = !detected.rkAccess && detected.ptitSession ? "/pttc1" : "/";
+  if (Object.keys(payload).length === 0) {
+    setStatus("Chưa có token/key nào để đồng bộ.", true);
+    return;
+  }
+
+  const targetPath =
+    !payload.rkAccess && !payload.ghToken && !payload.geminiKey && payload.ptitSession
+      ? "/pttc1"
+      : "/";
   const targetUrl = `${base}${targetPath}#dual_sync=${toBase64Url(payload)}`;
 
-  // Reuse an already-open tab of TINH HOA RIKKEI if present (match by origin cleanly!)
   try {
     let baseOrigin = "";
     try {
@@ -228,14 +235,53 @@ btnDualSync.addEventListener("click", async () => {
       await chrome.tabs.create({ url: targetUrl });
     }
     const labels = [
-      detected.rkAccess ? "Rikkei" : null,
-      detected.ptitSession ? "PTIT" : null,
+      payload.rkAccess ? "Rikkei" : null,
+      payload.ptitSession ? "PTIT" : null,
+      payload.ghToken ? "GitHub" : null,
+      payload.geminiKey ? "Gemini" : null,
     ].filter(Boolean);
-    setStatus(`✓ Đã đồng bộ ${labels.join(" + ")} sang web!`);
+    setStatus(`✓ Đã đồng bộ ${labels.join(" + ")} & quay về Web!`);
   } catch (err) {
     setStatus(err.message || String(err), true);
   }
+}
+
+btnDualSync.addEventListener("click", async () => {
+  await syncAndReturnToWeb();
 });
+
+// Auto-detect GitHub Token (ghp_... / github_pat_...) or Gemini Key (AIzaSy...) the instant user pastes -> auto return to Web!
+if (keyPasteInput) {
+  keyPasteInput.addEventListener("input", () => {
+    const val = keyPasteInput.value.trim();
+    if (!val) return;
+    if (/^(?:ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})$/.test(val)) {
+      keyPasteInput.value = "";
+      setStatus("✓ Đã nhận GitHub Token! Đang tự quay về Web...");
+      void syncAndReturnToWeb({ ghToken: val });
+    } else if (/^AIza[0-9A-Za-z\-_]{25,}$/.test(val)) {
+      keyPasteInput.value = "";
+      setStatus("✓ Đã nhận Gemini Key! Đang tự quay về Web...");
+      void syncAndReturnToWeb({ geminiKey: val });
+    }
+  });
+}
+
+const btnOpenGitHub = document.getElementById("btnOpenGitHub");
+if (btnOpenGitHub) {
+  btnOpenGitHub.addEventListener("click", () => {
+    chrome.tabs.create({ url: GITHUB_NEW_TOKEN_URL });
+    setStatus("✓ Đã mở trang tạo GitHub Token (đã tick sẵn quyền repo) — bấm Generate rồi dán ghp_... vào ô trên!");
+  });
+}
+
+const btnOpenGemini = document.getElementById("btnOpenGemini");
+if (btnOpenGemini) {
+  btnOpenGemini.addEventListener("click", () => {
+    chrome.tabs.create({ url: GEMINI_KEY_URL });
+    setStatus("✓ Đã mở Google AI Studio — copy AIzaSy... rồi dán vào ô trên để tự quay về Web!");
+  });
+}
 
 document.getElementById("btnRescan").addEventListener("click", () => {
   void scanAll();
